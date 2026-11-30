@@ -138,6 +138,8 @@ def evaluate_prediction_tool(
             "actual_state": actual_state,
             "direction_hit": predicted_state == actual_state,
             "brier_score": brier["value"],
+            "brier_scale": "normalized_0_1",
+            "brier_formula_version": brier.get("formula_version"),
             "top3_sector_metrics": sector_metrics["value"],
             **point_checks,
         },

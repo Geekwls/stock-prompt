@@ -60,7 +60,8 @@ class AgentToolEventE2E(unittest.TestCase):
             metrics = evaluated["result"]["payload"]
             self.assertEqual(metrics["actual_state"], "side")
             self.assertTrue(metrics["direction_hit"])
-            self.assertAlmostEqual(metrics["brier_score"], 0.38)
+            self.assertAlmostEqual(metrics["brier_score"], 0.19)
+            self.assertEqual(metrics["brier_scale"], "normalized_0_1")
 
             rendered = execute_ui_event(
                 event("render_report", {
@@ -86,7 +87,7 @@ class AgentToolEventE2E(unittest.TestCase):
                 artifact_root=artifacts,
             )
             self.assertEqual(viewed["result"]["payload"]["layer_id"], "L1")
-            self.assertEqual(viewed["result"]["payload"]["evidence"], "S2")
+            self.assertEqual(viewed["result"]["payload"]["evidence"]["fact"], "S2")
 
     def test_analysis_event_returns_skill_dispatch_without_fake_execution(self):
         routed = execute_ui_event(event("diagnose_stock", {"symbol": "300308"}))

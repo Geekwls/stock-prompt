@@ -104,6 +104,22 @@ class ArtifactStoreTest(unittest.TestCase):
             path.write_text(json.dumps({"artifact_type": "prediction"}), encoding="utf-8")
             self.assertEqual(STORE.main(["validate", "--input", str(path)]), 1)
 
+    def test_ref_layer_required_fields_are_enforced(self):
+        """$ref/$defs 必须真正解析：空的 L1 证据层不得通过校验。"""
+        fixture = (MODULE.parents[2] / "tests" / "fixtures" / "artifacts" / "stock-diagnostic.json")
+        payload = json.loads(fixture.read_text(encoding="utf-8"))
+        self.assertEqual(STORE.validate_artifact(payload), [])
+        payload["layers"]["L1"] = {}
+        errors = STORE.validate_artifact(payload)
+        self.assertTrue(any("L1" in error for error in errors), errors)
+        self.assertTrue(any("fact" in error for error in errors), errors)
+
+    def test_non_dict_probabilities_do_not_crash(self):
+        payload = prediction()
+        payload["probabilities"] = "abc"
+        errors = STORE.validate_artifact(payload)
+        self.assertTrue(any("probabilities" in error for error in errors))
+
 
 if __name__ == "__main__":
     unittest.main()

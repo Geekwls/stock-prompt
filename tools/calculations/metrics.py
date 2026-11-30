@@ -2,19 +2,53 @@
 
 import math
 
+from tools.probability_contract import STATES, probability_scale
+
 from .common import result
 
 
-STATES = ("up", "side", "down")
+# 三分类误差平方和取值 0–2；除以 K-1 归一化到 0–1，均匀基线为 1/3。
+# v1 直接输出 0–2 的平方和却套用二值 Brier 的 0.15/0.25 评级阈值，恒判「差」。
+BRIER_FORMULA_VERSION = "multiclass-brier-v2"
+BRIER_NORMALIZER = float(len(STATES) - 1)
+BRIER_UNIFORM_BASELINE = 1.0 / len(STATES)
+
+BRIER_GRADE_GOOD = 0.15
+BRIER_GRADE_FAIR = 0.25
+
+
+def brier_grade(score):
+    """归一化 Brier 的评级；非法分数返回 N/A。"""
+    if not isinstance(score, (int, float)) or isinstance(score, bool):
+        return "N/A"
+    return "优" if score < BRIER_GRADE_GOOD else "良" if score < BRIER_GRADE_FAIR else "差"
 
 
 def calculate_multiclass_brier(probabilities, actual_state, input_snapshot_id=None):
-    if actual_state not in STATES or any(state not in probabilities for state in STATES):
-        return result("N/A", "multiclass-brier-v1", input_snapshot_id, ["probabilities_or_actual"], "unavailable")
-    scale = 100.0 if sum(probabilities.values()) > 1.5 else 1.0
-    # 与现有评估台账保持一致：多分类 Brier 使用各类别误差平方和。
-    score = sum((probabilities[state] / scale - (1.0 if state == actual_state else 0.0)) ** 2 for state in STATES)
-    return result(round(score, 8), "multiclass-brier-v1", input_snapshot_id)
+    """归一化三分类 Brier：Brier = Σ_c(f_c - o_c)^2 / (K-1)，K=3，取值 0–1。
+
+    低于均匀基线 1/3 才算有信息量。概率分布不合法（合计非 100/1、越界、
+    非数值）一律返回 N/A，不再把非概率向量硬算成一个看似有效的分数。
+    """
+    if (
+        actual_state not in STATES
+        or not isinstance(probabilities, dict)
+        or any(state not in probabilities for state in STATES)
+    ):
+        return result("N/A", BRIER_FORMULA_VERSION, input_snapshot_id,
+                      ["probabilities_or_actual"], "unavailable")
+    scale, error = probability_scale([probabilities[state] for state in STATES])
+    if error:
+        return result("N/A", BRIER_FORMULA_VERSION, input_snapshot_id,
+                      ["invalid_probability_distribution"], "unavailable")
+    raw = sum(
+        (probabilities[state] / scale - (1.0 if state == actual_state else 0.0)) ** 2
+        for state in STATES
+    )
+    score = raw / BRIER_NORMALIZER
+    return result(round(score, 8), BRIER_FORMULA_VERSION, input_snapshot_id,
+                  normalized=True, raw_squared_error=round(raw, 8),
+                  uniform_baseline=round(BRIER_UNIFORM_BASELINE, 8), grade=brier_grade(score))
 
 
 def calculate_interval_score(lower, upper, actual, alpha=0.2, input_snapshot_id=None):

@@ -56,6 +56,22 @@ class ReleaseAssetsTest(unittest.TestCase):
                         any(n.endswith("scripts/mcp_registration.py") for n in names),
                         archive_name,
                     )
+            # 共享模块必须随三个包分发：完整包按 git ls-files 收集，新文件未暂存会静默漏打
+            for archive_name in (
+                "stock-prompt-v7.5.0.zip",
+                "stock-prompt-skills-v7.5.0.zip",
+                expert_name,
+            ):
+                with zipfile.ZipFile(output / archive_name) as bundle:
+                    names = set(bundle.namelist())
+                    for module in (
+                        "tools/probability_contract.py",
+                        "tools/artifacts/mirror_status.py",
+                    ):
+                        self.assertTrue(
+                            any(n.endswith(module) for n in names),
+                            f"{archive_name} 缺少 {module}",
+                        )
             self.assertEqual(manifest["version"], "7.5.0")
             self.assertEqual(
                 manifest["mcpServers"]["marketgraph-data"]["args"],

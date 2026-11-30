@@ -2,6 +2,8 @@
 
 import math
 
+from tools.probability_contract import SUM_TOLERANCE
+
 from .common import clamp, require_range, result
 
 
@@ -173,7 +175,7 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
         non_null = [v for v in (up, side, down) if v is not None]
         if len(non_null) == 2:
             val1, val2 = float(non_null[0]), float(non_null[1])
-            if val1 + val2 > 100.05:
+            if val1 + val2 > 100.0 + SUM_TOLERANCE:
                 raise ValueError("三态概率合计必须为 100")
             if down is None and up is not None and side is not None:
                 probabilities = dict(probabilities)
@@ -185,13 +187,13 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
                 probabilities = dict(probabilities)
                 probabilities["up"] = round(100.0 - float(side) - float(down), 4)
         elif len(non_null) == 3:
-            if abs(sum(float(v) for v in (up, side, down)) - 100.0) > 0.05:
+            if abs(sum(float(v) for v in (up, side, down)) - 100.0) > SUM_TOLERANCE:
                 raise ValueError("三态概率合计必须为 100")
 
     if isinstance(probabilities, dict) and all(probabilities.get(key) is not None for key in ("up", "side", "down")):
         for state in ("up", "side", "down"):
             require_range(f"probabilities.{state}", probabilities[state])
-        if abs(sum(probabilities[state] for state in ("up", "side", "down")) - 100.0) > 0.05:
+        if abs(sum(probabilities[state] for state in ("up", "side", "down")) - 100.0) > SUM_TOLERANCE:
             raise ValueError("三态概率合计必须为 100")
         components["direction"] = (clamp((probabilities["up"] + 0.5 * probabilities["side"]) / 100, 0, 1), 0.30)
     if (space_up is not None and space_up < 0) or (space_down is not None and space_down < 0):

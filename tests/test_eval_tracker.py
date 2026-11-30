@@ -157,9 +157,13 @@ class BrierTest(unittest.TestCase):
         probs = {"up": 100.0, "side": 0.0, "down": 0.0}
         self.assertEqual(TRACKER.brier_multiclass(probs, "up"), 0.0)
 
-    def test_uniform_prediction_scores_two_thirds(self):
+    def test_uniform_prediction_scores_one_third(self):
+        """归一化后均匀先验基线为 1/3，不再是 0–2 平方和的 2/3。"""
         probs = {"up": 100 / 3, "side": 100 / 3, "down": 100 / 3}
-        self.assertAlmostEqual(TRACKER.brier_multiclass(probs, "up"), 2 / 3, places=3)
+        self.assertAlmostEqual(TRACKER.brier_multiclass(probs, "up"), 1 / 3, places=3)
+
+    def test_illegal_probability_sum_returns_na(self):
+        self.assertEqual(TRACKER.brier_multiclass({"up": 33, "side": 33, "down": 33}, "up"), "N/A")
 
     def test_confident_wrong_prediction_scores_higher(self):
         wrong = {"up": 90.0, "side": 5.0, "down": 5.0}
@@ -176,10 +180,17 @@ class ParseProbsTest(unittest.TestCase):
         probs = TRACKER.parse_probs(args)
         self.assertEqual(sum(probs.values()), 100.0)
 
-    def test_off_total_is_renormalized(self):
+    def test_off_total_is_rejected_by_default(self):
+        """历史 ±1.5 容差会让台账 [OK] 而 Artifact 校验拒绝；现在默认严格拒绝。"""
         args = argparse.Namespace(p_up=50, p_side=30, p_down=10)
+        with self.assertRaises(SystemExit):
+            TRACKER.parse_probs(args)
+
+    def test_off_total_requires_explicit_normalization(self):
+        args = argparse.Namespace(p_up=50, p_side=30, p_down=10, normalize_probabilities=True)
         probs = TRACKER.parse_probs(args)
         self.assertAlmostEqual(sum(probs.values()), 100.0, places=6)
+        self.assertEqual(probs["up"], 55.56)
 
     def test_out_of_range_exits(self):
         args = argparse.Namespace(p_up=-5, p_side=60, p_down=45)

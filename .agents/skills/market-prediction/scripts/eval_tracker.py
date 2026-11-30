@@ -40,7 +40,12 @@ for parent in script_path.parents:
 if str(script_path.parent) not in sys.path:
     sys.path.insert(0, str(script_path.parent))
 from tools.calculations.market import calculate_atr_state
-from tools.calculations.metrics import calculate_multiclass_brier
+from tools.calculations.metrics import (
+    BRIER_UNIFORM_BASELINE,
+    brier_grade,
+    calculate_multiclass_brier,
+)
+from tools.probability_contract import normalize_probabilities, probability_scale
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -237,20 +242,28 @@ def sector_match(predicted, actual_list):
 
 
 def parse_probs(args):
-    probs = {"up": args.p_up, "side": args.p_side, "down": args.p_down}
-    if None in probs.values():
+    """三态概率入口：与 Artifact / 纯函数共用同一套量纲与合计校验。
+
+    历史实现允许 ±1.5 容差并静默归一化，导致台账打印 [OK] 而 Artifact
+    校验（±0.05）拒绝落盘；现在默认严格拒绝，归一化只能显式授权。
+    """
+    values = [args.p_up, args.p_side, args.p_down]
+    if None in values:
         sys.exit("[ERR] --p-up / --p-side / --p-down 三项必填")
-    if any(p < 0 or p > 100 for p in probs.values()):
-        sys.exit("[ERR] 三态概率必须分别位于 0-100")
-    total = sum(probs.values())
-    if total <= 0:
-        sys.exit("[ERR] 三态概率合计必须大于 0")
-    if abs(total - 100) > 1.5:
-        print(f"[WARN] 三态概率合计 {total}% != 100%，已自动归一化")
-        probs = {k: v * 100.0 / total for k, v in probs.items()}
+    _, error = probability_scale(values, allow_unit_scale=False)
+    if error:
+        if getattr(args, "normalize_probabilities", False):
+            probs = normalize_probabilities(values)
+            if probs is None:
+                sys.exit(f"[ERR] 无法归一化：{error}")
+            print(f"[WARN] 已按 --normalize-probabilities 显式归一化：{values} -> {probs}")
+        else:
+            sys.exit(f"[ERR] {error}；如需归一化请显式传入 --normalize-probabilities")
+    else:
+        probs = {state: round(float(value), 2) for state, value in zip(STATES, values)}
     if max(probs.values()) > 90:
         print("[WARN] 单项后验概率 > 90%，违反 SKILL.md 极端概率约束（默认上限 80%~85%）")
-    return {k: round(v, 2) for k, v in probs.items()}
+    return probs
 
 
 def cmd_record(args):
@@ -305,22 +318,66 @@ def cmd_record(args):
         rec["s1"] = args.s1
     append_record(args.ledger, rec)
     print(f"[OK] 已记录 {args.date} 盘前预测 -> {args.ledger}")
-    dual_write_artifact("prediction" if phase == "preopen" else "auction", rec)
+    outcome = dual_write_artifact(
+        "prediction" if phase == "preopen" else "auction", rec,
+        ledger_path=getattr(args, "ledger", None),
+    )
+    enforce_strict_artifacts(args, outcome)
     if evidence:
         print("[HINT] 已存证据簇判档 " + ", ".join(f"{k}={v}" for k, v in evidence.items())
               + "；积累后 report 将输出各簇判读力统计")
 
 
-def dual_write_artifact(kind, record):
-    """兼容期双写：镜像到标准 Artifact 存储；失败仅告警，不影响台账与报告完成。"""
+def dual_write_artifact(kind, record, ledger_path=None):
+    """兼容期双写：镜像到标准 Artifact，并把结果落地为可审计状态。
+
+    失败仍不阻断台账与分析（公共契约要求），但不再只打印一行 [WARN]：
+    - 追加 artifact_status / evaluation_status 到 artifact_mirror_status.jsonl；
+    - 返回状态供 --strict-artifacts 决定退出码；
+    - cmd_report 汇总，让上层能看出证据链是否完整。
+    """
+    from tools.artifacts.mirror_status import STATUS_FILENAME, append_mirror_status
+
+    base_dir = Path(ledger_path).parent if ledger_path else Path(default_ledger()).parent
+    status, detail, destination = "saved", None, None
     try:
         from tools.artifacts.adapters import mirror_and_store
 
         destination = mirror_and_store(kind, record)
-        if destination is not None:
+        if destination is None:
+            status, detail = "skipped", "无对应 Artifact 类型"
+        else:
             print(f"[ARTIFACT] 双写 {kind} -> {destination}")
     except Exception as exc:  # noqa: BLE001 双写为旁路能力，任何失败都不得阻断主流程
+        status, detail = "failed", str(exc)
         print(f"[WARN] Artifact 双写失败（不影响台账与分析）: {exc}")
+
+    entry = {
+        "type": "artifact_mirror",
+        "date": str(record.get("date") or "")[:10],
+        "kind": kind,
+        "artifact_status": status,
+        "evaluation_status": (
+            "complete" if status == "saved" else "failed" if status == "failed" else "emitted_only"
+        ),
+        "detail": detail,
+        "destination": str(destination) if destination else None,
+    }
+    if status == "failed":
+        print(f"[WARN] artifact_status=failed / evaluation_status=failed（已写入 {STATUS_FILENAME}）")
+    if not append_mirror_status(base_dir, entry):
+        print(f"[WARN] 双写状态无法落盘到 {base_dir}")
+    return entry
+
+
+def enforce_strict_artifacts(args, outcome):
+    """严格模式：双写失败以非零退出码暴露，供 CI / 自动化检测。"""
+    if (
+        outcome
+        and outcome.get("artifact_status") == "failed"
+        and getattr(args, "strict_artifacts", False)
+    ):
+        sys.exit(f"[ERR] --strict-artifacts: Artifact 双写失败: {outcome.get('detail')}")
 
 
 
@@ -368,7 +425,8 @@ def cmd_result(args):
         rec["error_reasons"] = reasons
     append_record(args.ledger, rec)
     print(f"[OK] 已记录 {args.date} 收盘实际 (Z_ATR={args.z_atr} -> {STATE_CN[rec['actual_state']]}) -> {args.ledger}")
-    dual_write_artifact("close_actual", rec)
+    outcome = dual_write_artifact("close_actual", rec, ledger_path=getattr(args, "ledger", None))
+    enforce_strict_artifacts(args, outcome)
 
 
 def merge_pairs(preds, results):
@@ -484,7 +542,11 @@ def cmd_record_daily(args):
         rec["divergence_type"] = divergence_type
     append_record(args.daily_ledger, rec)
     print(f"[OK] 已记录 {args.date} 每日评分 -> {args.daily_ledger}")
-    dual_write_artifact("daily_score", rec)
+    outcome = dual_write_artifact(
+        "daily_score", rec,
+        ledger_path=getattr(args, "daily_ledger", None) or getattr(args, "ledger", None),
+    )
+    enforce_strict_artifacts(args, outcome)
 
 
 def cmd_report_daily(args):
@@ -581,6 +643,7 @@ def cmd_report(args):
         return
 
     briers, dir_hits, sector_hits, max_probs = [], 0, 0, []
+    invalid_briers = 0
     cal_buckets = {}  # argmax 概率档位 -> [预测均值, 实际命中列表]
     point_total = point_valid = 0
     top3_any_total = top3_any_hits = top3_ge2_total = top3_ge2_hits = 0
@@ -588,7 +651,11 @@ def cmd_report(args):
     for date, pred, res in pairs:
         probs = pred["probs"]
         state = res["actual_state"]
-        briers.append(brier_multiclass(probs, state))
+        score = brier_multiclass(probs, state)
+        if isinstance(score, (int, float)) and not isinstance(score, bool):
+            briers.append(score)
+        else:
+            invalid_briers += 1
         argmax_state = max(STATES, key=lambda s: probs[s])
         max_p = probs[argmax_state]
         max_probs.append(max_p)
@@ -618,8 +685,16 @@ def cmd_report(args):
             if low >= pred["s1"] and high <= pred["r1"]:
                 point_valid += 1
 
-    mean_brier = sum(briers) / len(briers)
-    print(f"• 多分类 Brier Score : {mean_brier:.3f}  ({'优' if mean_brier < 0.15 else '良' if mean_brier < 0.25 else '差'}, 越低越好)")
+    if briers:
+        mean_brier = sum(briers) / len(briers)
+        print(
+            f"• 多分类 Brier Score (归一化 0–1) : {mean_brier:.3f}  ({brier_grade(mean_brier)}, 越低越好；"
+            f"均匀基线 {BRIER_UNIFORM_BASELINE:.3f}，优于基线才有信息量)"
+        )
+    else:
+        print("• 多分类 Brier Score (归一化 0–1) : N/A（无合法概率分布样本）")
+    if invalid_briers:
+        print(f"    [WARN] {invalid_briers} 条记录的概率分布非法，未计入 Brier")
     print(f"• 三态方向命中率     : {dir_hits}/{len(pairs)} = {dir_hits / len(pairs) * 100:.1f}%")
     print(f"• 预测锐度 (均值max P): {sum(max_probs) / len(max_probs):.1f}%  ({'敢于区分' if sum(max_probs) / len(max_probs) >= 50 else '过于保守'})")
     print(f"• 主线 Top1 命中率   : {sector_hits}/{len(pairs)} = {sector_hits / len(pairs) * 100:.1f}%")
@@ -709,6 +784,21 @@ def cmd_report(args):
         if not any(result.get("top1_sector_change") is not None for _, _, result in pairs):
             print("    [NOTE] 尚无 --top1-sector-change 数据；result 时记录当日第一主线实际涨幅%后可输出涨幅对照")
 
+    from tools.artifacts.mirror_status import read_mirror_status, summarize
+
+    base_dir = Path(getattr(args, "ledger", None) or default_ledger()).parent
+    counts = summarize(read_mirror_status(base_dir), date_from=pairs[0][0])
+    print(
+        f"• Artifact 双写状态: 成功 {counts['saved']} / 失败 {counts['failed']} / "
+        f"跳过 {counts['skipped']}（共 {counts['total']} 次）"
+    )
+    if counts["failed"]:
+        failure = counts["last_failure"] or {}
+        print(
+            f"    [WARN] 证据链不完整，最近失败: {failure.get('date')} "
+            f"{failure.get('kind')} - {failure.get('detail')}"
+        )
+
 
 def cmd_replay(args):
     """当日推演化回放：盘前 → 竞价后验 → 收盘实际 → 修订对错评价"""
@@ -759,13 +849,16 @@ def cmd_replay(args):
     if "preopen" in chosen and "auction" in chosen:
         b_pre = brier_multiclass(chosen["preopen"]["probs"], result["actual_state"])
         b_auc = brier_multiclass(chosen["auction"]["probs"], result["actual_state"])
-        if b_auc < b_pre - 1e-9:
-            verdict = "改对了"
-        elif b_auc > b_pre + 1e-9:
-            verdict = "改错了"
+        if not all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (b_pre, b_auc)):
+            print("[竞价修订评价] 概率分布非法，无法计算 Brier")
         else:
-            verdict = "无实质变化"
-        print(f"[竞价修订评价] {phase_label['preopen']} Brier={b_pre:.3f} -> {phase_label['auction']} Brier={b_auc:.3f} ：{verdict}")
+            if b_auc < b_pre - 1e-9:
+                verdict = "改对了"
+            elif b_auc > b_pre + 1e-9:
+                verdict = "改错了"
+            else:
+                verdict = "无实质变化"
+            print(f"[竞价修订评价] {phase_label['preopen']} Brier={b_pre:.3f} -> {phase_label['auction']} Brier={b_auc:.3f} ：{verdict}")
     elif "preopen" in chosen:
         print("[竞价修订评价] 当日无竞价后验快照")
     return 0
@@ -811,6 +904,8 @@ def cmd_misses(args):
         pred = preds_by_date[d]
         res = results_by_date[d]
         brier = brier_multiclass(pred["probs"], res["actual_state"])
+        if not isinstance(brier, (int, float)) or isinstance(brier, bool):
+            continue
         if brier >= min_brier:
             scored.append((brier, d, pred, res, auctions_by_date.get(d)))
 
@@ -854,7 +949,9 @@ def cmd_misses(args):
             b_auc = brier_multiclass(auc["probs"], res["actual_state"])
             auc_probs = auc.get("probs", {})
             auc_max = max(auc_probs, key=auc_probs.get) if auc_probs else "N/A"
-            if b_auc < brier - 1e-9:
+            if not isinstance(b_auc, (int, float)) or isinstance(b_auc, bool):
+                auc_note = "竞价后验概率分布非法，无法计算 Brier"
+            elif b_auc < brier - 1e-9:
                 auc_note = f"修正为【{STATE_CN.get(auc_max, auc_max)}】(Brier改善至 {b_auc:.3f}，改对了)"
             elif b_auc > brier + 1e-9:
                 auc_note = f"修正为【{STATE_CN.get(auc_max, auc_max)}】(Brier恶化至 {b_auc:.3f}，改错了)"
@@ -1113,6 +1210,10 @@ def main():
     p_rec.add_argument("--data-status", choices=("ok", "partial", "degraded"), help="数据状态分组")
     p_rec.add_argument("--revise", action="store_true", help="显式追加修订，不覆盖原预测")
     p_rec.add_argument("--revision-reason", help="修订原因；--revise 时必填")
+    p_rec.add_argument("--normalize-probabilities", action="store_true",
+                       help="显式允许把非 100 的三态概率归一化（默认严格拒绝，避免台账与 Artifact 口径漂移）")
+    p_rec.add_argument("--strict-artifacts", action="store_true",
+                       help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_rec.set_defaults(func=cmd_record)
 
     p_res = sub.add_parser("result", help="收盘后记录当日实际")
@@ -1133,6 +1234,8 @@ def main():
     p_res.add_argument("--error-reasons", help="未命中归因，逗号分隔：data_missing/source_delay/event_shock/regime_misread/sector_mapping/threshold_issue/evidence_conflict/overconfidence")
     p_res.add_argument("--revise", action="store_true", help="显式追加结果纠错，不覆盖原记录")
     p_res.add_argument("--revision-reason", help="结果修订原因；--revise 时必填")
+    p_res.add_argument("--strict-artifacts", action="store_true",
+                       help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_res.set_defaults(func=cmd_result)
 
     p_rpt = sub.add_parser("report", help="输出滚动评估指标")
@@ -1187,6 +1290,8 @@ def main():
     p_drec.add_argument("--model-version", default=discover_model_version(), help="模型版本，默认读取当前项目版本")
     p_drec.add_argument("--formula-version", default=DAILY_FORMULA_VERSION, help="每日评分公式版本")
     p_drec.add_argument("--source-snapshot", help="关联的来源快照或 Handoff ID")
+    p_drec.add_argument("--strict-artifacts", action="store_true",
+                        help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_drec.set_defaults(func=cmd_record_daily)
 
     p_drpt = sub.add_parser("report-daily", help="输出每日评分分布与固定阈值历史落位")

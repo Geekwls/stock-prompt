@@ -64,16 +64,43 @@ def state_root(explicit=None):
     return Path.home() / ".stock-prompt" / "state"
 
 
-def dual_write_artifact(payload):
-    """兼容期双写：rotation/stock 交接镜像为标准 Artifact；失败仅告警，不影响 Handoff 完成。"""
+def dual_write_artifact(payload, state_dir=None):
+    """兼容期双写：rotation/stock 交接镜像为标准 Artifact，结果落地为可审计状态。
+
+    失败仍不阻断 Handoff 与分析（公共契约要求），但会追加
+    artifact_status / handoff_status 到 artifact_mirror_status.jsonl，
+    并返回状态供 --strict-artifacts 决定退出码。
+    """
+    from tools.artifacts.mirror_status import STATUS_FILENAME, append_mirror_status
+
+    base_dir = state_dir or state_root()
+    status, detail, destination = "saved", None, None
     try:
         from tools.artifacts.adapters import mirror_and_store
 
         destination = mirror_and_store("handoff", payload)
-        if destination is not None:
+        if destination is None:
+            status, detail = "skipped", "无对应 Artifact 类型"
+        else:
             print(f"[ARTIFACT] 双写 {payload.get('report_type')} -> {destination}")
     except Exception as exc:  # noqa: BLE001 旁路能力，任何失败都不得阻断主流程
+        status, detail = "failed", str(exc)
         print(f"[WARN] Artifact 双写失败（不影响 Handoff）: {exc}")
+
+    entry = {
+        "type": "artifact_mirror",
+        "date": str(payload.get("as_of") or "")[:10],
+        "kind": "handoff",
+        "artifact_status": status,
+        "handoff_status": "saved" if status == "saved" else "emitted_only",
+        "detail": detail,
+        "destination": str(destination) if destination else None,
+    }
+    if status == "failed":
+        print(f"[WARN] artifact_status=failed / handoff_status=emitted_only（已写入 {STATUS_FILENAME}）")
+    if not append_mirror_status(base_dir, entry):
+        print(f"[WARN] 双写状态无法落盘到 {base_dir}")
+    return entry
 
 
 def discover_model_version():
@@ -380,6 +407,8 @@ def main():
     source.add_argument("--input")
     source.add_argument("--stdin", action="store_true")
     write.add_argument("--model-version")
+    write.add_argument("--strict-artifacts", action="store_true",
+                       help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
 
     latest = sub.add_parser("latest", help="读取最近有效 Handoff")
     latest.add_argument("--within-trading-days", type=int, default=3)
@@ -401,7 +430,12 @@ def main():
         payload = prepare_handoff(load_json(args.input, args.stdin), args.model_version)
         print(atomic_write(payload, root))
         if payload.get("report_type") in ("rotation", "stock"):
-            dual_write_artifact(payload)
+            outcome = dual_write_artifact(payload, state_dir=root)
+            if (
+                outcome.get("artifact_status") == "failed"
+                and getattr(args, "strict_artifacts", False)
+            ):
+                sys.exit(f"[ERR] --strict-artifacts: Artifact 双写失败: {outcome.get('detail')}")
         return 0
     if args.command == "latest":
         if args.within_trading_days < 1:

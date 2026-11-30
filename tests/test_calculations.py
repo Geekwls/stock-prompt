@@ -63,8 +63,24 @@ class SectorAndStockCalculationsTest(unittest.TestCase):
 
 
 class MetricCalculationsTest(unittest.TestCase):
-    def test_brier_matches_existing_ledger_convention(self):
-        self.assertAlmostEqual(calculate_multiclass_brier({"up": 60, "side": 30, "down": 10}, "up")["value"], 0.26)
+    def test_brier_is_normalized_to_zero_one(self):
+        """三分类平方和 0–2 必须除以 K-1 归一化；0.26 的原始平方和 -> 0.13。"""
+        outcome = calculate_multiclass_brier({"up": 60, "side": 30, "down": 10}, "up")
+        self.assertAlmostEqual(outcome["value"], 0.13)
+        self.assertEqual(outcome["formula_version"], "multiclass-brier-v2")
+        self.assertTrue(outcome["normalized"])
+        self.assertAlmostEqual(outcome["uniform_baseline"], 1 / 3, places=6)
+
+    def test_brier_rejects_invalid_probability_distribution(self):
+        """合计非 100/1 的概率向量不得被硬算成分数。"""
+        for probs in (
+            {"up": 0.4, "side": 0.4, "down": 0.4},
+            {"up": 60, "side": 30, "down": 5},
+            {"up": "x", "side": 30, "down": 10},
+        ):
+            outcome = calculate_multiclass_brier(probs, "up")
+            self.assertEqual(outcome["value"], "N/A")
+            self.assertEqual(outcome["status"], "unavailable")
 
     def test_interval_and_ndcg(self):
         self.assertEqual(calculate_interval_score(90, 110, 100)["value"], 20)

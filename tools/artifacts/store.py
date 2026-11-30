@@ -10,6 +10,8 @@ import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
+from tools.probability_contract import validate_probability_object
+
 
 TYPE_NAMES = {
     "string": str,
@@ -62,7 +64,33 @@ def _type_ok(value, expected):
     return False
 
 
-def _validate_node(value, rule, path, errors):
+def _resolve_ref(ref, root_schema):
+    """解析本地 JSON Pointer（#/$defs/...）；远程与非法引用返回 None。"""
+    if not isinstance(ref, str) or not ref.startswith("#/"):
+        return None
+    node = root_schema
+    for token in ref[2:].split("/"):
+        token = token.replace("~1", "/").replace("~0", "~")
+        if not isinstance(node, dict) or token not in node:
+            return None
+        node = node[token]
+    return node
+
+
+def _validate_node(value, rule, path, errors, root=None, depth=0):
+    if not isinstance(rule, dict):
+        return
+    if depth > 12:
+        errors.append(f"{path} schema 引用嵌套过深")
+        return
+    root = root if root is not None else rule
+    if "$ref" in rule:
+        target = _resolve_ref(rule["$ref"], root)
+        if target is None:
+            errors.append(f"{path} 无法解析 schema 引用 {rule['$ref']}")
+            return
+        _validate_node(value, target, path, errors, root, depth + 1)
+        return
     if "type" in rule and not _type_ok(value, rule["type"]):
         errors.append(f"{path} 类型错误，期望 {rule['type']}")
         return
@@ -89,14 +117,14 @@ def _validate_node(value, rule, path, errors):
             errors.append(f"{path} 存在重复项")
         if isinstance(rule.get("items"), dict):
             for index, item in enumerate(value):
-                _validate_node(item, rule["items"], f"{path}[{index}]", errors)
+                _validate_node(item, rule["items"], f"{path}[{index}]", errors, root, depth + 1)
     if isinstance(value, dict):
         for required in rule.get("required", []):
             if required not in value:
                 errors.append(f"{path}.{required} 缺失")
         for key, child_rule in rule.get("properties", {}).items():
             if key in value:
-                _validate_node(value[key], child_rule, f"{path}.{key}", errors)
+                _validate_node(value[key], child_rule, f"{path}.{key}", errors, root, depth + 1)
         if rule.get("additionalProperties") is False:
             unexpected = set(value) - set(rule.get("properties", {}))
             for key in sorted(unexpected):
@@ -115,15 +143,13 @@ def validate_artifact(payload):
     except (OSError, ValueError, RuntimeError, json.JSONDecodeError) as exc:
         return [str(exc)]
     errors = []
-    _validate_node(payload, base_schema, "$", errors)
-    _validate_node(payload, schema, "$", errors)
-    probabilities = payload.get("probabilities") or payload.get("posterior_probabilities")
+    _validate_node(payload, base_schema, "$", errors, root=base_schema)
+    _validate_node(payload, schema, "$", errors, root=schema)
+    probabilities = payload.get("probabilities")
+    if probabilities is None:
+        probabilities = payload.get("posterior_probabilities")
     if probabilities is not None:
-        values = [probabilities.get(name) for name in ("up", "side", "down")]
-        if any(not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0 for value in values):
-            errors.append("概率必须是非负数")
-        elif abs(sum(values) - 100.0) > 0.05:
-            errors.append("up/side/down 概率合计必须为 100")
+        errors.extend(validate_probability_object(probabilities))
     if payload.get("artifact_type") == "auction" and payload.get("parent_snapshot_id") == payload.get("snapshot_id"):
         errors.append("Auction Artifact 必须引用独立的 PREOPEN 快照")
     return errors

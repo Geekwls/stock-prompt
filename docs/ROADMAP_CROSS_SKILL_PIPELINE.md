@@ -83,7 +83,12 @@
   独立 Calibration Engine 消费 Prediction Artifact 与 CloseActual Artifact，评估：
   - **大盘点位命中率**：收盘价是否落在 $[S_1, R_1]$ 预估波动区间。
   - **主线命中率 (Hit Rate)**：早盘推演的前 3 主线是否有 $\ge 2$ 个进入全市场实际领涨 Top 10%。
-  - **概率精确度 (Brier Score)**：量化输出三态概率预测的均方误差（$Brier = \frac{1}{N} \sum (f_t - o_t)^2$）。
+  - **概率精确度 (Brier Score)**：三态（涨/震/跌）归一化多分类 Brier，
+    $Brier = \frac{1}{2N}\sum_{t=1}^{N}\sum_{c \in \{up,side,down\}} (f_{t,c} - o_{t,c})^2$，
+    取值 **0–1**（除以 $K-1=2$ 归一化，越低越好）。均匀先验基线为 **1/3**，只有低于基线才说明预测有信息量；
+    台账评级阈值为「优 < 0.15 / 良 < 0.25 / 差 ≥ 0.25」。概率分布合计不等于 100（或 0–1 制不等于 1）时
+    返回 `N/A` 并排除出统计，禁止静默归一化。实现见 `tools/calculations/metrics.py`（`multiclass-brier-v2`）
+    与 `tools/probability_contract.py`（量纲与合计的单一事实源）。
 
 ---
 

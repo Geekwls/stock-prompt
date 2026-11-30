@@ -85,6 +85,41 @@ class VersionParityTest(unittest.TestCase):
             errors = PARITY.collect_errors()
             self.assertTrue(any("plugin.json skills" in item for item in errors))
 
+    def test_plugin_mcp_entrypoint_accepts_registry_relative_path(self):
+        plugin = json.loads((PARITY.ROOT / "plugin.json").read_text(encoding="utf-8"))
+        self.assertEqual(PARITY.validate_mcp_entrypoint(plugin, PARITY.load_registry()), [])
+
+    def test_plugin_mcp_entrypoint_placeholder_is_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = build_repo_snapshot(temporary)
+            plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+            plugin["mcpServers"]["marketgraph-data"]["args"] = [
+                "${pluginRoot}/mcp/marketgraph-mcp/server.py"
+            ]
+            (root / "plugin.json").write_text(json.dumps(plugin, ensure_ascii=False), encoding="utf-8")
+            self.use_snapshot(root)
+            errors = PARITY.collect_errors()
+            self.assertTrue(any("args" in item for item in errors))
+            self.assertTrue(any("占位符" in item for item in errors))
+
+    def test_plugin_mcp_entrypoint_path_mismatch_is_reported(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = build_repo_snapshot(temporary)
+            plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+            plugin["mcpServers"]["marketgraph-data"]["args"] = ["mcp/wrong-server.py"]
+            (root / "plugin.json").write_text(json.dumps(plugin, ensure_ascii=False), encoding="utf-8")
+            self.use_snapshot(root)
+            self.assertTrue(any("args" in item for item in PARITY.collect_errors()))
+
+    def test_plugin_mcp_command_must_be_bare_token(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = build_repo_snapshot(temporary)
+            plugin = json.loads((root / "plugin.json").read_text(encoding="utf-8"))
+            plugin["mcpServers"]["marketgraph-data"]["command"] = "python3 server.py"
+            (root / "plugin.json").write_text(json.dumps(plugin, ensure_ascii=False), encoding="utf-8")
+            self.use_snapshot(root)
+            self.assertTrue(any("command" in item for item in PARITY.collect_errors()))
+
     def test_mcp_tool_list_drift_is_reported(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = build_repo_snapshot(temporary)

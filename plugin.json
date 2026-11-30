@@ -14,9 +14,9 @@
   "mcpServers": {
     "marketgraph-data": {
       "command": "python3",
-      "args": [
-        "${pluginRoot}/mcp/marketgraph-mcp/server.py"
-      ]
+        "args": [
+          "mcp/marketgraph-mcp/server.py"
+        ]
     }
   }
 }

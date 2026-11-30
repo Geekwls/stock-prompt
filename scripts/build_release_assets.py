@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""构建 GitHub Release 完整包、Skills 直装包与 SHA256SUMS。"""
+"""构建 GitHub Release 完整包、Skills 直装包、WorkBuddy 专家包与 SHA256SUMS。"""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_workbuddy_package
 import install_skills
 from project_registry import load_registry
 
@@ -79,10 +80,15 @@ def main(argv=None):
     finally:
         temporary_manifest.unlink(missing_ok=True)
         full_manifest.unlink(missing_ok=True)
+    expert = build_workbuddy_package.build_workbuddy_zip(version=version, output_dir=output)
     sums = output / "SHA256SUMS"
-    sums.write_text(f"{digest(full)}  {full.name}\n{digest(skills)}  {skills.name}\n", encoding="utf-8")
+    sums.write_text(
+        "".join(f"{digest(path)}  {path.name}\n" for path in (full, skills, expert)),
+        encoding="utf-8",
+    )
     print(full)
     print(skills)
+    print(expert)
     print(sums)
     return 0
 

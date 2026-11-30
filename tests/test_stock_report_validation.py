@@ -3,6 +3,13 @@ import unittest
 from pathlib import Path
 
 
+# 报告卡渲染依赖 Pillow（requirements.txt 已声明）。缺失时跳过整个模块，
+# 避免 unittest discover 把导入失败记为 ERROR 并漏收集其余用例。
+if importlib.util.find_spec("PIL") is None:
+    raise unittest.SkipTest(
+        "未安装 Pillow，跳过报告卡测试；执行 pip install -r requirements.txt 后恢复"
+    )
+
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "generate_report_card.py"
 SPEC = importlib.util.spec_from_file_location("generate_report_card", MODULE_PATH)
 REPORT = importlib.util.module_from_spec(SPEC)

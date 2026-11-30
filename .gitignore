@@ -25,4 +25,5 @@ dist/
 /huashengtiancheng_stock_card.json
 
 # AI 工作区（本地记忆与技能，不纳入提交）
+.workbuddy/
 .workbuddy-ai/

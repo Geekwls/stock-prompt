@@ -25,7 +25,7 @@
 2. **🚀 四大证据包并发多线程抓取提速 (v8.1.4)**
    - 盘前推演、收盘复盘、5日板块轮动及个股诊断四大核心证据包全面引入 `ThreadPoolExecutor` 6 线程并行拉取，数据获取耗时从 3~5 秒大幅压缩至 **1 秒以内**。
 3. **🛡️ 交易日历确定性工具与时间门禁 (v8.1.4)**
-   - 新增 `scripts/trading_calendar.py`，法定休市日与周末强制校验，台账落盘拦截非法日期，根治大模型日期幻觉；全量测试套件扩充至 **339 项且 100% 保持全绿**。
+   - 新增 `scripts/trading_calendar.py`，法定休市日与周末强制校验，台账落盘拦截非法日期，根治大模型日期幻觉；全量测试套件保持全绿（实时数量以 CI 为准，避免文档计数漂移）。
 4. **🩺 MCP 缓存安全治理与网络容灾自愈 (v8.1.4)**
    - 引入容量硬上限 `MAX_CACHE_ENTRIES = 1000` 与 LRU 淘汰淘汰机制；带随机抖动的指数退避重试（Jittered Backoff）与弹性断路器 Half-Open 试探自愈；`doctor.py` 支持 `--ping` 动态测速。
 5. **🩺 全项目二次审计修复：乐观默认值 / 死分支 / 口径混用 (v8.1.3)**
@@ -34,35 +34,35 @@
    - **降级诚实性**：新增 `breadth_red_ratio` 修复「二八分化」死分支；`_make_context_envelope` 新增 `core_data_available`，个股诊断在核心数据全失时判 `unavailable` 而非被派生块掩盖为 `partial`；无年线证据时威科夫不再默认「牛市主升」。
    - **台账与更新器**：`record-daily` 换主线时清理未显式提供的旧主线状态与 SEI；`migrate` 计数覆盖全部补写字段；`version_key` 解析失败返回 `None` 哨兵（修复降级被误判为升级）；`save_cache` 补 `fsync`。
    - **测试诚实性**：修复一处 mock 注入生产端不存在字段导致的**测试假阳性**，并补齐信封可用性、广度解析、威科夫阶段、轮动权重、台账迁移等回归用例，全量 **312** 项单元测试全绿。
-2. **🛡️ 实战风控与资金分配引擎 (v8.1.0)**
+6. **🛡️ 实战风控与资金分配引擎 (v8.1.0)**
    - 将全市场情绪分、Market Regime、二八割裂度与大面率直接映射为**次日全局最大仓位上限与单票风控配额**，并在《次日实战候选作战池》上方强制显示仓位预算卡与现金安全垫底线。
    - 覆盖极端大面与流动性踩踏防爆雷（跌停封单金额 + 日内大面率）、板块成交容量门槛（`mega_mainline` 需份额 ≥4% **且** 绝对额达标）、资金跷跷板外溢矩阵、个股阶梯动态移动止盈，以及逆势加仓摊平一票否决。
-3. **🔍 板块轮动逻辑审计修复 (v8.1.2)**
+7. **🔍 板块轮动逻辑审计修复 (v8.1.2)**
    - `assess_rotation_effectiveness` 移除乐观默认值——任一输入缺失即返回 `N/A`，杜绝漏传参时静默输出「主线聚焦 / 有效 / 低风险」的假阳性；`calculate_sector_cannibalization` 分类改为互斥有序并新增 `concentrated_mainline`，历史死分支 `broad_retreat` 恢复可达。
    - `validate_sector_capacity` 修复「份额或绝对额任一达标」的 OR 后门并支持成交额基准归一化；`calculate_rotation_state` 补齐 State 2「畏高切低」证据状态；`map_capital_seesaw_matrix` 显式区分「规则推演」与「已核验证据」。
    - 新增 `calculate_rotation_migration`（区分持续流入与单日爆量）与 `map_exhaustion_to_lifecycle`（SEI 与生命周期一致性校验）；`get_rotation_context` 补齐承诺的 `dominant_sectors_kline` 与 `coverage_audit` 字段；战术结论经 `eval_tracker.py record-daily / reconcile-tactics / report-tactics` 纳入评估台账，可被次日行情证伪。
-4. **🔧 MCP 数据源排雷与多源口径显式化 (v8.1.1)**
+8. **🔧 MCP 数据源排雷与多源口径显式化 (v8.1.1)**
    - 公司质量层恢复可用（`result` 显式判空、财务/解禁/资产负债三段独立容错、解禁查询降序修复漏报假阴性）；板块传参体系改为按 `total` 全量翻页聚合，`STATIC_SECTOR_MAP` 等 37 个映射逐一核验修正，无效传参回传全量可用板块清单。
    - 资金流三来源全部打 `sector_taxonomy` 口径标签，兜底源 `data_status` 显式降为 `partial` 并列 `unavailable_sources`；`get_sector_kline` 全链路失败显式 `source_unavailable`，杜绝盘后静默切口径导致结论不可复现。
-5. **🔌 内置 21 个结构化数据与研究闭环 MCP 工具 (`marketgraph-mcp`)**
+9. **🔌 内置 21 个结构化数据与研究闭环 MCP 工具 (`marketgraph-mcp`)**
    - 零注册、免 Token；MCP 核心使用 Python 3.10+ 标准库实现，报告卡依赖 Pillow。
    - 直连腾讯证券与东方财富公开网络节点，涵盖 750 日 K 线、周线共振、当日分时、龙虎榜席位、行业资金流及等权篮子容灾；所有输出仍按 P3 公开网关证据记录，显著降低而不能宣称彻底消除幻觉风险。
-6. **🔤 纯中文股票名秒级智能联想解析**
+10. **🔤 纯中文股票名秒级智能联想解析**
    - 无论输入数字代码（`301489`）、带前后缀代码（`sz301489`, `600519.SH`）还是**纯中文股票名称**（如“贵州茅台”、“中际旭创”），底层毫秒级自动解析标准化，彻底告别繁琐代码查找。
-7. **🎯 四类股票生态分型 + 三档数据模式**
+11. **🎯 四类股票生态分型 + 三档数据模式**
    - 自动识别情绪连板、机构趋势、红利价值、事件特型，分别使用不同模块权重；威科夫仅在适用时参与研判。
    - `full / reduced / event` 模式避免用 120 根 K 线一刀切次新与复牌股；降级模式只给条件情景，不给虚假精确分。
-8. **💬 散户友好：首屏「30 秒大白话速览」与持仓场景分流**
+12. **💬 散户友好：首屏「30 秒大白话速览」与持仓场景分流**
    - **结论前置**：研报第一屏直截了当回答 3 句话——*“现在发生了什么 / 为什么这么看 / 什么情况说明判断错了（认赔止损点）”*，大白话决策一目了然。
    - **通俗比喻**：首次出现的威科夫技术黑话强制附带生活化比喻（如 Bias 偏离 ➡️ 像皮筋拉伸；ATR 波动率 ➡️ 股票单日心跳振幅；Spring 弹簧 ➡️ 假摔诱空坑），在八层量化证据纪律不减分毫的前提下，让小白也能轻松读懂。
-9. **🧭 全流程 5 大 Skill 协同编排与程序化交接 (`stock-research-router`)**
+13. **🧭 全流程 5 大 Skill 协同编排与程序化交接 (`stock-research-router`)**
    - 新增总控路由 Skill，自动协调 **盘前推演 ➡️ 盘中竞价 ➡️ 收盘复盘 ➡️ 5日轮动 ➡️ 穿透个股诊断** 的跨时段闭环。
    - 跨技能交接升级为程序化强校验的 `handoff_store.py` 与 Schema 资产，市场与板块结论无缝向下游继承，避免重复分析。
-10. **📊 盘前 ↔ 盘后自校准评估台账 (Brier Loop)**
+14. **📊 盘前 ↔ 盘后自校准评估台账 (Brier Loop)**
    - 盘前推演概率与收盘实际表现自动落盘至 `~/.stock-prompt/eval/predictions.jsonl`，滚动统计方向命中率、Brier Score、主线 Top3 命中率与空间有效率；情绪五项分自动落盘并支持历史滚动 P 分位自校准。
-11. **🛡️ 防漂移测试套件**
+15. **🛡️ 防漂移测试套件**
    - 自动化测试覆盖行情门槛、数据降级审计、Artifact/Schema 合规性、状态隔离、确定性计算、版本防漂移与断路器容灾机制；实时数量以 CI 为准，避免文档计数漂移。
-12. **⚔️ 日内实战闭环与战术门禁**
+16. **⚔️ 日内实战闭环与战术门禁**
    - `daily-review` 审计二八撕裂、假阳线和 10:00 分水岭脉冲，并输出次日候选作战池。
    - `market-prediction` 可按昨日触发器逐条核销 9:25 竞价结果；`reconcile_watchlist_triggers` 只接受可追溯观测证据。
    - `stock-analysis` 对退潮期和加速期后排跟风返回 `entry_allowed=false`、`position_cap=0`；Router 校验事件是否处于对应交易时段。
@@ -148,6 +148,8 @@ stock-prompt/
 
 服务端基于标准 JSON-RPC 2.0 stdio 协议运行，内置 3 分钟盘中轻量缓存与历史数据 24 小时长缓存，内置请求频控与断路器熔断机制：
 
+> 下表前 13 项为公开行情数据工具，随后 4 项为四大研究场景的标准化上下文证据包，最后 4 项为研究闭环工具，合计 **21 个**。
+
 | 工具名称 | 核心能力与输出指标 | 典型适配场景 |
 | :--- | :--- | :--- |
 | `get_stock_quote` | 实时价格、PE(TTM)、PB、总/流通市值、换手率、五档盘口、纯中文名自动联想 | 任意时段实时估值与微观盘口 |
@@ -163,6 +165,14 @@ stock-prompt/
 | `get_basket_index` | 以腾讯前复权日 K 构造**等权篮子代理指数**（日度再平衡口径），披露成分覆盖度与失败清单 | 行业指数接口抖动时的合规代理序列对冲 |
 | `get_longhubang_detail`| 全市场日度龙虎榜总览或个股前 5 大买卖席位穿透（自动识别机构专用、外资北向与游资营业部） | 资金合力属性、机构净买入与游资溢价研判 |
 | `get_company_quality` | 核心财务指标（营收/净利同比、ROE、毛利率、负债率）、商誉占比、未来限售解禁日筛查；财务/解禁/资产负债三段独立容错，无记录显式说明而非整体不可用 | `stock-analysis` L8 公司基本面排雷与解禁雷达 |
+| `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数 T-1 收盘/涨跌/ATR14/均线点位、两市量能偏离度与情绪总分、连板梯队摘要与市场广度红盘率（统一标准化信封） | `market-prediction` 盘前全景推演 |
+| `get_close_review_context` | 收盘标准化上下文证据包：聚合收盘核心指数表现、全市场量能与真实炸板率、红盘率分布、主力资金流入前列板块及领涨板块封板质量（带缺失审计） | `daily-review` 收盘事实复盘 |
+| `get_rotation_context` | 5 日轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准与全市场情绪序列（用于计算 SEI 与主线生命周期） | `sector-rotation` 资金迁移与主线研判 |
+| `get_stock_diagnostic_context` | 个股分型诊断证据包：聚合行情、财务、分时、席位与双基准，并预计算 `full / reduced / event` 数据模式、生态模型、威科夫适用性和持仓场景 | `stock-analysis` 八层诊断 |
+| `save_artifact` | 校验并不可变保存标准研究 Artifact；同一 `snapshot_id` 不允许覆盖 | 跨 Skill 交接与证据留痕 |
+| `load_artifact` | 按 `snapshot_id` 精确读取，或按类型、交易日、标的读取最新标准 Artifact | 继承前序 Regime 与主线结论 |
+| `evaluate_prediction` | 将 prediction / auction Artifact 与同交易日 close_actual Artifact 对齐，计算 Brier、方向命中、板块 Top3 命中与点位触碰 | 盘前 ↔ 盘后自校准闭环 |
+| `render_report` | 把标准 Artifact 渲染为可分享 Markdown，或把完整 `report_data` 渲染为金融研报风 PNG 长图（需 Pillow） | 战报卡片与研报输出 |
 
 ---
 
@@ -353,11 +363,12 @@ python scripts/stock_prompt.py update apply --yes
 
 每个 Skill 可调用 `python scripts/update_manager.py reminder --quiet` 进行非阻断提醒：24 小时内最多联网一次，无新版本或检查失败时保持静默；发现新版本时只在报告末尾提示，不会未经确认自动更新。
 
-每次 GitHub Release 自动发布完整项目包、Skills 直装包和 SHA-256 校验文件：
+每次 GitHub Release 自动发布完整项目包、Skills 直装包、WorkBuddy 专家包和 SHA-256 校验文件（`SHA256SUMS` 覆盖全部三个 zip）：
 
 ```text
 stock-prompt-vX.Y.Z.zip
 stock-prompt-skills-vX.Y.Z.zip
+stock-prompt-workbuddy-expert-vX.Y.Z.zip
 SHA256SUMS
 ```
 

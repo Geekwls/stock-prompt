@@ -49,9 +49,15 @@ def permission_status(path, expected):
     return {"exists": True, "secure": mode & ~expected == 0, "mode": oct(mode)}
 
 
-def mcp_registered():
-    home = Path.home()
+def mcp_registered(home=None):
+    """检测宿主 MCP 配置中是否存在已启用的 marketgraph 服务。
+
+    WorkBuddy 桌面端使用 ~/.workbuddy/mcp.json；其余宿主沿用历史路径。
+    JSON 配置按 mcpServers 精确判定并排除 disabled 服务，避免文本误报。
+    """
+    home = Path(home) if home is not None else Path.home()
     candidates = (
+        home / ".workbuddy" / "mcp.json",
         home / ".gemini" / "config" / "mcp_config.json",
         home / ".gemini" / "antigravity" / "mcp_config.json",
         home / ".gemini" / "antigravity-cli" / "mcp_config.json",
@@ -65,7 +71,23 @@ def mcp_registered():
     )
     for path in candidates:
         try:
-            if path.is_file() and "marketgraph" in path.read_text(encoding="utf-8", errors="ignore"):
+            if not path.is_file():
+                continue
+            text = path.read_text(encoding="utf-8", errors="ignore")
+            if path.suffix == ".json":
+                try:
+                    payload = json.loads(text)
+                except ValueError:
+                    payload = None
+                if isinstance(payload, dict) and isinstance(payload.get("mcpServers"), dict):
+                    if any(
+                        "marketgraph" in str(name)
+                        and not (isinstance(config, dict) and config.get("disabled") is True)
+                        for name, config in payload["mcpServers"].items()
+                    ):
+                        return True
+                    continue
+            if "marketgraph" in text:
                 return True
         except OSError:
             continue

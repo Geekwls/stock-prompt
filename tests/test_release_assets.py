@@ -30,6 +30,26 @@ class ReleaseAssetsTest(unittest.TestCase):
             self.assertEqual(payload["project_version"], "7.5.0")
             self.assertIn("stock-analysis/scripts/update_manager.py", payload["hashes"])
 
+    def test_release_assets_include_workbuddy_expert_and_checksums(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            output = Path(temporary) / "dist"
+            self.assertEqual(BUILDER.main(["--version", "v7.5.0", "--output", str(output)]), 0)
+            lines = (output / "SHA256SUMS").read_text(encoding="utf-8").strip().splitlines()
+            self.assertEqual(len(lines), 3)
+            names = [line.split()[-1] for line in lines]
+            expert_name = "stock-prompt-workbuddy-expert-v7.5.0.zip"
+            self.assertIn(expert_name, names)
+            for line in lines:
+                expected, name = line.split()
+                self.assertEqual(expected, BUILDER.digest(output / name))
+            with zipfile.ZipFile(output / expert_name) as bundle:
+                manifest = json.loads(bundle.read(".codebuddy-plugin/plugin.json"))
+            self.assertEqual(manifest["version"], "7.5.0")
+            self.assertEqual(
+                manifest["mcpServers"]["marketgraph-data"]["args"],
+                ["mcp/marketgraph-mcp/server.py"],
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

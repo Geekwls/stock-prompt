@@ -1,41 +1,46 @@
 #!/usr/bin/env python3
 """构建符合腾讯 WorkBuddy / CodeBuddy 专家与插件规范的标准 ZIP 压缩包。"""
 
+import argparse
 import json
-import os
-import sys
 import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DIST = ROOT / "dist"
-DIST.mkdir(exist_ok=True)
 
 
-def build_workbuddy_zip():
-    target_zip = DIST / "stock-prompt-workbuddy-expert.zip"
-    skills_root = ROOT / ".agents" / "skills"
-    version = "8.1.4"
-
-    # 读取当前版本 (优先 registry.json，再兼容 version.json)
+def resolve_version(explicit=None):
+    """优先取发布流水线传入的版本，其次读 registry.json，最后兼容 version.json。"""
+    if explicit:
+        return str(explicit).lstrip("v")
+    version = None
     registry_file = ROOT / "registry.json"
     if registry_file.is_file():
         try:
-            version = json.loads(registry_file.read_text(encoding="utf-8")).get("project", {}).get("version", version)
+            version = json.loads(registry_file.read_text(encoding="utf-8")).get("project", {}).get("version")
         except Exception:
             pass
     version_file = ROOT / "version.json"
     if version_file.is_file():
         try:
             v_data = json.loads(version_file.read_text(encoding="utf-8"))
-            version = v_data.get("latest") or v_data.get("version") or version
+            version = version or v_data.get("latest") or v_data.get("version")
         except Exception:
             pass
+    return str(version or "0.0.0").lstrip("v")
+
+
+def build_workbuddy_zip(version=None, output_dir=None):
+    tag = resolve_version(version)
+    output = Path(output_dir) if output_dir else ROOT / "dist"
+    output.mkdir(parents=True, exist_ok=True)
+    target_zip = output / f"stock-prompt-workbuddy-expert-v{tag}.zip"
+    skills_root = ROOT / ".agents" / "skills"
 
     # 规范的 WorkBuddy / CodeBuddy 专家 plugin.json 配置 (严格满足平台全部必填字段)
     codebuddy_manifest = {
         "name": "stock-prompt",
-        "version": version,
+        "version": tag,
         "description": "A股量化分析与实战风控框架 (盘前研判/收盘复盘/板块轮动/个股诊断/总控路由)",
         "author": {
             "name": "Geekwls"
@@ -188,7 +193,12 @@ def build_workbuddy_zip():
 
     print(f"[OK] WorkBuddy 专用专家包构建成功: {target_zip}")
     print(f"     文件大小: {target_zip.stat().st_size} 字节 ({round(target_zip.stat().st_size / 1024, 1)} KB)")
+    return target_zip
 
 
 if __name__ == "__main__":
-    build_workbuddy_zip()
+    parser = argparse.ArgumentParser(description="构建 WorkBuddy / CodeBuddy 专家发布包")
+    parser.add_argument("--version", help="发布版本，例如 8.1.4 或 v8.1.4（默认读 registry.json）")
+    parser.add_argument("--output", default="dist", help="输出目录（默认 dist）")
+    cli_args = parser.parse_args()
+    build_workbuddy_zip(version=cli_args.version, output_dir=cli_args.output)

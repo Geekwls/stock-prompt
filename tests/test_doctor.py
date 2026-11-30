@@ -1,8 +1,8 @@
 import importlib.util
+import json
+import tempfile
 import unittest
 from pathlib import Path
-
-
 from unittest.mock import patch
 
 
@@ -40,3 +40,53 @@ class DoctorTest(unittest.TestCase):
             for t in net["targets"]:
                 self.assertEqual(t["status"], "ok")
                 self.assertIsNotNone(t["latency_ms"])
+
+
+class McpRegistrationTest(unittest.TestCase):
+    def write_workbuddy_config(self, home, payload):
+        config_dir = home / ".workbuddy"
+        config_dir.mkdir(parents=True, exist_ok=True)
+        (config_dir / "mcp.json").write_text(json.dumps(payload), encoding="utf-8")
+
+    def test_workbuddy_mcp_config_is_detected(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            self.write_workbuddy_config(home, {"mcpServers": {
+                "marketgraph-data": {
+                    "command": "python3",
+                    "args": ["/tmp/marketgraph/server.py"],
+                    "disabled": False,
+                },
+                "wyckoff-analyzer": {"command": "python3", "args": ["/tmp/other.py"]},
+            }})
+            self.assertTrue(DOCTOR.mcp_registered(home=home))
+
+    def test_disabled_marketgraph_is_not_registered(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            self.write_workbuddy_config(home, {"mcpServers": {
+                "marketgraph-data": {"command": "python3", "disabled": True},
+            }})
+            self.assertFalse(DOCTOR.mcp_registered(home=home))
+
+    def test_unrelated_servers_are_not_registered(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            self.write_workbuddy_config(home, {"mcpServers": {
+                "wyckoff-analyzer": {"command": "python3", "args": ["/tmp/other.py"]},
+            }})
+            self.assertFalse(DOCTOR.mcp_registered(home=home))
+
+    def test_nonstandard_json_falls_back_to_text(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            cursor = home / ".cursor"
+            cursor.mkdir()
+            (cursor / "mcp.json").write_text(
+                '{"mcp": {"marketgraph-data": "enabled"}}', encoding="utf-8"
+            )
+            self.assertTrue(DOCTOR.mcp_registered(home=home))
+
+
+if __name__ == "__main__":
+    unittest.main()

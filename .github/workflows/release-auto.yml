@@ -52,7 +52,7 @@ jobs:
         run: |
           python3 scripts/extract_release_notes.py --version "$RELEASE_TAG" --output RELEASE_NOTES.md
 
-      - name: Build release archives and checksums
+      - name: Build release archives (incl. WorkBuddy expert package) and checksums
         env:
           RELEASE_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
         run: python3 scripts/build_release_assets.py --version "$RELEASE_TAG" --output dist

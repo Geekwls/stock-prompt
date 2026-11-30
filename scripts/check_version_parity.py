@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""校验项目、插件、MCP 组件、工具清单与发布标签的一致性。"""
+"""校验项目、插件、MCP 组件、工具清单、入口路径与发布标签的一致性。"""
 
 import argparse
 import ast
@@ -23,6 +23,36 @@ def assigned_literal(path, variable):
     raise ValueError(f"{path} 未找到 {variable}")
 
 
+def validate_mcp_entrypoint(plugin, registry):
+    """校验 plugin.json 的 MCP 入口与注册表一致，并拦截不被规范支持的占位符。
+
+    Agent Plugins 1.0 只展开 ${PLUGIN_ROOT} / ${CLAUDE_PLUGIN_ROOT}；
+    ${pluginRoot} 会被宿主当作字面量传给 MCP 进程，导致入口路径不存在。
+    """
+    errors = []
+    name = registry["mcp"]["name"]
+    entrypoint = registry["mcp"]["entrypoint"]
+    servers = plugin.get("mcpServers") or {}
+    config = servers.get(name)
+    if not isinstance(config, dict):
+        errors.append(f"plugin.json 缺少 mcpServers.{name} 配置")
+    else:
+        args = config.get("args")
+        if args != [entrypoint]:
+            errors.append(
+                f"plugin.json mcpServers.{name}.args={args} 应等于 registry 入口 [{entrypoint}]"
+            )
+        command = config.get("command")
+        if not isinstance(command, str) or not command or " " in command or "${" in command:
+            errors.append(f"plugin.json mcpServers.{name}.command={command!r} 必须是裸命令 token")
+    if "${pluginRoot}" in json.dumps(plugin, ensure_ascii=False):
+        errors.append(
+            "plugin.json 残留 ${pluginRoot} 占位符（Agent Plugins 仅展开 "
+            "${PLUGIN_ROOT} / ${CLAUDE_PLUGIN_ROOT}）"
+        )
+    return errors
+
+
 def collect_errors(tag=None):
     errors = []
     registry = load_registry()
@@ -43,6 +73,7 @@ def collect_errors(tag=None):
     expected_skills = [f"./{item['source']}" for item in registry["skills"]]
     if plugin.get("skills") != expected_skills:
         errors.append("plugin.json skills 与 registry 顺序或内容不一致")
+    errors.extend(validate_mcp_entrypoint(plugin, registry))
 
     server_path = resolve_path(registry["mcp"]["entrypoint"])
     server_info = assigned_literal(server_path, "SERVER_INFO")
@@ -73,7 +104,7 @@ def main():
         print(f"[FAIL] {error}")
     if errors:
         return 1
-    print("[SUCCESS] 项目版本、组件版本、Skill 与 MCP 工具清单一致")
+    print("[SUCCESS] 项目版本、组件版本、Skill、MCP 工具清单与入口路径一致")
     return 0
 
 

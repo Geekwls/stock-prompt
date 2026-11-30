@@ -342,7 +342,7 @@ def parser():
     apply_cmd = sub.add_parser("apply", help="确认并安装最新版本")
     apply_cmd.add_argument("--yes", action="store_true", help="确认修改文件并执行更新")
     apply_cmd.add_argument("--source", choices=("auto", "git", "zip"), default="auto")
-    apply_cmd.add_argument("--target", choices=("all", "gemini", "antigravity", "codex", "workspace"), default="all")
+    apply_cmd.add_argument("--target", choices=("all", "gemini", "antigravity", "codex", "workbuddy", "workspace"), default="all")
     apply_cmd.set_defaults(func=cmd_apply)
     return root
 

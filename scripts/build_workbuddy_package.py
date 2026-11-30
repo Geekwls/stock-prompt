@@ -191,6 +191,13 @@ def build_workbuddy_zip(version=None, output_dir=None):
                 if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
                     zf.write(f, str(f.relative_to(ROOT)))
 
+        # 10. 写入 docs/ 目录 (README 与安装器引用的安装排障文档)
+        docs_root = ROOT / "docs"
+        if docs_root.is_dir():
+            for f in sorted(docs_root.rglob("*")):
+                if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                    zf.write(f, str(f.relative_to(ROOT)))
+
     print(f"[OK] WorkBuddy 专用专家包构建成功: {target_zip}")
     print(f"     文件大小: {target_zip.stat().st_size} 字节 ({round(target_zip.stat().st_size / 1024, 1)} KB)")
     return target_zip

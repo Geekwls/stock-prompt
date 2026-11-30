@@ -229,7 +229,7 @@ class ThesisDueAndDoctorTest(unittest.TestCase):
             "next_triggers": [{"id": "T", "condition": "x", "status": "pending",
                                "deadline": (date.today() + timedelta(days=1)).isoformat()}],
         }, ensure_ascii=False), encoding="utf-8")
-        status = doctor.collect_status()
+        status = doctor.collect_status(probe=False)
         self.assertEqual(status["theses"]["total"], 1)
         self.assertEqual(status["theses"]["pending_triggers"], 1)
         self.assertEqual(status["theses"]["due_soon"], 1)

@@ -2,6 +2,7 @@
 """只读检查 stock-prompt 版本、Skill、MCP、日历与本地状态安全性。"""
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -11,6 +12,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_version_parity import collect_errors
+import mcp_registration
 from project_registry import load_registry, resolve_path
 
 
@@ -26,20 +28,47 @@ def installed_roots():
         "gemini": home / ".gemini" / "skills",
         "antigravity": home / ".gemini" / "antigravity" / "skills",
         "codex": codex_home / "skills",
-        "workbuddy": home / ".workbuddy-ai" / "skills",
+        # WorkBuddy 桌面端实际读取 ~/.workbuddy/skills；.workbuddy-ai 是历史路径，
+        # 过去只检查它会导致「显示最新版、宿主却加载旧副本」的假绿灯。
+        "workbuddy": home / ".workbuddy" / "skills",
+        "workbuddy-legacy": home / ".workbuddy-ai" / "skills",
     }
 
 
+def file_digest(path):
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
 def manifest_status(root):
+    """除了版本号，还核对 manifest 记录的文件哈希，避免「版本新但文件已漂移」。"""
     path = root / MANIFEST
     if not path.is_file():
-        return {"installed": False, "version": None, "current": False}
+        legacy_copy = any((root / item["id"]).is_dir() for item in REGISTRY["skills"])
+        return {"installed": False, "version": None, "current": False,
+                "legacy_copy": legacy_copy, "drift_files": 0}
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return {"installed": True, "version": "unreadable", "current": False}
+        return {"installed": True, "version": "unreadable", "current": False,
+                "legacy_copy": False, "drift_files": 0}
     version = payload.get("project_version", "legacy")
-    return {"installed": True, "version": version, "current": version == REGISTRY["project"]["version"]}
+    hashes = payload.get("hashes") if isinstance(payload, dict) else None
+    drift = 0
+    if isinstance(hashes, dict):
+        for relative, expected in hashes.items():
+            target = root / str(relative)
+            try:
+                if not target.is_file() or (expected and file_digest(target) != expected):
+                    drift += 1
+            except OSError:
+                drift += 1
+    return {"installed": True, "version": version,
+            "current": version == REGISTRY["project"]["version"],
+            "legacy_copy": False, "drift_files": drift}
 
 
 def permission_status(path, expected):
@@ -50,48 +79,12 @@ def permission_status(path, expected):
 
 
 def mcp_registered(home=None):
-    """检测宿主 MCP 配置中是否存在已启用的 marketgraph 服务。
+    """兼容旧 API：只做配置层检测。完整诊断请用 collect_status()。
 
-    WorkBuddy 桌面端使用 ~/.workbuddy/mcp.json；其余宿主沿用历史路径。
-    JSON 配置按 mcpServers 精确判定并排除 disabled 服务，避免文本误报。
+    配置存在不等于服务可用：宿主可能因路径错误、信任失效或未重启而根本没
+    加载工具。真实握手与会话缓存核对由 mcp_registration.collect_mcp_status 完成。
     """
-    home = Path(home) if home is not None else Path.home()
-    candidates = (
-        home / ".workbuddy" / "mcp.json",
-        home / ".gemini" / "config" / "mcp_config.json",
-        home / ".gemini" / "antigravity" / "mcp_config.json",
-        home / ".gemini" / "antigravity-cli" / "mcp_config.json",
-        home / ".gemini" / "mcp_config.json",
-        home / ".cursor" / "mcp.json",
-        home / ".vscode" / "mcp.json",
-        home / ".workbuddy-ai" / "mcp.json",
-        home / ".claude" / "claude_desktop_config.json",
-        home / ".config" / "antigravity" / "mcp_config.json",
-        Path(os.environ.get("CODEX_HOME", home / ".codex")) / "config.toml",
-    )
-    for path in candidates:
-        try:
-            if not path.is_file():
-                continue
-            text = path.read_text(encoding="utf-8", errors="ignore")
-            if path.suffix == ".json":
-                try:
-                    payload = json.loads(text)
-                except ValueError:
-                    payload = None
-                if isinstance(payload, dict) and isinstance(payload.get("mcpServers"), dict):
-                    if any(
-                        "marketgraph" in str(name)
-                        and not (isinstance(config, dict) and config.get("disabled") is True)
-                        for name, config in payload["mcpServers"].items()
-                    ):
-                        return True
-                    continue
-            if "marketgraph" in text:
-                return True
-        except OSError:
-            continue
-    return False
+    return mcp_registration.mcp_registered(home=home)
 
 
 def calendar_status():
@@ -184,20 +177,29 @@ def check_network_latency(timeout: float = 2.5):
     }
 
 
-def collect_status(check_ping: bool = False):
+def collect_status(check_ping: bool = False, probe: bool = True, home=None):
     skills = {item["id"]: resolve_path(item["source"]).is_dir() for item in REGISTRY["skills"]}
     state_base = Path(os.environ.get("STOCK_PROMPT_STATE_HOME") or os.environ.get("STOCK_PROMPT_HOME") or (Path.home() / ".stock-prompt"))
     parity_errors = collect_errors()
+    entrypoint = resolve_path(REGISTRY["mcp"]["entrypoint"])
+    expected_tools = REGISTRY["mcp"]["tools"]
+    mcp_detail = mcp_registration.collect_mcp_status(
+        home=home,
+        fallback_entrypoint=str(entrypoint),
+        expected_tools=expected_tools,
+        probe=probe,
+        cwd=ROOT,
+    )
     status_payload = {
         "project_version": REGISTRY["project"]["version"],
         "version_parity": {"ok": not parity_errors, "errors": parity_errors},
         "skills": {"ready": sum(skills.values()), "total": len(skills), "details": skills},
         "installed_targets": {name: manifest_status(path) for name, path in installed_roots().items()},
         "mcp": {
-            "entrypoint": str(resolve_path(REGISTRY["mcp"]["entrypoint"])),
-            "entrypoint_exists": resolve_path(REGISTRY["mcp"]["entrypoint"]).is_file(),
-            "registered": mcp_registered(),
-            "tool_count": len(REGISTRY["mcp"]["tools"]),
+            "entrypoint": str(entrypoint),
+            "entrypoint_exists": entrypoint.is_file(),
+            "tool_count": len(expected_tools),
+            **mcp_detail,
         },
         "calendar": calendar_status(),
         "dependencies": {
@@ -215,12 +217,23 @@ def collect_status(check_ping: bool = False):
     return status_payload
 
 
+STATE_LABELS = {
+    "available": "可用",
+    "needs_restart": "需重启宿主",
+    "broken": "配置/进程异常",
+    "not_configured": "未注册",
+    "unverified": "未验证（静态模式）",
+}
+
+
 def main():
     parser = argparse.ArgumentParser(description="诊断 stock-prompt 安装与运行环境（只读）")
     parser.add_argument("--json", action="store_true", help="输出机器可读 JSON")
     parser.add_argument("--ping", action="store_true", help="动态探测核心金融数据源网络连通性与往返延迟")
+    parser.add_argument("--no-probe", action="store_true", help="跳过真实 MCP 进程握手，只做配置静态检查")
+    parser.add_argument("--ignore-mcp", action="store_true", help="不把 MCP 状态纳入退出码（纯降级模式用户）")
     args = parser.parse_args()
-    status = collect_status(check_ping=args.ping)
+    status = collect_status(check_ping=args.ping, probe=not args.no_probe)
     if args.json:
         print(json.dumps(status, ensure_ascii=False, indent=2))
     else:
@@ -228,10 +241,36 @@ def main():
         print(f"版本一致性: {'正常' if status['version_parity']['ok'] else '异常'}")
         print(f"项目 Skill: {status['skills']['ready']}/{status['skills']['total']}")
         for name, item in status["installed_targets"].items():
-            label = "未安装" if not item["installed"] else ("最新版" if item["current"] else f"待更新 ({item['version']})")
+            if name == "workbuddy-legacy" and not item["installed"] and not item.get("legacy_copy"):
+                continue
+            if not item["installed"] and item.get("legacy_copy"):
+                label = "版本未知（旧副本，需运行 install_skills.py --target workbuddy）"
+            elif not item["installed"]:
+                label = "未安装"
+            elif item.get("drift_files"):
+                fix_target = "workbuddy" if name.startswith("workbuddy") else name
+                label = f"文件漂移 {item['drift_files']} 处（运行 install_skills.py --target {fix_target} 修复）"
+            else:
+                label = "最新版" if item["current"] else f"待更新 ({item['version']})"
             print(f"{name}: {label}")
         mcp = status["mcp"]
-        print(f"MarketGraph MCP: {'已注册' if mcp['registered'] else '未检测到注册'}，工具 {mcp['tool_count']} 个")
+        config = mcp["config"]
+        print(f"MarketGraph MCP: {STATE_LABELS.get(mcp['state'], mcp['state'])} —— {mcp['reason']}")
+        if config["enabled"]:
+            print(f"  配置层: {config['label']} → {config['service_name']} ({config['path']})")
+        else:
+            print("  配置层: 未找到已启用的 marketgraph 服务")
+        if not args.no_probe:
+            handshake = mcp["handshake"]
+            if handshake.get("ok"):
+                server = (handshake.get("server_info") or {}).get("version", "?")
+                print(f"  进程层: 握手成功，实际返回 {handshake['tool_count']}/{mcp['tool_count']} 个工具"
+                      f"（{handshake.get('duration_ms', '?')}ms，服务端 v{server}）")
+            else:
+                print(f"  进程层: 握手失败 —— {handshake.get('error')}")
+            print(f"  会话层: {mcp['session']['reason']}")
+        for recommendation in mcp["recommendations"]:
+            print(f"  → {recommendation}")
         calendar = status["calendar"]
         years = ",".join(str(year) for year in calendar.get("covered_years", [])) or "N/A"
         print(f"交易日历: {'可用' if calendar['available'] else '不可用'}，精度 {calendar['precision']}，覆盖年份 {years}")
@@ -252,7 +291,15 @@ def main():
                 else:
                     print(f"  - {item['name']} ({item['host']}): 异常 ({item['error']})")
     failed = not status["version_parity"]["ok"] or status["skills"]["ready"] != status["skills"]["total"]
-    return 1 if failed else 0
+    mcp_failed = (
+        not args.no_probe
+        and not args.ignore_mcp
+        and status["mcp"]["state"] != "available"
+    )
+    if mcp_failed and not args.json:
+        print("诊断未通过：MarketGraph MCP 尚未处于可用状态，排障见 docs/INSTALL_AND_TROUBLESHOOTING.md"
+              "（纯降级模式可加 --ignore-mcp 跳过本项）")
+    return 1 if (failed or mcp_failed) else 0
 
 
 if __name__ == "__main__":

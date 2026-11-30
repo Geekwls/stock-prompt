@@ -208,8 +208,11 @@ python scripts/generate_report_card.py --demo --type stock --theme dark
 > - **降级模式**：Dify/Coze 工作流平台、ChatGPT GPTs、网页版 LLM——**无法运行本地 stdio MCP**，只能绑定联网搜索插件获取行情（公共契约 P4 线索），数据缺失时按各 Skill 降级规则输出 N/A，不伪造。
 > 两种模式下 Skill 的分析纪律完全相同，差别在数据结构化程度、可追溯性和覆盖率。
 
-### 方式一：在 Antigravity / Agent 客户端中使用（⭐️⭐️⭐️⭐️⭐️ 最推荐，零配置）
+### 方式一：在 Antigravity / Agent 客户端中使用（⭐️⭐️⭐️⭐️⭐️ 最推荐）
 如果你使用 **Antigravity** 或支持标准 Agent Skill 的 IDE：
+
+> 「零配置」仅指 Skill 规则可被宿主自动读取；要解锁 21 个结构化数据工具，仍需完成本地依赖与 MCP 注册，并用 `python3 scripts/doctor.py` 验证配置 / 进程 / 会话三层状态。完整步骤见 [真实安装与排障指南](docs/INSTALL_AND_TROUBLESHOOTING.md)。
+
 1. **直接 Clone / 打开本仓库** 作为工作区。
 2. **日常口语化自然提问**，Agent 会自动识别时段与意图并唤醒对应专业技能：
    - 🌅 **盘前（08:30 - 09:15）**：
@@ -238,7 +241,7 @@ Agent 客户端会自动读取根目录 [AGENTS.md](AGENTS.md)，按交易时段
 ### 方式二：在 Cursor / Windsurf / Workbuddy / Claude Code / Gemini CLI 等 AI 开发工具中使用
 如果你使用 **Cursor**、**Windsurf**、**Workbuddy**、**Claude Code** 或 **Gemini CLI**：
 - **项目级集成**：直接 Clone 本项目作为 Workspace，编辑器会自动索引 `.agents/` 目录中的技能、规则与 `plugin.json`（Agent Plugins 1.0 标准，含 `mcpServers` 声明，Cursor / VS Code Copilot / Gemini CLI / Claude Code 可直接识别）。
-- **注册 MCP 网关（解锁完整模式的关键一步）**：将 `mcp/marketgraph-mcp/server.py` 注册为本地 stdio MCP 服务（Cursor 的 `mcp.json`、Claude Code 的 `claude mcp add`、Gemini CLI 的 `settings.json` 均可），配置片段与自测命令见 [mcp/marketgraph-mcp/README.md](mcp/marketgraph-mcp/README.md)。未注册时 Skill 仍可运行，但行情数据退回联网搜索降级模式。
+- **注册 MCP 网关（解锁完整模式的关键一步）**：将 `mcp/marketgraph-mcp/server.py` 注册为本地 stdio MCP 服务（Cursor 的 `mcp.json`、WorkBuddy 的 `~/.workbuddy/mcp.json`、Claude Code 的 `claude mcp add`、Gemini CLI 的 `settings.json` 均可），配置片段与自测命令见 [mcp/marketgraph-mcp/README.md](mcp/marketgraph-mcp/README.md)。宿主配置里必须用**绝对路径**，`plugin.json` 的相对路径不能直接照抄；WorkBuddy 自定义 MCP 还需在连接器管理中信任并**重启应用**才会生效。三套路径差异与排障见 [真实安装与排障指南](docs/INSTALL_AND_TROUBLESHOOTING.md)。未注册时 Skill 仍可运行，但行情数据退回联网搜索降级模式。
 - **自定义提示词库**：在 Prompt 管理面板中新增自定义提示词，将 `prompts/` 对应目录下的 `.md` 主文件全文粘贴保存即可。Prompt 由对应 `SKILL.md` 自动生成，请勿单独维护两份规则。
 
 ---
@@ -332,19 +335,28 @@ python3 scripts/sync_skill_contracts.py --check
 python3 scripts/sync_prompts.py --check
 ```
 
-本仓库内置完整的**独立分发与更新机制**，使用者无需手动拷贝技能文件。
+本仓库内置完整的**独立分发与更新机制**，支持 Agent Skill 的宿主无需手动拷贝技能文件（网页版 / GPTs 等仍按上文方式三至五粘贴 Prompt）。
 
-**首次安装**（默认同步到 Gemini、Antigravity 与 Codex；manifest 只清理本项目曾管理的旧文件）：
+**环境准备**（首次安装必做；报告长图依赖 Pillow，其余功能只用标准库）：
+
+```bash
+python3 -m pip install -r requirements.txt
+```
+
+**首次安装**（默认同步到 Gemini、Antigravity、Codex 与 WorkBuddy；manifest 只清理本项目曾管理的旧文件）：
 
 ```bash
 python3 scripts/install_skills.py
 
-# 只安装到指定平台
+# 只安装到指定平台（WorkBuddy 桌面端写入 ~/.workbuddy/skills）
+python3 scripts/install_skills.py --target workbuddy
 python3 scripts/install_skills.py --target codex
 
 # 先查看将新增、更新或删除哪些项目管理文件
 python3 scripts/install_skills.py --dry-run
 ```
+
+> 安装 Skill 不等于数据链路就绪：MCP 注册、信任与重启、各宿主目录路径、三套入口写法差异和排障对照表统一见 [真实安装与排障指南](docs/INSTALL_AND_TROUBLESHOOTING.md)。
 
 **日常更新**采用“每日最多一次静默检查 + 用户确认后更新”。支持 Git 仓库和 GitHub Release ZIP 两类安装来源：
 
@@ -372,13 +384,18 @@ stock-prompt-workbuddy-expert-vX.Y.Z.zip
 SHA256SUMS
 ```
 
-安装成功后会自动打印 **30 秒快速上手速查表**，并检测 MarketGraph MCP 数据网关的注册状态——未注册时会给出配置片段与自测命令（手动配置见 [mcp/marketgraph-mcp/README.md](mcp/marketgraph-mcp/README.md)）。
+安装成功后会自动打印 **30 秒快速上手速查表**，并对 MarketGraph MCP 做配置层检测——未注册时给出配置片段与自测命令（手动配置见 [mcp/marketgraph-mcp/README.md](mcp/marketgraph-mcp/README.md)）。**配置存在不代表服务可用**：宿主可能因路径错误、信任失效或未重启而根本没加载工具，需用下面的诊断确认。
 
-任何时候都可以运行只读诊断，查看当前版本、全局安装版本、Skill 数量、MCP 注册、交易日历覆盖和状态目录权限：
+任何时候都可以运行只读诊断，查看版本一致性、各宿主安装版本、Skill 数量、MCP 三层状态、交易日历覆盖和状态目录权限：
 
 ```bash
-python scripts/doctor.py
+python3 scripts/doctor.py               # 配置 / 真实进程握手 / 会话工具缓存三层；MCP 不可用返回非零
+python3 scripts/doctor.py --json        # 机器可读结构（state / handshake / session / recommendations）
+python3 scripts/doctor.py --no-probe    # 只做配置静态检查，跳过握手
+python3 scripts/doctor.py --ignore-mcp  # 纯联网搜索降级模式：不因 MCP 状态返回非零
 ```
+
+诊断会真实启动一次 MCP 进程完成 `initialize` + `tools/list` 握手（只读，不取行情），输出「可用 / 需重启宿主 / 配置或进程异常 / 未注册」并给出处理建议；排障对照表见 [真实安装与排障指南](docs/INSTALL_AND_TROUBLESHOOTING.md)。
 
 也可以使用统一命令入口直达常用工具（参数原样转发）：
 

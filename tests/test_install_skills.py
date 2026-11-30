@@ -5,6 +5,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 MODULE_PATH = Path(__file__).resolve().parents[1] / "scripts" / "install_skills.py"
@@ -124,6 +125,29 @@ class SourceFilesTest(unittest.TestCase):
             )
             self.assertEqual(renderer_probe.returncode, 0, renderer_probe.stderr)
             self.assertEqual(renderer_probe.stdout.strip(), "daily,prediction,rotation,stock")
+
+
+    def test_workbuddy_target_uses_real_host_skills_dir(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            (home / ".workbuddy-ai" / "skills").mkdir(parents=True)
+            with patch("pathlib.Path.home", return_value=home):
+                roots = dict(INSTALLER.target_roots("workbuddy"))
+            self.assertEqual(roots["workbuddy"], home / ".workbuddy" / "skills")
+            self.assertEqual(roots["workbuddy-legacy"], home / ".workbuddy-ai" / "skills")
+
+    def test_installer_detects_workbuddy_mcp_config_like_doctor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            home = Path(temporary)
+            config_dir = home / ".workbuddy"
+            config_dir.mkdir()
+            config = config_dir / "mcp.json"
+            service = {"command": "python3", "args": ["/tmp/server.py"], "disabled": False}
+            config.write_text(json.dumps({"mcpServers": {"marketgraph-data": service}}), encoding="utf-8")
+            self.assertTrue(INSTALLER.mcp_registered(home=home))
+            service["disabled"] = True
+            config.write_text(json.dumps({"mcpServers": {"marketgraph-data": service}}), encoding="utf-8")
+            self.assertFalse(INSTALLER.mcp_registered(home=home))
 
 
 if __name__ == "__main__":

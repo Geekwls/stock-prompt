@@ -79,6 +79,11 @@ class UpdateManagerTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             UPDATER.safe_extract(archive, Path(self.tmp.name) / "extract")
 
+    def test_apply_accepts_workbuddy_target(self):
+        args = UPDATER.parser().parse_args(["apply", "--target", "workbuddy", "--yes"])
+        self.assertEqual(args.target, "workbuddy")
+        self.assertEqual(args.command, "apply")
+
 
 if __name__ == "__main__":
     unittest.main()

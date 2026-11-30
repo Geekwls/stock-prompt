@@ -16,6 +16,7 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mcp_registration
 from project_registry import load_registry, resolve_path
 
 
@@ -43,13 +44,7 @@ RUNTIME_REGISTRY_PATH = ".stock-prompt-runtime.json"
 REPORT_CARD_PACKAGE = ROOT / "scripts" / "report_card"
 TOOLS_PACKAGE = ROOT / "tools"
 ARTIFACT_SCHEMA_ROOT = ROOT / "contracts" / "artifacts"
-MCP_CONFIG_CANDIDATES = (
-    Path.home() / ".gemini" / "antigravity" / "mcp_config.json",
-    Path.home() / ".gemini" / "mcp_config.json",
-    Path.home() / ".cursor" / "mcp.json",
-    Path.home() / ".workbuddy-ai" / "mcp.json",
-    Path(os.environ.get("CODEX_HOME", Path.home() / ".codex")) / "config.toml",
-)
+# MCP 配置发现统一交给 mcp_registration，避免与 doctor.py 给出相反结论。
 
 
 def target_roots(target):
@@ -59,12 +54,18 @@ def target_roots(target):
         "gemini": home / ".gemini" / "skills",
         "antigravity": home / ".gemini" / "antigravity" / "skills",
         "codex": codex_root,
-        "workbuddy": home / ".workbuddy-ai" / "skills",
+        # WorkBuddy 桌面端实际读取 ~/.workbuddy/skills；.workbuddy-ai 是历史路径。
+        "workbuddy": home / ".workbuddy" / "skills",
     }
+    legacy = home / ".workbuddy-ai" / "skills"
+    if legacy.is_dir():
+        roots["workbuddy-legacy"] = legacy
     if target == "all":
         return list(roots.items())
     if target == "workspace":
         return []
+    if target == "workbuddy" and "workbuddy-legacy" in roots:
+        return [("workbuddy", roots["workbuddy"]), ("workbuddy-legacy", legacy)]
     return [(target, roots[target])]
 
 
@@ -263,14 +264,9 @@ def parse_args():
     return parser.parse_args()
 
 
-def mcp_registered():
-    for config in MCP_CONFIG_CANDIDATES:
-        try:
-            if config.is_file() and "marketgraph" in config.read_text(encoding="utf-8", errors="ignore"):
-                return True
-        except OSError:
-            continue
-    return False
+def mcp_registered(home=None):
+    """配置层检测（与 doctor.py 共用同一套宿主路径发现逻辑）。"""
+    return mcp_registration.mcp_registered(home=home)
 
 
 def print_post_install_guide(target):
@@ -283,23 +279,27 @@ def print_post_install_guide(target):
     print('   收盘 15:00 后  : "帮我深度复盘今天的强势板块与产业链共振"')
     print('   周五 / 周末    : "分析近 5 个交易日的板块轮动和主线节奏"')
     print('   任意时段       : "诊断 300308" / "中际旭创现在能买吗"')
-    print("🎨 战报长图（仓库根目录运行）:")
+    print("🎨 战报长图（仓库根目录运行，需 Pillow）:")
+    print("   python3 -m pip install -r requirements.txt")
     print("   python scripts/generate_report_card.py --demo --type stock")
     print("🔄 检查更新: python scripts/stock_prompt.py update check")
     print("⬆️ 确认更新: python scripts/stock_prompt.py update apply --yes")
-    print("🩺 环境诊断: python scripts/doctor.py")
+    print("🩺 环境诊断: python3 scripts/doctor.py（配置 / 进程握手 / 会话加载三层）")
+    print("📖 安装与排障: docs/INSTALL_AND_TROUBLESHOOTING.md")
     print()
     if MCP_SERVER.is_file() and not mcp_registered():
-        print("🔌 [建议] 尚未检测到 MarketGraph MCP 数据网关注册。")
-        print("   配置后可优先取得可追溯的行情与公开数据（关键结论仍须按证据契约核验）：")
-        print("   在宿主 MCP 配置（如 ~/.gemini/antigravity/mcp_config.json）加入：")
+        print("🔌 [建议] 尚未检测到 MarketGraph MCP 注册，当前为联网搜索降级模式。")
+        print("   在宿主 MCP 配置中加入（args 必须是绝对路径，勿照抄 plugin.json 的相对路径）：")
         target_paths = target_roots(target)
         installed_server = target_paths[0][1] / MCP_BUNDLED_PATH if target_paths else MCP_SERVER
         print(f'     "marketgraph-data": {{"command": "python3", "args": ["{installed_server}"]}}')
-        print(f"   快速自测: python3 {installed_server} --test get_stock_kline 贵州茅台")
-        print("   完整说明: mcp/marketgraph-mcp/README.md")
+        print(f"   快速自测: python3 {installed_server} --test get_stock_quote 贵州茅台")
+        print("   ⚠️ 仅写配置不会生效：宿主需信任该自定义 MCP 并重启应用；")
+        print("      以后修改 command / args / env 键名会让信任失效，需重新信任。")
+        print("   验证: python3 scripts/doctor.py（握手失败或会话未加载会返回非零）")
+        print("   完整说明: mcp/marketgraph-mcp/README.md 与 docs/INSTALL_AND_TROUBLESHOOTING.md")
     elif MCP_SERVER.is_file():
-        print("🔌 已检测到 MarketGraph MCP 注册，个股诊断数据链路就绪。")
+        print("🔌 已检测到 MCP 配置；配置存在不等于服务可用，请运行 python3 scripts/doctor.py 做真实握手与会话核对。")
 
 
 def main():

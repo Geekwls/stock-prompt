@@ -44,6 +44,18 @@ class ReleaseAssetsTest(unittest.TestCase):
                 self.assertEqual(expected, BUILDER.digest(output / name))
             with zipfile.ZipFile(output / expert_name) as bundle:
                 manifest = json.loads(bundle.read(".codebuddy-plugin/plugin.json"))
+            # README 与安装器引用的排障文档、共用检测模块必须随包分发
+            for archive_name in ("stock-prompt-v7.5.0.zip", expert_name):
+                with zipfile.ZipFile(output / archive_name) as bundle:
+                    names = set(bundle.namelist())
+                    self.assertTrue(
+                        any(n.endswith("docs/INSTALL_AND_TROUBLESHOOTING.md") for n in names),
+                        archive_name,
+                    )
+                    self.assertTrue(
+                        any(n.endswith("scripts/mcp_registration.py") for n in names),
+                        archive_name,
+                    )
             self.assertEqual(manifest["version"], "7.5.0")
             self.assertEqual(
                 manifest["mcpServers"]["marketgraph-data"]["args"],

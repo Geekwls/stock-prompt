@@ -114,18 +114,32 @@ python3 mcp/marketgraph-mcp/server.py --test get_rotation_context
 python3 mcp/marketgraph-mcp/server.py --test get_stock_diagnostic_context 300308
 ```
 
-## 🔌 在宿主环境中注册 (Antigravity / Gemini / Cursor / Claude)
-编辑宿主 MCP 配置文件（例如 `~/.gemini/antigravity/mcp_config.json` 或 Cursor `mcp.json`）：
+## 🔌 在宿主环境中注册 (Antigravity / Gemini / Cursor / WorkBuddy / Claude)
+编辑宿主 MCP 配置文件（例如 `~/.gemini/antigravity/mcp_config.json`、Cursor `mcp.json` 或 WorkBuddy `~/.workbuddy/mcp.json`）：
 ```json
 {
   "mcpServers": {
     "marketgraph-data": {
       "command": "python3",
-      "args": ["/绝对路径/to/stock-prompt/mcp/marketgraph-mcp/server.py"]
+      "args": ["/绝对路径/to/stock-prompt/mcp/marketgraph-mcp/server.py"],
+      "env": { "PYTHONPATH": "/绝对路径/to/stock-prompt" },
+      "disabled": false
     }
   }
 }
 ```
+
+> **args 必须是绝对路径**：仓库根 `plugin.json` 里的相对路径 `mcp/marketgraph-mcp/server.py`
+> 由宿主以插件根为 cwd 解析，直接抄进宿主配置会因 cwd 不同而找不到文件；
+> `${pluginRoot}` 不是合法占位符，宿主会当成字面量。
+>
+> **配置写对也可能不生效**：WorkBuddy 等宿主对自定义 MCP 有独立信任机制，未信任的服务
+> 不会创建连接、也不会出现在连接器列表里；修改 `command` / `args` / `env` 会让原信任失效，
+> 且信任快照只在应用启动时加载，因此需要重新信任并**重启整个应用**（不是新开对话）。
+>
+> 用 `python3 scripts/doctor.py` 做配置 / 真实进程握手 / 会话工具缓存三层验证；
+> `MCP error -32000: Connection closed` 通常就是入口路径或信任问题。完整排障见
+> [真实安装与排障指南](../../docs/INSTALL_AND_TROUBLESHOOTING.md)。
 
 ## 数据使用边界
 

@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""构建符合腾讯 WorkBuddy / CodeBuddy 专家与插件规范的标准 ZIP 压缩包。"""
+
+import json
+import os
+import sys
+import zipfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+DIST = ROOT / "dist"
+DIST.mkdir(exist_ok=True)
+
+
+def build_workbuddy_zip():
+    target_zip = DIST / "stock-prompt-workbuddy-expert.zip"
+    skills_root = ROOT / ".agents" / "skills"
+    version = "8.1.3"
+
+    # 读取当前版本
+    version_file = ROOT / "version.json"
+    if version_file.is_file():
+        try:
+            version = json.loads(version_file.read_text(encoding="utf-8")).get("version", version)
+        except Exception:
+            pass
+
+    # 规范的 WorkBuddy / CodeBuddy 专家 plugin.json 配置 (严格满足平台全部必填字段)
+    codebuddy_manifest = {
+        "name": "stock-prompt",
+        "version": version,
+        "description": "A股量化分析与实战风控框架 (盘前研判/收盘复盘/板块轮动/个股诊断/总控路由)",
+        "author": {
+            "name": "Geekwls"
+        },
+        "homepage": "https://github.com/Geekwls/stock-prompt",
+        "license": "MIT",
+        "keywords": ["stock", "a-share", "trading", "quant", "investment", "workbuddy"],
+        "expertType": "agent",
+        "agentName": "stock-research-router",
+        "displayName": {
+            "zh": "A股量化投研与实战风控专家",
+            "en": "A-Share Quant Research Expert"
+        },
+        "profession": {
+            "zh": "A股资深量化投研与风控专家",
+            "en": "Senior Quantitative Analyst & Risk Controller"
+        },
+        "displayDescription": {
+            "zh": "专为 A 股市场打造的量化投研与实战风控专家。覆盖盘前推演、竞价后验、收盘客观复盘、5日板块轮动与个股多模型分型诊断，内置 MarketGraph 结构化数据服务与严格交易纪律门禁。",
+            "en": "A-Share Quantitative Research and Risk Control Expert, covering pre-market prediction, daily review, sector rotation and multi-model stock diagnostics with strict tactical risk gates."
+        },
+        "avatar": "avatars/expert.png",
+        "categoryId": "08-FinanceInvestment",
+        "tags": [
+            {
+                "zh": "A股量化",
+                "en": "A-Share Quant"
+            },
+            {
+                "zh": "个股诊断",
+                "en": "Stock Diagnostic"
+            },
+            {
+                "zh": "实战风控",
+                "en": "Risk Control"
+            }
+        ],
+        "defaultInitPrompt": {
+            "zh": "分析今日A股大盘走势与主线机会",
+            "en": "Analyze today's A-share market trends and opportunities"
+        },
+        "quickPrompts": [
+            {
+                "zh": "分析今日A股大盘走势与主线机会",
+                "en": "Analyze today's A-share market trends and opportunities"
+            },
+            {
+                "zh": "深度诊断一只股票（如 600519 贵州茅台 / 300308 中际旭创）",
+                "en": "Perform a comprehensive diagnostic on a stock (e.g. 600519 or 300308)"
+            },
+            {
+                "zh": "复盘近5个交易日的行业板块轮动与资金迁移",
+                "en": "Review recent 5-day sector rotation and capital flows"
+            }
+        ],
+        "agents": [
+            "./agents/stock-research-router.md"
+        ],
+        "skills": [
+            "./skills/daily-review",
+            "./skills/market-prediction",
+            "./skills/sector-rotation",
+            "./skills/stock-analysis",
+            "./skills/stock-research-router"
+        ],
+        "mcpServers": {
+            "marketgraph-data": {
+                "command": "python3",
+                "args": [
+                    "mcp/marketgraph-mcp/server.py"
+                ]
+            }
+        }
+    }
+
+    mcp_json = {
+        "mcpServers": {
+            "marketgraph-data": {
+                "command": "python3",
+                "args": [
+                    "mcp/marketgraph-mcp/server.py"
+                ]
+            }
+        }
+    }
+
+    manifest_bytes = json.dumps(codebuddy_manifest, ensure_ascii=False, indent=2).encode("utf-8")
+    mcp_bytes = json.dumps(mcp_json, ensure_ascii=False, indent=2).encode("utf-8")
+
+    with zipfile.ZipFile(target_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
+        # 1. 核心清单文件：.codebuddy-plugin/plugin.json (WorkBuddy 关键识别路径)
+        zf.writestr(".codebuddy-plugin/plugin.json", manifest_bytes)
+
+        # 2. 根目录清单
+        zf.writestr("plugin.json", manifest_bytes)
+        zf.writestr(".mcp.json", mcp_bytes)
+
+        # 3. 头像文件 avatars/expert.png
+        avatar_path = ROOT / "avatars" / "expert.png"
+        if avatar_path.is_file():
+            zf.write(avatar_path, "avatars/expert.png")
+
+        # 4. Agent 定义文件 agents/stock-research-router.md
+        agent_path = ROOT / "agents" / "stock-research-router.md"
+        if agent_path.is_file():
+            zf.write(agent_path, "agents/stock-research-router.md")
+
+        for meta in ["registry.json", "README.md", "version.json"]:
+            p = ROOT / meta
+            if p.is_file():
+                zf.write(p, meta)
+
+        # 5. 写入 skills/ 目录 (平铺映射，便于直接解析)
+        for skill_dir in sorted(skills_root.iterdir()):
+            if skill_dir.is_dir():
+                for f in sorted(skill_dir.rglob("*")):
+                    if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                        rel_in_skill = f.relative_to(skills_root)
+                        # skills/xxx
+                        zf.write(f, f"skills/{rel_in_skill}")
+                        # .agents/skills/xxx (双保险兼容)
+                        zf.write(f, f".agents/skills/{rel_in_skill}")
+
+        # 6. 写入 mcp/ 目录
+        mcp_root = ROOT / "mcp"
+        for f in sorted(mcp_root.rglob("*")):
+            if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                zf.write(f, str(f.relative_to(ROOT)))
+
+        # 7. 写入 tools/ 目录 (解决 ModuleNotFoundError: No module named 'tools')
+        tools_root = ROOT / "tools"
+        if tools_root.is_dir():
+            for f in sorted(tools_root.rglob("*")):
+                if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                    zf.write(f, str(f.relative_to(ROOT)))
+
+        # 8. 写入 data/ 目录 (交易日历等数据文件)
+        data_root = ROOT / "data"
+        if data_root.is_dir():
+            for f in sorted(data_root.rglob("*")):
+                if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                    zf.write(f, str(f.relative_to(ROOT)))
+
+        # 9. 写入 scripts/ 目录 (基础计算与状态存储)
+        scripts_root = ROOT / "scripts"
+        if scripts_root.is_dir():
+            for f in sorted(scripts_root.rglob("*")):
+                if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                    zf.write(f, str(f.relative_to(ROOT)))
+
+    print(f"[OK] WorkBuddy 专用专家包构建成功: {target_zip}")
+    print(f"     文件大小: {target_zip.stat().st_size} 字节 ({round(target_zip.stat().st_size / 1024, 1)} KB)")
+
+
+if __name__ == "__main__":
+    build_workbuddy_zip()

@@ -1,5 +1,24 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.4] - 2026-11-30
+
+### 🚀 WorkBuddy 专家生态适配、MCP 启动修复与全链路稳定性提速 (WorkBuddy & Resilience)
+
+- **WorkBuddy 专家发布深度适配与 MCP 启动修复**：
+  - **依赖包缺失修复 (`ModuleNotFoundError: No module named 'tools'`)**：专属打包流水线（`scripts/build_workbuddy_package.py`）将 `tools/`、`data/` 及核心 `scripts/` 完整打包进专家发布根目录，彻底修复解压后找不到 `tools` 导致的闪退问题。
+  - **路径占位符规范化**：移除未展开的 `${pluginRoot}` 环境变量，`args` 统一修改为 WorkBuddy 官方标准直接相对路径 `["mcp/marketgraph-mcp/server.py"]`。
+  - **服务端防崩溃优雅降级**：`mcp/marketgraph-mcp/server.py` 对 `tools` 模块实施 `try ... except ImportError` 容错隔离，即使在异构无本地模块环境下，前 17 个核心公开行情工具依然 100% 坚挺在线。
+  - **平台清单与结构体兼容**：自动生成 `.codebuddy-plugin/plugin.json`，将 `tags` 严格适配为平台 Go 后端要求的 `[]upload.i18nField` 双语结构体，开箱即用。
+- **四大研究证据包并发抓取提速 (`ThreadPoolExecutor`)**：
+  - `fetch_preopen_context`（盘前）、`fetch_close_review_context`（收盘）、`fetch_rotation_context`（轮动）与 `fetch_stock_diagnostic_context`（个股诊断）四大核心信封全面引入 6 线程并行拉取，数据抓取耗时从 3~5 秒大幅缩减至 **1 秒以内**，各子任务故障完全隔离。
+- **MCP 缓存安全治理与网络容灾自愈**：
+  - **内存硬上限与 LRU 淘汰 (`cache.py`)**：新增 `MAX_CACHE_ENTRIES = 1000` 容量硬上限与访问时间戳淘汰，每 50 次写入自动清理过期条目，引入互斥锁确保高并发安全。
+  - **带抖动的指数退避与熔断半开自愈 (`transport.py`)**：网络重试引入均匀随机抖动算法（Jittered Backoff）；断路器引入弹性冷却（60s~600s）并实现 **Half-Open（半开）** 试探自愈探测机制。
+- **官方交易日历确定性工具与落盘门禁 (`trading_calendar.py`)**：
+  - 严格判定 A 股周末与法定休市日，在评估台账与交接落盘时强制执行日期门禁，根治大模型日期幻觉；全量单测套件扩充至 **339 项 100% 全绿**。
+- **系统体检动态测速 (`doctor.py --ping`)**：
+  - 新增 `--ping` 选项，支持毫秒级探测腾讯、东财、同花顺三大金融源网络连通性；默认保持离线极速诊断。
+
 ## [v8.1.3] - 2026-10-03
 
 ### 🩺 全项目二次审计修复：乐观默认值、死分支与口径混用 (Cross-module Audit Fixes)

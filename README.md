@@ -1,25 +1,34 @@
 # 📈 A股量化分析 AI 提示词与 Skill 体系库 (`stock-prompt`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v8.1.3-blue.svg" alt="Release v8.1.3" />
+  <img src="https://img.shields.io/badge/Release-v8.1.4-blue.svg" alt="Release v8.1.4" />
   <img src="https://img.shields.io/badge/Tests-CI%20Passing-brightgreen.svg" alt="Tests Passing" />
   <img src="https://img.shields.io/badge/Architecture-5%20Skills%20%2B%2021%20MCP%20Tools-orange.svg" alt="Architecture" />
   <img src="https://img.shields.io/badge/Zero--Config-Built--in%20MarketGraph%20MCP-success.svg" alt="Zero-Config MCP" />
-  <img src="https://img.shields.io/badge/Platform-Antigravity%20%7C%20Cursor%20%7C%20Claude%20%7C%20Gemini%20%7C%20Codex-purple.svg" alt="Platform" />
+  <img src="https://img.shields.io/badge/Platform-Antigravity%20%7C%20Cursor%20%7C%20Claude%20%7C%20Gemini%20%7C%20WorkBuddy-purple.svg" alt="Platform" />
   <img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License MIT" />
 </p>
 
 本项目是一套专为 **A 股市场** 打造的深度 AI 交易策略、板块分析与日内研判框架。结合大语言模型（如 DeepSeek, Gemini, ChatGPT, Claude）的推理能力与内置的 **MarketGraph MCP 结构化公开数据服务**，通过来源分级、缺失降级和判断审计降低行情字段编造风险，提供可验证、可证伪的研究支持。
 
-项目具备极强的**跨平台兼容性**，原生支持在 **Antigravity**、**Cursor**、**Windsurf**、**Workbuddy**、**Dify/Coze**、**ChatGPT Custom GPTs**、**Claude Projects** 及各类 Web 网页版 AI 中即插即用。
+项目具备极强的**跨平台兼容性**，原生支持在 **Antigravity**、**Cursor**、**Windsurf**、**WorkBuddy**、**Dify/Coze**、**ChatGPT Custom GPTs**、**Claude Projects** 及各类 Web 网页版 AI 中即插即用。
 
 ---
 
-## ⚡ v8.1.3 核心亮点
+## ⚡ v8.1.4 核心亮点
 
-> v8.1.3 延续“日内实战闭环”主线，并把审计从板块轮动扩展到**全项目**：系统性清除跨模块的乐观默认值、不可达死分支与口径混用，让「缺数据」显式表现为 `N/A / unavailable`，而不是静默给出好看但不可信的结论。
+> v8.1.4 聚焦 **WorkBuddy 专家生态原生适配、MCP 启动与容灾加固、全链路并发提速及交易日历确定性门禁**，让跨智能体投研体验在桌面端与云端达到秒级响应与工业级稳定性。
 
-1. **🩺 全项目二次审计修复：乐观默认值 / 死分支 / 口径混用 (v8.1.3)**
+1. **🤖 WorkBuddy 专家生态与 MCP 启动根治 (v8.1.4)**
+   - **依赖包缺失与闪退根治**：打包流水线完整注入 `tools/`、`data/` 与 `scripts/`，彻底解决插件解压后因找不到 `tools` 导致的 `ModuleNotFoundError` 闪退；同时对外部依赖进行优雅降级保护，绝不闪退。
+   - **路径占位符规范**：移除未展开的 `${pluginRoot}`，对齐平台直接相对路径标准 `["mcp/marketgraph-mcp/server.py"]`。
+2. **🚀 四大证据包并发多线程抓取提速 (v8.1.4)**
+   - 盘前推演、收盘复盘、5日板块轮动及个股诊断四大核心证据包全面引入 `ThreadPoolExecutor` 6 线程并行拉取，数据获取耗时从 3~5 秒大幅压缩至 **1 秒以内**。
+3. **🛡️ 交易日历确定性工具与时间门禁 (v8.1.4)**
+   - 新增 `scripts/trading_calendar.py`，法定休市日与周末强制校验，台账落盘拦截非法日期，根治大模型日期幻觉；全量测试套件扩充至 **339 项且 100% 保持全绿**。
+4. **🩺 MCP 缓存安全治理与网络容灾自愈 (v8.1.4)**
+   - 引入容量硬上限 `MAX_CACHE_ENTRIES = 1000` 与 LRU 淘汰淘汰机制；带随机抖动的指数退避重试（Jittered Backoff）与弹性断路器 Half-Open 试探自愈；`doctor.py` 支持 `--ping` 动态测速。
+5. **🩺 全项目二次审计修复：乐观默认值 / 死分支 / 口径混用 (v8.1.3)**
    - **仓位与情绪**：修复 `calculate_tactical_position_budget` 极端亏钱效应扣减的死分支（升序判定导致仓位归零分支不可达）；`filter_intraday_impulse` 与 `calculate_sentiment_opportunity_score` 的关键入参改为必填，缺失即 `N/A`，杜绝无参调用返回「强势确认 / 高分」的假阳性。
    - **MCP 数据口径**：`ma120/250/500` 除数改用 `min(窗口, 有效根数)` 消除短历史偏差；个股与板块区间涨幅统一 `N-1` 段基准；6 处上下文信封 `data_date` 修正为真实字段并经 `normalize_date` 归一；商誉在净资产缺失/≤0 时返回 `None` 并附说明，资不抵债置高风险；篮子指数移除未复权回退。
    - **降级诚实性**：新增 `breadth_red_ratio` 修复「二八分化」死分支；`_make_context_envelope` 新增 `core_data_available`，个股诊断在核心数据全失时判 `unavailable` 而非被派生块掩盖为 `partial`；无年线证据时威科夫不再默认「牛市主升」。

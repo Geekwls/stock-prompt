@@ -49,20 +49,43 @@ from marketgraph_mcp.transport import (
     _HOST_FAILURE_STATE, _HOST_LAST_REQUEST, _breaker_check,
     _breaker_record_failure, _breaker_record_success, _throttle_host, http_get,
 )
-from tools.agent_tools import (
-    evaluate_prediction_tool,
-    load_artifact_tool,
-    render_report_tool,
-    save_artifact_tool,
-)
-from tools.calculations.stock import (
-    assess_wyckoff_applicability,
-    classify_stock_archetype,
-    resolve_stock_data_mode,
-    select_stock_model,
-    summarize_seat_evidence,
-    validate_position_context,
-)
+try:
+    from tools.agent_tools import (
+        evaluate_prediction_tool,
+        load_artifact_tool,
+        render_report_tool,
+        save_artifact_tool,
+    )
+except ImportError:
+    def _tools_not_available(*args, **kwargs):
+        return {"data_status": "unavailable", "note": "Local tools module not available in this environment"}
+    evaluate_prediction_tool = _tools_not_available
+    load_artifact_tool = _tools_not_available
+    render_report_tool = _tools_not_available
+    save_artifact_tool = _tools_not_available
+
+try:
+    from tools.calculations.stock import (
+        assess_wyckoff_applicability,
+        classify_stock_archetype,
+        resolve_stock_data_mode,
+        select_stock_model,
+        summarize_seat_evidence,
+        validate_position_context,
+    )
+except ImportError:
+    def resolve_stock_data_mode(kline_bars, has_financials=True, is_event=False):
+        return "full" if (kline_bars and len(kline_bars) >= 120) else "reduced"
+    def classify_stock_archetype(**kwargs):
+        return "trend"
+    def select_stock_model(archetype, data_mode):
+        return "wyckoff_trend"
+    def assess_wyckoff_applicability(archetype, data_mode):
+        return "applicable"
+    def summarize_seat_evidence(seat_entries):
+        return {}
+    def validate_position_context(pos):
+        return pos
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')

@@ -15,13 +15,20 @@ DIST.mkdir(exist_ok=True)
 def build_workbuddy_zip():
     target_zip = DIST / "stock-prompt-workbuddy-expert.zip"
     skills_root = ROOT / ".agents" / "skills"
-    version = "8.1.3"
+    version = "8.1.4"
 
-    # 读取当前版本
+    # 读取当前版本 (优先 registry.json，再兼容 version.json)
+    registry_file = ROOT / "registry.json"
+    if registry_file.is_file():
+        try:
+            version = json.loads(registry_file.read_text(encoding="utf-8")).get("project", {}).get("version", version)
+        except Exception:
+            pass
     version_file = ROOT / "version.json"
     if version_file.is_file():
         try:
-            version = json.loads(version_file.read_text(encoding="utf-8")).get("version", version)
+            v_data = json.loads(version_file.read_text(encoding="utf-8"))
+            version = v_data.get("latest") or v_data.get("version") or version
         except Exception:
             pass
 

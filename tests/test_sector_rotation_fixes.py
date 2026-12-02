@@ -212,7 +212,8 @@ class RotationMigrationTest(unittest.TestCase):
 class ExhaustionLifecycleMapTest(unittest.TestCase):
     def test_band_lookup_and_consistency(self):
         consistent = map_exhaustion_to_lifecycle(sei=55, lifecycle_state="高位分歧")
-        self.assertEqual(consistent["value"]["band"], "31-60")
+        self.assertEqual(consistent["value"]["band"], "(30,60]")
+        self.assertEqual(consistent["value"]["lifecycle_state"], "分歧")
         self.assertTrue(consistent["value"]["consistent"])
 
         conflict = map_exhaustion_to_lifecycle(sei=55, lifecycle_state="启动期")
@@ -222,12 +223,61 @@ class ExhaustionLifecycleMapTest(unittest.TestCase):
     def test_lifecycle_only_returns_candidate_bands(self):
         res = map_exhaustion_to_lifecycle(lifecycle_state="退潮期")
         bands = {item["band"] for item in res["value"]["candidate_sei_bands"]}
-        self.assertEqual(bands, {"61-80", "81-100"})
+        self.assertEqual(bands, {"(60,80]", "(80,100]"})
 
     def test_both_missing_unavailable(self):
         res = map_exhaustion_to_lifecycle()
         self.assertEqual(res["status"], "unavailable")
         self.assertIn("sei_or_lifecycle_state", res["missing"])
+
+    def test_no_gaps_at_sei_boundaries(self):
+        """0/30/30.0001/.../100 每个连续取值都有唯一 band 与 consistent。"""
+        expected_bands = {
+            0: "(0,30]", 30: "(0,30]", 30.0001: "(30,60]", 30.5: "(30,60]",
+            60: "(30,60]", 60.5: "(60,80]", 80: "(60,80]",
+            80.5: "(80,100]", 100: "(80,100]",
+        }
+        for sei, band in expected_bands.items():
+            for lifecycle in ("启动期", "分歧", "退潮"):
+                res = map_exhaustion_to_lifecycle(sei=sei, lifecycle_state=lifecycle)
+                self.assertEqual(res["status"], "complete", f"sei={sei}, lifecycle={lifecycle}")
+                self.assertEqual(res["value"]["band"], band)
+                self.assertIn("consistent", res["value"])
+                self.assertIsInstance(res["value"]["consistent"], bool)
+
+    def test_canonical_and_suffixed_lifecycle_agree(self):
+        canonical = map_exhaustion_to_lifecycle(sei=55, lifecycle_state="分歧")
+        suffixed = map_exhaustion_to_lifecycle(sei=55, lifecycle_state="分歧期")
+        self.assertEqual(canonical["value"]["consistent"], suffixed["value"]["consistent"])
+        self.assertEqual(canonical["value"]["lifecycle_state"], "分歧")
+        self.assertEqual(
+            map_exhaustion_to_lifecycle(sei=10, lifecycle_state="启动")["value"]["consistent"],
+            map_exhaustion_to_lifecycle(sei=10, lifecycle_state="启动期")["value"]["consistent"],
+        )
+
+    def test_unknown_lifecycle_is_unavailable_not_fake_conflict(self):
+        for sei in (None, 55):
+            res = map_exhaustion_to_lifecycle(sei=sei, lifecycle_state="未知阶段")
+            self.assertEqual(res["status"], "unavailable")
+            self.assertEqual(res["value"], "N/A")
+            self.assertEqual(res["missing"], ["lifecycle_state"])
+            self.assertNotIn("consistent", res["value"])
+
+    def test_allowed_lifecycles_are_canonical_states(self):
+        for res in (
+            map_exhaustion_to_lifecycle(sei=20),
+            map_exhaustion_to_lifecycle(sei=55),
+            map_exhaustion_to_lifecycle(sei=70),
+            map_exhaustion_to_lifecycle(sei=90),
+        ):
+            self.assertTrue(set(res["value"]["allowed_lifecycles"]) <= {"启动", "强化", "加速", "分歧", "弱化", "退潮"})
+
+    def test_seesaw_matrix_accepts_canonical_lifecycle(self):
+        canonical = map_capital_seesaw_matrix("AI算力", current_lifecycle="退潮")
+        suffixed = map_capital_seesaw_matrix("AI算力", current_lifecycle="退潮期")
+        self.assertTrue(canonical["value"]["is_active_outflow"])
+        self.assertEqual(canonical["value"]["is_active_outflow"], suffixed["value"]["is_active_outflow"])
+        self.assertEqual(canonical["value"]["lifecycle_state"], "退潮")
 
 
 class SentimentWeightsMonotonicTest(unittest.TestCase):

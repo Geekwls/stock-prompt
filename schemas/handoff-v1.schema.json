@@ -35,6 +35,10 @@
     "scenario_plans": {"type": "array"},
     "microstructure": {"type": "object"},
     "market_regime": {"type": "string"},
+    "mainline_state": {
+      "type": "string",
+      "description": "主线状态；取值域由 eval_tracker.MAINLINE_STATES / MAINLINE_STATE_ALIASES 运行时定义，写入时规范化。"
+    },
     "regime_namespace": {
       "enum": ["market-s0-s6", "rotation-state-1-4", "stock-structure", "not-applicable", "daily-s0-s6", "preopen-s0-s6"],
       "description": "daily-s0-s6 与 preopen-s0-s6 为只读兼容别名，写入时规范化为 market-s0-s6。"

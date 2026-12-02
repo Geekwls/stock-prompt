@@ -10,6 +10,9 @@ REQUIRED_FIELDS = {
     "stock": {"stock_name", "stock_code", "date", "price", "coverage", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"},
 }
 
+# 收盘复盘次日候选池的条目必填字段；与 report-card-daily / handoff 的嵌套 schema 对齐。
+NEXT_DAY_WATCHLIST_ITEM_FIELDS = ("symbol", "entry_trigger", "defense_line", "invalidation_condition")
+
 
 def validate_report_data(report_type, data):
     if report_type not in REQUIRED_FIELDS:
@@ -19,6 +22,19 @@ def validate_report_data(report_type, data):
     missing = sorted(key for key in REQUIRED_FIELDS[report_type] if key not in data or data[key] is None or data[key] == "" or data[key] == [])
     if missing:
         raise ValueError("正式报告缺少必要字段: " + ", ".join(missing) + "。请补齐真实数据；如需示例图请显式使用 --demo。")
+    if report_type == "daily" and data.get("next_day_watchlist") is not None:
+        watchlist = data["next_day_watchlist"]
+        if not isinstance(watchlist, list):
+            raise ValueError("next_day_watchlist 必须为数组")
+        for index, item in enumerate(watchlist):
+            if not isinstance(item, dict):
+                raise ValueError(f"next_day_watchlist[{index}] 必须为对象")
+            item_missing = [
+                key for key in NEXT_DAY_WATCHLIST_ITEM_FIELDS
+                if key not in item or item[key] is None or item[key] == "" or item[key] == []
+            ]
+            if item_missing:
+                raise ValueError(f"next_day_watchlist[{index}] 缺少必要字段: " + ", ".join(item_missing))
     if report_type != "stock":
         return
     if data["company_risk_status"] not in {"低", "中", "高", "极高", "N/A"}:

@@ -75,18 +75,23 @@ def resolve_intraday_phase(timestamp: str) -> Dict[str, Any]:
 
 
 def validate_phase_event(event: Dict[str, Any]) -> List[str]:
-    """校验事件是否与其时间节点一致；未知/跨日研究事件允许宿主显式覆盖。"""
+    """校验事件是否与其时间节点一致；未知/跨日研究事件允许宿主显式覆盖。
+
+    确定性事件没有阶段映射，只做 Schema 校验，不施加时段约束。
+    """
     errors = validate_ui_event(event)
     if errors:
         return errors
-    phase = resolve_intraday_phase(event["timestamp"])
-    if phase["status"] != "complete":
-        return ["timestamp 无法解析为有效交易阶段"]
     expected = {
         "start_preopen": "preopen", "update_auction": "auction",
         "run_close_review": "close_review", "run_rotation": "rotation",
-    }.get(event["event"])
-    if expected and phase["phase"] != expected and not (event.get("context") or {}).get("allow_phase_override"):
+    }.get(event.get("event"))
+    if expected is None:
+        return []
+    phase = resolve_intraday_phase(event["timestamp"])
+    if phase["status"] != "complete":
+        return ["timestamp 无法解析为有效交易阶段"]
+    if phase["phase"] != expected and not (event.get("context") or {}).get("allow_phase_override"):
         return [f"事件 {event['event']} 不在允许阶段 {expected}，当前为 {phase['phase']}"]
     return []
 
@@ -147,7 +152,7 @@ def route_ui_event(event: Dict[str, Any]) -> Dict[str, Any]:
             "errors": list
         }
     """
-    errors = validate_ui_event(event)
+    errors = validate_phase_event(event)
     if errors:
         return {
             "valid": False,

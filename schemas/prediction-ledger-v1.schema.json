@@ -17,9 +17,10 @@
     "supersedes": {"type": ["string", "null"]},
     "revision_reason": {"type": "string"},
     "market_phase": {"enum": ["preopen", "auction"]},
-    "coverage_band": {"enum": ["high", "medium", "low", "insufficient", null]},
+    "coverage_band": {"enum": ["high", "medium", "low", "insufficient", "unknown", null]},
     "volatility_band": {"enum": ["low", "normal", "high", null]},
-    "data_status": {"enum": ["ok", "partial", "degraded", null]},
+    "data_status": {"enum": ["ok", "partial", "unavailable"]},
+    "opportunity_bucket": {"enum": ["高(>=75)", "中(45-74)", "低(<45)"]},
     "error_reasons": {
       "type": "array",
       "items": {"enum": ["data_missing", "source_delay", "event_shock", "regime_misread", "sector_mapping", "threshold_issue", "evidence_conflict", "overconfidence"]}

@@ -2,6 +2,8 @@ import unittest
 
 from tools.calculations.market import (
     calculate_market_divergence_index,
+    calculate_market_sentiment_score,
+    calculate_tactical_position_budget,
     filter_intraday_impulse,
     reconcile_watchlist_triggers,
 )
@@ -35,6 +37,26 @@ class DailyReviewTacticsTest(unittest.TestCase):
         self.assertEqual(res["value"]["divergence_type"], "healthy_broad_rise")
         self.assertFalse(res["value"]["cap_applied"])
         self.assertEqual(res["value"]["score_penalty"], 0.0)
+
+    def test_divergence_result_is_fed_back_into_sentiment_total(self):
+        """报告总分必须是扣分后的最终分，不能只展示撕裂提示。"""
+        divergence = calculate_market_divergence_index(
+            index_pct=0.4, breadth_ratio=25.0, median_pct=-2.0, high_low_spread=2.0,
+        )
+        raw = calculate_market_sentiment_score(90, 90, 90, 90, 90)
+        self.assertEqual(raw["value"], 90.0)
+        wired = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90,
+            divergence_penalty=divergence["value"]["score_penalty"],
+            divergence_cap=divergence["value"]["cap_applied"],
+        )
+        self.assertLessEqual(wired["value"], 60.0)
+        self.assertLess(wired["value"], raw["value"])
+        budget = calculate_tactical_position_budget(
+            sentiment_total=wired["value"], market_regime="S4",
+            divergence_level=divergence["value"]["divergence_type"],
+        )
+        self.assertLessEqual(budget["value"]["max_position_cap"], 30.0)
 
     def test_filter_intraday_impulse_early_trap(self):
         # 跌破分时均线 -> 早盘诱多陷阱

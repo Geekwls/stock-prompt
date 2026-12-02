@@ -38,16 +38,16 @@ class UIEventRouterTest(unittest.TestCase):
     def test_analysis_events_route_to_target_skills(self):
         """测试投研分析事件定向分发给对应专业 Skill。"""
         cases = [
-            ("start_preopen", {}, "market-prediction"),
-            ("update_auction", {}, "market-prediction"),
-            ("run_close_review", {}, "daily-review"),
-            ("run_rotation", {}, "sector-rotation"),
-            ("diagnose_stock", {"symbol": "300308"}, "stock-analysis"),
+            ("start_preopen", {}, "market-prediction", "09:00:00"),
+            ("update_auction", {}, "market-prediction", "09:26:00"),
+            ("run_close_review", {}, "daily-review", "16:00:00"),
+            ("run_rotation", {}, "sector-rotation", "20:00:00"),
+            ("diagnose_stock", {"symbol": "300308"}, "stock-analysis", "10:00:00"),
         ]
-        for event_name, payload, expected_skill in cases:
+        for event_name, payload, expected_skill, clock in cases:
             event = {
                 "event": event_name,
-                "timestamp": "2026-09-11T10:00:00+08:00",
+                "timestamp": f"2026-09-11T{clock}+08:00",
                 "payload": payload,
             }
             res = route_ui_event(event)
@@ -71,6 +71,44 @@ class UIEventRouterTest(unittest.TestCase):
         self.assertEqual(resolve_intraday_phase("2026-09-16T09:26:00+08:00")["phase"], "auction")
         errors = validate_phase_event({"event": "update_auction", "timestamp": "2026-09-16T10:00:00+08:00", "payload": {}})
         self.assertTrue(errors)
+
+    def test_route_ui_event_rejects_wrong_phase(self):
+        """route_ui_event 必须按阶段时段拒绝错时段分析事件。"""
+        event = {
+            "event": "start_preopen",
+            "timestamp": "2026-09-11T16:00:00+08:00",
+            "payload": {},
+        }
+        routed = route_ui_event(event)
+        self.assertFalse(routed["valid"])
+        self.assertEqual(routed["action"], "reject")
+        self.assertTrue(any("不在允许阶段" in error for error in routed["errors"]))
+        executed = execute_ui_event(event)
+        self.assertFalse(executed["valid"])
+        self.assertNotIn("result", executed)
+
+    def test_route_ui_event_allows_explicit_phase_override(self):
+        """context.allow_phase_override 保留宿主显式跨时段研究语义。"""
+        event = {
+            "event": "start_preopen",
+            "timestamp": "2026-09-11T16:00:00+08:00",
+            "payload": {},
+            "context": {"allow_phase_override": True},
+        }
+        routed = route_ui_event(event)
+        self.assertTrue(routed["valid"])
+        self.assertEqual(routed["target_skill"], "market-prediction")
+        self.assertIn("allow_phase_override", routed["parameters"]["context"])
+
+    def test_deterministic_events_have_no_phase_mapping(self):
+        """确定性事件无阶段映射，不应被时段门禁拒绝。"""
+        event = {
+            "event": "view_evidence",
+            "timestamp": "2026-09-11T03:00:00+08:00",
+            "payload": {"prediction_snapshot_id": "pred-1"},
+        }
+        self.assertEqual(validate_phase_event(event), [])
+        self.assertTrue(route_ui_event(event)["valid"])
 
 
 if __name__ == "__main__":

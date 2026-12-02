@@ -49,6 +49,7 @@ $$	ext{情绪总分} = 	ext{涨跌比得分}(25) + 	ext{昨涨停溢价}(20) + 	
 - **二八撕裂与假阳线审计 (`calculate_market_divergence_index`)**：
   - 若指数收涨但红盘率 $\le 35\%$ 或中位数 $\le -1.0\%$，判定为 `extreme_polarization`（权重护盘掩护出货），情绪分扣减 20 分并封顶 60 分；
   - 若指数收假阳大阴线（日内回落 $\ge 1.5$ 点或假阳实体），判定为 `fake_positive_trap`（假阳线诱多），情绪分扣减 15 分并封顶 60 分。
+  - **强制回灌**：撕裂指数输出的 `score_penalty` / `cap_applied`（同义键 `divergence_penalty` / `divergence_cap`）必须原样传入 `calculate_market_sentiment_score(divergence_penalty=..., divergence_cap=...)`。报告与台账中的情绪总分只能是回灌扣分后的最终值；**严禁只展示撕裂提示而总分仍按未扣分的原始加权分输出**。回灌后总分必须 $\le 60$（撕裂封顶为真时）。撕裂判定用 `--market-divergence-type` 记录，中军/龙头背离用 `--divergence-type` 记录，两者不得混用。
 - **极端大面与流动性踩踏防爆雷审计 (`calculate_extreme_loss_effect`)**：
   - 统计跌停封单总金额与冲高回落大面个股数（日内最高 $\ge 5\%$ 但收盘 $\le -3\%$）；
   - 若跌停封死金额超 30 亿或核按钮 $\ge 3$ 家，触发 `short_term_veto: true`，禁止盘前和次日追涨任何接力标的！

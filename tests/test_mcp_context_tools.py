@@ -285,6 +285,68 @@ class MCPContextToolsTest(unittest.TestCase):
                          "timeline", "benchmark_kline", "sector_kline"):
                 self.assertNotIn(core, res["payload"])
 
+    def test_core_result_ready_strict_gate(self):
+        """_core_result_ready 只接受归一为 ok 且无 error 的子源结果。"""
+        self.assertTrue(SERVER._core_result_ready({"data_status": "ok"}))
+        self.assertFalse(SERVER._core_result_ready({"data_status": "partial"}))
+        self.assertFalse(SERVER._core_result_ready({"data_status": None}))
+        self.assertFalse(SERVER._core_result_ready({"data_status": "ok", "error": "上游超时"}))
+        self.assertFalse(SERVER._core_result_ready(None))
+
+    def test_preopen_partial_subsource_not_in_precise_payload(self):
+        """partial 子源即使携带看似完整的派生字段，也不得进入精确 payload。"""
+        mock_idx = {
+            "data_status": "ok", "indices": {"SHCI": {"close": 3950.0, "date": "2026-09-10"}},
+        }
+        partial = {"data_status": "partial", "derived": "看似有数据", "date": "2026-09-10"}
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=partial), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=partial), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=partial):
+            res = SERVER.fetch_preopen_context()
+
+        self.assertEqual(res["data_status"], "partial")
+        self.assertIs(res["core_data_available"], True)
+        self.assertIn("indices", res["payload"])
+        for derived_key in ("sentiment", "ladder_summary", "breadth"):
+            self.assertNotIn(derived_key, res["payload"])
+        self.assertIn("sentiment", res["missing"])
+
+    def test_close_review_all_partial_returns_unavailable(self):
+        """收盘复盘所有核心子源为 partial 时，派生块不得把状态抬高为 partial。"""
+        partial = {"data_status": "partial", "derived": "派生字段恒存在"}
+        with patch.object(SERVER, "fetch_index_kline", return_value=partial), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=partial), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=partial), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=partial), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=partial), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=partial), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=partial):
+            res = SERVER.fetch_close_review_context()
+
+        self.assertEqual(res["data_status"], "unavailable")
+        self.assertIs(res["core_data_available"], False)
+        self.assertEqual(res["payload"], {})
+        self.assertIn("core_data_unavailable", res["missing"])
+
+    def test_rotation_partial_subsource_not_in_precise_payload(self):
+        """板块轮动中 partial 资金流不得进入 payload，也不得触发量化分。"""
+        mock_idx = {
+            "data_status": "ok",
+            "indices": {"SHCI": {"date": "2026-09-10", "close": 3950.0}},
+        }
+        mock_breadth = {"data_status": "ok", "days_window": [{"date": "2026-09-10"}]}
+        partial_fund = {"data_status": "partial", "top_inflow_sectors": [{"name": "半导体"}]}
+        with patch.object(SERVER, "fetch_sector_fund_flow", return_value=partial_fund), \
+             patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth):
+            res = SERVER.fetch_rotation_context()
+
+        self.assertIs(res["core_data_available"], True)
+        self.assertNotIn("sector_fund_flows", res["payload"])
+        self.assertIn("sector_fund_flows", res["missing"])
+        self.assertEqual(res["payload"]["coverage_audit"]["score_gate"], "disabled_qualitative_only")
+
     def test_envelope_core_data_available_forces_unavailable(self):
         """_make_context_envelope 在 core_data_available=False 时强制 unavailable。"""
         env = SERVER._make_context_envelope(
@@ -379,7 +441,9 @@ class MCPContextToolsTest(unittest.TestCase):
             res = SERVER.fetch_preopen_context()
             self.assertEqual(res["data_status"], "unavailable")
             self.assertEqual(res["payload"], {})
-            self.assertEqual(len(res["missing"]), 4)
+            self.assertIs(res["core_data_available"], False)
+            self.assertEqual(len(res["missing"]), 5)
+            self.assertIn("core_data_unavailable", res["missing"])
 
     def test_dispatch_parameter_validations(self):
         """测试通过 _dispatch_tool_call 入参校验被正确触发。"""

@@ -69,9 +69,10 @@ description: >-
 
 ### 4. 主线衰竭与背离指数 (Sector Exhaustion Index, SEI: 0–100 分)
 - 调用 `calculate_sector_exhaustion`（支持 auto_derive=True 客观推导）：
-  - 0–30分【动能充沛】；31–60分【良性分歧】；61–80分【动能严重衰竭/高低切确立】；81–100分【全面退潮踩踏】。
+  - 半开区间分档（含左不含右，首档含 0）：`(0,30]`【动能充沛】；`(30,60]`【良性分歧】；`(60,80]`【动能严重衰竭/高低切确立】；`(80,100]`【全面退潮踩踏】。30.5 / 60.5 / 80.5 等连续浮点均落入唯一分档，不再出现空隙。
   - 输出 `components` 三项子分，并标注 `calibration_status=uncalibrated`：子项权重 (40/30/30) 与分档阈值 (30/60/80) 为经验设定、未经历史样本校准，报告不得表述为已验证阈值；累积 ≥30 日后用 `eval_tracker` 主线状态台账复核。
 - 调用 `map_exhaustion_to_lifecycle` 校验 SEI 分档与生命周期是否自洽（如 SEI=55 对应「良性分歧」，不得同时标注「高位分歧」）；`consistent=false` 时报告须披露 `conflict_note` 并以证据更充分的一方为准。
+- 生命周期统一使用规范状态 `启动/强化/加速/分歧/弱化/退潮`；`启动期`、`高位分歧`、`衰竭期` 等写法由 `normalize_lifecycle_state` 归一化后再比较，未知枚举返回 `N/A`（`unavailable`），不得伪造 `consistent=false`。
 
 ### 5. 板块成交容量门槛审计 (`validate_sector_capacity`)
 - 量化板块日成交额及占全市场总成交额比例；可选传入 `market_amount_baseline_yi`（两市成交额基准），按 `baseline / 10000` 同比缩放绝对额门槛，避免放量市固定阈值失去区分度；

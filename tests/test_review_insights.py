@@ -109,6 +109,7 @@ class EvidenceClusterTest(unittest.TestCase):
                 r1=None, s1=None, model_version="test", formula_version="prediction-v2",
                 source_snapshot=None, market_phase="preopen", coverage_band=None,
                 volatility_band=None, data_status=None, revise=False, revision_reason=None,
+                backfill=True,
                 ledger=ledger, e1="偏多", e2="中性", e3="强偏多", e4="偏空",
             )
             run_command(EVAL.cmd_record, **vars(args))

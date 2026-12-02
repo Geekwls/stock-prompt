@@ -6,8 +6,13 @@ from tools.calculations.market import (
     calculate_opportunity_score,
     calculate_price_range,
 )
+from tools.calculations.lifecycle import LIFECYCLE_ALIASES, LIFECYCLE_STATES, normalize_lifecycle_state
 from tools.calculations.metrics import calculate_interval_score, calculate_multiclass_brier, calculate_ndcg
-from tools.calculations.sector import calculate_capital_continuity, calculate_sector_exhaustion
+from tools.calculations.sector import (
+    calculate_capital_continuity,
+    calculate_lifecycle_state,
+    calculate_sector_exhaustion,
+)
 from tools.calculations.stock import calculate_relative_strength, calculate_risk_reward, validate_stock_hard_gate
 
 
@@ -36,7 +41,53 @@ class MarketCalculationsTest(unittest.TestCase):
         self.assertEqual(calculate_opportunity_score(80, mainline_quality=70, capital_continuity=90, mode="close", brake_flags=4)["value"], 35.0)
 
     def test_price_range(self):
-        self.assertEqual(calculate_price_range(100, 2)["value"], {"r1": 101.6, "s1": 98.4, "r2": 103.0, "s2": 97.0})
+        legacy = calculate_price_range(100, 2)
+        for key, expected in (("r1", 101.6), ("s1", 98.4), ("r2", 103.0), ("s2", 97.0)):
+            self.assertEqual(legacy["value"][key], expected)
+        self.assertEqual(legacy["value"]["pivot"], "N/A")
+        self.assertIn("pivot_ohlc", legacy["missing"])
+
+    def test_pivot_from_ohlc_then_previous_close(self):
+        ohlc = calculate_price_range(price=100, atr14=2, high=103, low=97, previous_close=99)
+        self.assertEqual(ohlc["value"]["pivot"], 100.0)
+        self.assertEqual(ohlc["value"]["pivot_basis"], "ohlc_typical_price")
+        self.assertEqual(ohlc["missing"], [])
+
+        prev = calculate_price_range(price=100, atr14=2, previous_close=99)
+        self.assertEqual(prev["value"]["pivot"], 99.0)
+        self.assertEqual(prev["value"]["pivot_basis"], "previous_close")
+
+        # ma5/ma20 与 current_price 兼容，但不得顶替 Pivot。
+        legacy_alias = calculate_price_range(current_price=100, atr14=2, ma5=99, ma20=98)
+        self.assertEqual(legacy_alias["value"]["r1"], 101.6)
+        self.assertEqual(legacy_alias["value"]["pivot"], "N/A")
+        self.assertIn("pivot_ohlc", legacy_alias["missing"])
+
+    def test_intraday_s2_differs_from_daily_s2(self):
+        res = calculate_price_range(price=100, atr14=2, high=103, low=97, intraday_atr14=0.5)
+        self.assertEqual(res["value"]["s2"], 97.0)
+        self.assertEqual(res["value"]["intraday_s2"], 99.25)
+        self.assertEqual(res["value"]["intraday_r2"], 100.75)
+        self.assertNotEqual(res["value"]["s2"], res["value"]["intraday_s2"])
+        self.assertNotIn("intraday_s2", calculate_price_range(price=100, atr14=2)["value"])
+
+    def test_lifecycle_aliases_and_state_transitions(self):
+        for value, expected in (
+            ("启动", "启动"), ("启动期", "启动"), ("高位分歧", "分歧"),
+            ("衰竭期", "退潮"), ("retreat", "退潮"), ("healthy", "启动"),
+            ("divergence", "分歧"), ("exhausted", "退潮"), ("declining", "弱化"),
+            ("fade", "退潮"),
+        ):
+            self.assertEqual(normalize_lifecycle_state(value), expected, value)
+        self.assertIsNone(normalize_lifecycle_state("未知阶段"))
+        self.assertIsNone(normalize_lifecycle_state(None))
+        self.assertEqual(set(LIFECYCLE_STATES), set(LIFECYCLE_ALIASES.values()))
+        # 规范状态与带「期」写法转移一致。
+        self.assertEqual(
+            calculate_lifecycle_state("分歧", accepted=True)["value"],
+            calculate_lifecycle_state("高位分歧", accepted=True)["value"],
+        )
+        self.assertEqual(calculate_lifecycle_state("启动", retreat=True)["value"], "退潮期")
 
 
 class SectorAndStockCalculationsTest(unittest.TestCase):

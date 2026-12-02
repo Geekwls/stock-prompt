@@ -3,9 +3,12 @@ import importlib.util
 import io
 import json
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 from pathlib import Path
 
 
@@ -110,7 +113,7 @@ class LedgerRoundtripTest(unittest.TestCase):
             record = argparse.Namespace(
                 date="2026-09-03", regime="S3", p_up=55, p_side=30, p_down=15,
                 opportunity=78, top_sector="半导体", top_sectors="半导体, 低空经济",
-                r1=3850.0, s1=3800.0, ledger=ledger,
+                r1=3850.0, s1=3800.0, ledger=ledger, backfill=True,
             )
             with redirect_stdout(io.StringIO()):
                 TRACKER.cmd_record(record)
@@ -239,7 +242,7 @@ class LedgerEdgeCasesTest(unittest.TestCase):
             args = argparse.Namespace(
                 date="2026-09-08", regime="S2", p_up=30, p_side=50, p_down=20,
                 opportunity=50, top_sector="半导体", top_sectors="", r1=None, s1=None,
-                ledger=ledger, market_phase="preopen", revise=False,
+                ledger=ledger, market_phase="preopen", revise=False, backfill=True,
             )
             TRACKER.cmd_record(args)
             with self.assertRaises(SystemExit):
@@ -612,6 +615,124 @@ class MigrateLedgerTest(unittest.TestCase):
             self.assertEqual(len(lines), 2)
             self.assertEqual(lines[0]["type"], "init")
             self.assertEqual(lines[1]["type"], "second")
+
+
+class BackfillGateTest(unittest.TestCase):
+    """record / result / record-daily 必须透传 current_time 与 --backfill。"""
+
+    @staticmethod
+    def _validator(calls, ok=True):
+        def fake_validate(date_str, phase, closed_days=None, today=None,
+                          current_time=None, allow_backfill=False, allow_uncovered=False):
+            calls.append({
+                "date": date_str, "phase": phase, "current_time": current_time,
+                "allow_backfill": allow_backfill,
+            })
+            return (True, "") if ok else (False, "非交易日，backfill 不可放行")
+        return fake_validate
+
+    def test_record_passes_new_signature_and_backfill(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ledger = str(Path(temporary) / "predictions.jsonl")
+            calls = []
+            args = argparse.Namespace(
+                date="2026-09-03", regime="S3", p_up=55, p_side=30, p_down=15,
+                opportunity=70, top_sector="半导体", top_sectors="半导体",
+                r1=None, s1=None, ledger=ledger, market_phase="preopen", backfill=True,
+            )
+            with mock.patch("trading_calendar.validate_record_date", self._validator(calls)):
+                with redirect_stdout(io.StringIO()):
+                    TRACKER.cmd_record(args)
+            self.assertEqual(len(calls), 1)
+            self.assertEqual(calls[0]["date"], "2026-09-03")
+            self.assertEqual(calls[0]["phase"], "preopen")
+            self.assertTrue(calls[0]["current_time"])
+            self.assertIs(calls[0]["allow_backfill"], True)
+
+    def test_result_and_record_daily_pass_backfill(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ledger = str(Path(temporary) / "predictions.jsonl")
+            daily = str(Path(temporary) / "daily_scores.jsonl")
+            calls = []
+            result_args = argparse.Namespace(
+                date="2026-09-03", z_atr=0.5, top_sectors="半导体", ledger=ledger,
+                close=None, high=None, low=None, backfill=True,
+            )
+            daily_args = _daily_namespace("2026-09-03", daily, backfill=True)
+            with mock.patch("trading_calendar.validate_record_date", self._validator(calls)):
+                with redirect_stdout(io.StringIO()):
+                    TRACKER.cmd_result(result_args)
+                    TRACKER.cmd_record_daily(daily_args)
+            self.assertEqual([call["phase"] for call in calls], ["result", "result"])
+            self.assertTrue(all(call["allow_backfill"] is True for call in calls))
+            self.assertTrue(all(call["current_time"] for call in calls))
+
+    def test_gate_still_blocks_when_validator_rejects_even_with_backfill(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ledger = str(Path(temporary) / "predictions.jsonl")
+            calls = []
+            args = argparse.Namespace(
+                date="2026-09-06", regime="S3", p_up=55, p_side=30, p_down=15,
+                opportunity=70, top_sector="", top_sectors="", r1=None, s1=None,
+                ledger=ledger, market_phase="preopen", backfill=True,
+            )
+            with mock.patch("trading_calendar.validate_record_date", self._validator(calls, ok=False)):
+                with self.assertRaisesRegex(SystemExit, r"BLOCKED"):
+                    with redirect_stdout(io.StringIO()):
+                        TRACKER.cmd_record(args)
+            self.assertEqual(len(calls), 1)
+            self.assertIs(calls[0]["allow_backfill"], True)
+
+    def test_cli_help_exposes_backfill_and_market_divergence_type(self):
+        for command in ("record", "result", "record-daily"):
+            output = subprocess.run(
+                [sys.executable, str(MODULE_PATH), command, "--help"],
+                capture_output=True, text=True, check=True,
+            ).stdout
+            self.assertIn("--backfill", output)
+        output = subprocess.run(
+            [sys.executable, str(MODULE_PATH), "record-daily", "--help"],
+            capture_output=True, text=True, check=True,
+        ).stdout
+        self.assertIn("--market-divergence-type", output)
+        self.assertIn("extreme_polarization", output)
+
+
+class MainlineStateNormalizationTest(unittest.TestCase):
+    def test_shares_lifecycle_normalization(self):
+        from tools.calculations.lifecycle import LIFECYCLE_ALIASES, normalize_lifecycle_state
+
+        for value, expected in (("启动", "启动"), ("启动期", "启动"),
+                                ("高位分歧", "分歧"), ("衰竭期", "退潮"),
+                                ("retreat", "退潮")):
+            self.assertEqual(TRACKER.normalize_mainline_state(value), expected)
+            self.assertEqual(normalize_lifecycle_state(value), expected)
+        self.assertIsNone(TRACKER.normalize_mainline_state(None))
+        self.assertEqual(TRACKER.normalize_mainline_state("未知阶段"), "N/A")
+        self.assertNotIn("未知阶段", TRACKER.normalize_mainline_state("未知阶段"))
+        self.assertTrue(set(LIFECYCLE_ALIASES.values()) <= set(TRACKER.MAINLINE_STATES))
+
+    def test_record_daily_keeps_market_divergence_separate_from_core_divergence(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            daily = str(Path(temporary) / "daily_scores.jsonl")
+            args = _daily_namespace(
+                "2026-09-28", daily,
+                divergence_type="core_desertion",
+                market_divergence_type="extreme_polarization",
+                mainline_state="启动期", mainline_sector="半导体",
+            )
+            def always_ok(date_str, phase, **kwargs):
+                return True, ""
+
+            with mock.patch("trading_calendar.validate_record_date", always_ok):
+                with redirect_stdout(io.StringIO()):
+                    TRACKER.cmd_record_daily(args)
+            rec = TRACKER.load_daily_ledger(daily)[0]
+            self.assertEqual(rec["divergence_type"], "core_desertion")
+            self.assertEqual(rec["market_divergence_type"], "extreme_polarization")
+            self.assertEqual(rec["mainline_state"], "启动")
+        self.assertNotIn("extreme_polarization", TRACKER.DIVERGENCE_TYPES)
+        self.assertNotIn("core_desertion", TRACKER.MARKET_DIVERGENCE_TYPES)
 
 
 if __name__ == "__main__":

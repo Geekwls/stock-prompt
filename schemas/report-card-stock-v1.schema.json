@@ -5,14 +5,32 @@
   "required": ["stock_name", "stock_code", "date", "price", "coverage", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"],
   "properties": {
     "stock_name": {"type": "string"}, "stock_code": {"type": "string"}, "date": {"type": "string"},
-    "coverage": {"type": "string"},
+    "coverage": {"type": "string", "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"},
+    "company_risk_status": {"enum": ["低", "中", "高", "极高", "N/A"]},
     "archetype": {"enum": ["sentiment_leader", "institutional_trend", "dividend_value", "event_special", "N/A"]},
     "model_selected": {"type": "string"}, "data_mode": {"enum": ["full", "reduced", "event"]},
     "position_state": {"enum": ["watching", "holding_profit", "holding_loss", "unknown"]},
     "wyckoff_applicability": {"enum": ["applicable", "partial", "not_applicable"]},
     "hard_gate_status": {"enum": ["通过", "降级", "事件模式", "失败"]},
     "technical_layers_scored": {"type": "boolean"}, "composite_score_status": {"enum": ["calculated", "not_applicable"]},
-    "coverage_breakdown": {"type": "array"}, "next_review_triggers": {"type": "array", "minItems": 2}
+    "coverage_breakdown": {
+      "type": "array",
+      "minItems": 7,
+      "items": {
+        "type": "array",
+        "minItems": 5,
+        "prefixItems": [
+          {"type": "string"},
+          {"type": "string", "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"},
+          {"type": "string", "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"},
+          {"type": "string"},
+          {}
+        ]
+      }
+    },
+    "pledge_details": {"type": "array", "minItems": 2},
+    "next_review_triggers": {"type": "array", "minItems": 2},
+    "audit_status": {"enum": ["标准无保留", "保留", "否定", "无法表示", "未经审计", "N/A"]}
   },
   "additionalProperties": true
 }

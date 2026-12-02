@@ -34,7 +34,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 from marketgraph_mcp.cache import (
     CACHE_STORE, CACHE_TTL_SECONDS, HISTORICAL_CACHE_TTL_SECONDS,
-    MAX_CACHE_ENTRIES, cleanup_expired_cache,
+    MAX_CACHE_ENTRIES, cleanup_expired_cache, make_cache_key,
     get_cached, set_cached, ttl_for_history,
 )
 from marketgraph_mcp.symbols import (
@@ -56,6 +56,7 @@ try:
         render_report_tool,
         save_artifact_tool,
     )
+    from tools.data_gate import normalize_data_status
 except ImportError:
     def _tools_not_available(*args, **kwargs):
         return {"data_status": "unavailable", "note": "Local tools module not available in this environment"}
@@ -63,6 +64,10 @@ except ImportError:
     load_artifact_tool = _tools_not_available
     render_report_tool = _tools_not_available
     save_artifact_tool = _tools_not_available
+
+    def normalize_data_status(value):
+        """仅当 tools 模块整体不可用时才回退；口径与 tools.data_gate 一致（只认 ok）。"""
+        return "ok" if isinstance(value, str) and value.strip().lower() == "ok" else "unavailable"
 
 try:
     from tools.calculations.stock import (
@@ -171,6 +176,19 @@ def index_latest_date(index_result: Any) -> Optional[str]:
     dates = [normalize_date(item.get("date")) for item in indices.values() if isinstance(item, dict)]
     dates = [item for item in dates if item]
     return max(dates) if dates else None
+
+
+def _core_result_ready(res: Any) -> bool:
+    """核心子源严格判定：data_status 必须归一为 ok 且没有 error。
+
+    partial/unavailable/缺失状态一律不得进入上下文的精确 payload，避免派生字段
+    掩盖真实数据缺失。判定口径复用 tools.data_gate.normalize_data_status。
+    """
+    return (
+        isinstance(res, dict)
+        and normalize_data_status(res.get("data_status")) == "ok"
+        and not res.get("error")
+    )
 
 
 def fetch_stock_quote(symbol: str) -> Dict[str, Any]:
@@ -804,7 +822,7 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
     compact_date = norm_date.replace("-", "") if norm_date else datetime.now().strftime("%Y%m%d")
     is_today = compact_date == datetime.now().strftime("%Y%m%d")
 
-    cache_key = f"sentiment_{compact_date}"
+    cache_key = make_cache_key("sentiment", as_of=norm_date, date=compact_date)
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -966,7 +984,7 @@ def fetch_limit_up_ladder(date_str: Optional[str] = None) -> Dict[str, Any]:
     compact_date = norm_date.replace("-", "") if norm_date else datetime.now().strftime("%Y%m%d")
     is_today = compact_date == datetime.now().strftime("%Y%m%d")
 
-    cache_key = f"ladder_{compact_date}"
+    cache_key = make_cache_key("ladder", as_of=norm_date, date=compact_date)
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -1162,7 +1180,7 @@ def fetch_sector_limit_quality(sector: str, date_str: Optional[str] = None) -> D
             f"{sector_code} 不在东财行业板块表内 (仅支持行业板块, 概念板块无 hybk 归属)", boards)
     sector_code = target["code"]
 
-    cache_key = f"sector_limit_quality_{sector_code}_{compact_date}"
+    cache_key = make_cache_key("sector_limit_quality", as_of=norm_date, sector=sector_code, date=compact_date)
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -1382,7 +1400,7 @@ def fetch_sector_fund_history(sector_code: str, days: int) -> List[Dict[str, Any
     获取单个行业板块的主力资金流日K历史 (东财 fflow daykline 网关, 带板块级缓存)
     每行字段序: 日期, 主力净额(元), 小单, 中单, 大单, 超大单, 各占比..., 收盘, 涨跌幅...
     """
-    cache_key = f"fflow_{sector_code}_{days}"
+    cache_key = make_cache_key("fflow", sector=sector_code, days=days)
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -1671,7 +1689,7 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
             pass
         return err
 
-    cache_key = f"sector_kline_{sector_code}_{count}"
+    cache_key = make_cache_key("sector_kline", sector=sector_code, count=count)
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -2370,7 +2388,7 @@ def fetch_longhubang_detail(symbol: Optional[str] = None, date_str: Optional[str
     if date_str and not norm_date:
         return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
 
-    cache_key = f"lhb_{code_only}_{norm_date or 'latest'}"
+    cache_key = make_cache_key("lhb", as_of=norm_date, code=code_only, scope=norm_date or "latest")
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -2576,7 +2594,7 @@ def fetch_company_quality(symbol: str) -> Dict[str, Any]:
     """
     clean_symbol = symbol.strip()
     code_only = clean_symbol.split(".")[0].replace("sh", "").replace("sz", "").replace("bj", "")
-    cache_key = f"quality_{code_only}"
+    cache_key = make_cache_key("quality", code=code_only)
     cached = get_cached(cache_key)
     if cached:
         return cached
@@ -2968,7 +2986,7 @@ def fetch_preopen_context(
     idx_res, idx_exc = task_res.get("indices", (None, None))
     if idx_exc is not None:
         missing.append(f"indices({idx_exc})")
-    elif isinstance(idx_res, dict) and idx_res.get("data_status") != "unavailable" and not idx_res.get("error"):
+    elif _core_result_ready(idx_res):
         payload["indices"] = idx_res.get("indices", {})
         data_date = index_latest_date(idx_res)
     else:
@@ -2978,7 +2996,7 @@ def fetch_preopen_context(
     sent_res, sent_exc = task_res.get("sentiment", (None, None))
     if sent_exc is not None:
         missing.append(f"sentiment({sent_exc})")
-    elif isinstance(sent_res, dict) and sent_res.get("data_status") != "unavailable" and not sent_res.get("error"):
+    elif _core_result_ready(sent_res):
         payload["sentiment"] = sent_res
         if not data_date:
             data_date = sent_res.get("date")
@@ -2989,7 +3007,7 @@ def fetch_preopen_context(
     ladder_res, ladder_exc = task_res.get("ladder", (None, None))
     if ladder_exc is not None:
         missing.append(f"ladder({ladder_exc})")
-    elif isinstance(ladder_res, dict) and ladder_res.get("data_status") != "unavailable" and not ladder_res.get("error"):
+    elif _core_result_ready(ladder_res):
         payload["ladder_summary"] = {
             "max_height": ladder_res.get("max_height"),
             "total_limit_up": ladder_res.get("total_limit_up"),
@@ -3003,7 +3021,7 @@ def fetch_preopen_context(
     breadth_res, breadth_exc = task_res.get("breadth", (None, None))
     if breadth_exc is not None:
         missing.append(f"breadth({breadth_exc})")
-    elif isinstance(breadth_res, dict) and breadth_res.get("data_status") != "unavailable" and not breadth_res.get("error"):
+    elif _core_result_ready(breadth_res):
         payload["breadth"] = breadth_res
     else:
         missing.append("breadth")
@@ -3024,7 +3042,15 @@ def fetch_preopen_context(
             if sector_results:
                 payload["sectors_preview"] = sector_results
 
-    return _make_context_envelope("Preopen", payload, missing, conflicts, data_date)
+    # 核心真实数据块显式判定；sectors_preview 为可选派生块，不得抬高可用性。
+    core_keys = ("indices", "sentiment", "ladder_summary", "breadth")
+    core_data_available = any(key in payload for key in core_keys)
+    if not core_data_available:
+        missing.append("core_data_unavailable")
+    return _make_context_envelope(
+        "Preopen", payload, missing, conflicts, data_date,
+        core_data_available=core_data_available,
+    )
 
 
 def fetch_close_review_context(
@@ -3051,7 +3077,7 @@ def fetch_close_review_context(
     idx_res, idx_exc = task_res.get("indices", (None, None))
     if idx_exc is not None:
         missing.append(f"indices({idx_exc})")
-    elif isinstance(idx_res, dict) and idx_res.get("data_status") != "unavailable" and not idx_res.get("error"):
+    elif _core_result_ready(idx_res):
         payload["indices"] = idx_res.get("indices", {})
         data_date = index_latest_date(idx_res)
     else:
@@ -3061,7 +3087,7 @@ def fetch_close_review_context(
     sent_res, sent_exc = task_res.get("sentiment", (None, None))
     if sent_exc is not None:
         missing.append(f"sentiment({sent_exc})")
-    elif isinstance(sent_res, dict) and sent_res.get("data_status") != "unavailable" and not sent_res.get("error"):
+    elif _core_result_ready(sent_res):
         payload["sentiment"] = sent_res
         if not data_date:
             data_date = sent_res.get("date")
@@ -3072,7 +3098,7 @@ def fetch_close_review_context(
     breadth_res, breadth_exc = task_res.get("breadth", (None, None))
     if breadth_exc is not None:
         missing.append(f"breadth({breadth_exc})")
-    elif isinstance(breadth_res, dict) and breadth_res.get("data_status") != "unavailable" and not breadth_res.get("error"):
+    elif _core_result_ready(breadth_res):
         payload["breadth"] = breadth_res
     else:
         missing.append("breadth")
@@ -3081,7 +3107,7 @@ def fetch_close_review_context(
     fund_res, fund_exc = task_res.get("sector_fund_flow", (None, None))
     if fund_exc is not None:
         missing.append(f"sector_fund_flow({fund_exc})")
-    elif isinstance(fund_res, dict) and fund_res.get("data_status") != "unavailable" and not fund_res.get("error"):
+    elif _core_result_ready(fund_res):
         payload["top_fund_flow_sectors"] = fund_res.get("top_inflow_sectors", []) or fund_res.get("top_gainer_sectors", []) or fund_res.get("rankings", [])
     else:
         missing.append("sector_fund_flow")
@@ -3090,7 +3116,7 @@ def fetch_close_review_context(
     ladder_res, ladder_exc = task_res.get("ladder", (None, None))
     if ladder_exc is not None:
         missing.append(f"ladder({ladder_exc})")
-    elif isinstance(ladder_res, dict) and ladder_res.get("data_status") != "unavailable" and not ladder_res.get("error"):
+    elif _core_result_ready(ladder_res):
         payload["limit_up_ladder"] = ladder_res
     else:
         missing.append("ladder")
@@ -3099,7 +3125,7 @@ def fetch_close_review_context(
     lhb_res, lhb_exc = task_res.get("longhubang", (None, None))
     if lhb_exc is not None:
         missing.append(f"longhubang({lhb_exc})")
-    elif isinstance(lhb_res, dict) and lhb_res.get("data_status") != "unavailable" and not lhb_res.get("error"):
+    elif _core_result_ready(lhb_res):
         payload["longhubang"] = lhb_res
     else:
         missing.append("longhubang")
@@ -3138,7 +3164,18 @@ def fetch_close_review_context(
             elif sh_chg < -0.6 and red_ratio > 60.0:
                 conflicts.append("指数明显下跌但红盘率超60%，呈现权重拖累中小题材活跃")
 
-    return _make_context_envelope("Close_Review", payload, missing, conflicts, data_date)
+    # 核心真实数据块显式判定；mainline_limit_quality 为派生块，不得掩盖核心缺失。
+    core_keys = (
+        "indices", "sentiment", "breadth", "top_fund_flow_sectors",
+        "limit_up_ladder", "longhubang",
+    )
+    core_data_available = any(key in payload for key in core_keys)
+    if not core_data_available:
+        missing.append("core_data_unavailable")
+    return _make_context_envelope(
+        "Close_Review", payload, missing, conflicts, data_date,
+        core_data_available=core_data_available,
+    )
 
 
 ROTATION_WEIGHT_PLAN_5D = (0.05, 0.05, 0.20, 0.30, 0.40)
@@ -3211,7 +3248,7 @@ def fetch_rotation_context(
     fund_res, fund_exc = task_res.get("sector_fund_flows", (None, None))
     if fund_exc is not None:
         missing.append(f"sector_fund_flows({fund_exc})")
-    elif isinstance(fund_res, dict) and fund_res.get("data_status") != "unavailable" and not fund_res.get("error"):
+    elif _core_result_ready(fund_res):
         payload["sector_fund_flows"] = fund_res
     else:
         missing.append("sector_fund_flows")
@@ -3220,7 +3257,7 @@ def fetch_rotation_context(
     idx_res, idx_exc = task_res.get("index_trend", (None, None))
     if idx_exc is not None:
         missing.append(f"index_trend({idx_exc})")
-    elif isinstance(idx_res, dict) and idx_res.get("data_status") != "unavailable" and not idx_res.get("error"):
+    elif _core_result_ready(idx_res):
         payload["index_trend"] = idx_res.get("indices", {})
         # 交易日期一律以指数K线的真实最新交易日为准；资金流信封只带采集 timestamp，不能当交易日。
         data_date = data_date or index_latest_date(idx_res)
@@ -3231,7 +3268,7 @@ def fetch_rotation_context(
     breadth_res, breadth_exc = task_res.get("breadth_trend", (None, None))
     if breadth_exc is not None:
         missing.append(f"breadth_trend({breadth_exc})")
-    elif isinstance(breadth_res, dict) and breadth_res.get("data_status") != "unavailable" and not breadth_res.get("error"):
+    elif _core_result_ready(breadth_res):
         payload["breadth_trend"] = breadth_res
     else:
         missing.append("breadth_trend")
@@ -3254,7 +3291,7 @@ def fetch_rotation_context(
         sec_kline_res = _run_parallel_tasks(sector_tasks, max_workers=5)
         for name in leader_names:
             kline_res, k_exc = sec_kline_res.get(name, (None, None))
-            if k_exc is not None or not isinstance(kline_res, dict) or kline_res.get("error") or kline_res.get("data_status") == "unavailable":
+            if k_exc is not None or not _core_result_ready(kline_res):
                 dominant_failed.append(name)
                 continue
             dominant_sectors.append({
@@ -3308,7 +3345,14 @@ def fetch_rotation_context(
         "gate_note": gate_note,
     }
 
-    return _make_context_envelope("Rotation", payload, missing, conflicts, data_date)
+    # 核心真实数据块显式判定；coverage_audit 为派生审计块，不得抬高可用性。
+    core_data_available = any(name in payload for name in planned_sections)
+    if not core_data_available:
+        missing.append("core_data_unavailable")
+    return _make_context_envelope(
+        "Rotation", payload, missing, conflicts, data_date,
+        core_data_available=core_data_available,
+    )
 
 
 def fetch_stock_diagnostic_context(
@@ -3344,7 +3388,7 @@ def fetch_stock_diagnostic_context(
     quote_res, quote_exc = task_res.get("quote", (None, None))
     if quote_exc is not None:
         missing.append(f"quote({quote_exc})")
-    elif isinstance(quote_res, dict) and quote_res.get("data_status") != "unavailable" and not quote_res.get("error"):
+    elif _core_result_ready(quote_res):
         payload["quote"] = quote_res
         data_date = normalize_date(quote_res.get("as_of"))
     else:
@@ -3354,7 +3398,7 @@ def fetch_stock_diagnostic_context(
     kline_res, kline_exc = task_res.get("kline_structure", (None, None))
     if kline_exc is not None:
         missing.append(f"kline_structure({kline_exc})")
-    elif isinstance(kline_res, dict) and kline_res.get("data_status") != "unavailable" and not kline_res.get("error"):
+    elif _core_result_ready(kline_res):
         payload["kline_structure"] = kline_res
         if not data_date:
             data_date = normalize_date(kline_res.get("latest_date"))
@@ -3365,7 +3409,7 @@ def fetch_stock_diagnostic_context(
     quality_res, quality_exc = task_res.get("company_quality", (None, None))
     if quality_exc is not None:
         missing.append(f"company_quality({quality_exc})")
-    elif isinstance(quality_res, dict) and quality_res.get("data_status") != "unavailable" and not quality_res.get("error"):
+    elif _core_result_ready(quality_res):
         payload["company_quality"] = quality_res
     else:
         missing.append("company_quality")
@@ -3374,7 +3418,7 @@ def fetch_stock_diagnostic_context(
     timeline_res, timeline_exc = task_res.get("timeline", (None, None))
     if timeline_exc is not None:
         missing.append(f"timeline({timeline_exc})")
-    elif isinstance(timeline_res, dict) and timeline_res.get("data_status") != "unavailable" and not timeline_res.get("error"):
+    elif _core_result_ready(timeline_res):
         payload["timeline"] = timeline_res
     else:
         missing.append("timeline")
@@ -3392,7 +3436,7 @@ def fetch_stock_diagnostic_context(
     bm_res, bm_exc = task_res.get("benchmark_kline", (None, None))
     if bm_exc is not None:
         missing.append(f"benchmark_kline({bm_exc})")
-    elif isinstance(bm_res, dict) and bm_res.get("data_status") != "unavailable" and not bm_res.get("error"):
+    elif _core_result_ready(bm_res):
         payload["benchmark_kline"] = bm_res.get("indices", {})
     else:
         missing.append("benchmark_kline")
@@ -3402,7 +3446,7 @@ def fetch_stock_diagnostic_context(
         sec_res, sec_exc = task_res.get("sector_kline", (None, None))
         if sec_exc is not None:
             missing.append(f"sector_kline({sec_exc})")
-        elif isinstance(sec_res, dict) and sec_res.get("data_status") != "unavailable" and not sec_res.get("error"):
+        elif _core_result_ready(sec_res):
             payload["sector_kline"] = sec_res
         else:
             missing.append("sector_kline")

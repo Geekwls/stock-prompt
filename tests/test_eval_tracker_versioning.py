@@ -36,6 +36,7 @@ class EvalTrackerVersioningTest(unittest.TestCase):
                 opportunity=50, top_sector="半导体", top_sectors="半导体,算力",
                 r1=None, s1=None, ledger=ledger, model_version="7.0.0",
                 formula_version="prediction-v2", source_snapshot="handoff-1",
+                backfill=True,
             )
             with redirect_stdout(StringIO()):
                 TRACKER.cmd_record(args)

@@ -1,8 +1,9 @@
 """轻量内存 TTL 缓存，具备容量上限控制、主动过期淘汰与线程安全防护。"""
 
+import re
 import threading
 import time
-from datetime import datetime
+from datetime import date, datetime
 from typing import Any, Dict, Optional
 
 CACHE_TTL_SECONDS = 180
@@ -13,6 +14,33 @@ CLEANUP_INTERVAL_WRITES = 50
 CACHE_STORE: Dict[str, Dict[str, Any]] = {}
 _CACHE_LOCK = threading.Lock()
 _WRITE_COUNTER = 0
+_DATE_SEGMENT_RE = re.compile(r"\d{4}-\d{2}-\d{2}")
+
+
+def _key_date(as_of: Any = None) -> str:
+    """把 as_of 归一为 YYYY-MM-DD；缺省或无法解析时取当天。"""
+    if as_of is None:
+        return date.today().isoformat()
+    if isinstance(as_of, datetime):
+        return as_of.date().isoformat()
+    if isinstance(as_of, date):
+        return as_of.isoformat()
+    digits = "".join(ch for ch in str(as_of).strip() if ch.isdigit())
+    if len(digits) >= 8 and 1990 <= int(digits[:4]) <= 2100:
+        return f"{digits[:4]}-{digits[4:6]}-{digits[6:8]}"
+    return date.today().isoformat()
+
+
+def make_cache_key(prefix: str, as_of: Any = None, **parts: Any) -> str:
+    """构造带日期段的确定性缓存 key：日期段 + 按名称排序的 parts。
+
+    日期缺省取当天；显式传入 as_of 时优先使用真实数据日期。parts 排序后拼接，
+    保证同一组参数无论传参顺序如何都得到相同 key。
+    """
+    key = f"{prefix}|{_key_date(as_of)}"
+    if parts:
+        key += "|" + "|".join(f"{name}={parts[name]}" for name in sorted(parts))
+    return key
 
 
 def cleanup_expired_cache(now: Optional[float] = None) -> int:
@@ -58,8 +86,14 @@ def get_cached(key: str) -> Optional[Any]:
 
 
 def set_cached(key: str, data: Any, ttl: int = CACHE_TTL_SECONDS):
-    """写入缓存；周期性主动清理过期条目，并执行最大容量 LRU 驱逐。"""
+    """写入缓存；周期性主动清理过期条目，并执行最大容量 LRU 驱逐。
+
+    集中防护：key 不含 YYYY-MM-DD 日期段时禁止长 TTL，降级为 CACHE_TTL_SECONDS，
+    避免跨日命中上一交易日的旧 payload。
+    """
     global _WRITE_COUNTER
+    if ttl > CACHE_TTL_SECONDS and not _DATE_SEGMENT_RE.search(str(key)):
+        ttl = CACHE_TTL_SECONDS
     now = time.time()
     with _CACHE_LOCK:
         _WRITE_COUNTER += 1

@@ -3,15 +3,23 @@
 设计约束（与 v7.2.0 基线一致）：
 - 只做只读转换，不改写既有 Handoff / Thesis / 评估台账；
 - 快照 ID 确定性派生（同源记录重复镜像天然幂等，存储层再以不可覆盖约束兜底）；
-- 低覆盖率（coverage_band=insufficient/low 或 coverage<70%）不得生成精确概率与机会分，
-  一律降级为条件化 Artifact（probabilities/opportunity_score = null，status=degraded）；
+- 低覆盖率（coverage_band=insufficient/low/unknown 或 coverage<70%）或数据状态非 ok 时
+  不得生成精确概率与机会分，一律降级为条件化 Artifact
+  （probabilities/opportunity_score = null，status=degraded）；
+- 门禁口径统一来自 tools.data_gate，不在本模块另立判断；
 - 任何失败由调用方捕获后仅告警，绝不影响报告与台账写入。
 """
 
 import hashlib
 import json
 
-LOW_COVERAGE_BANDS = {"low", "insufficient"}
+from tools.data_gate import (
+    allow_precise_values,
+    coverage_percent,
+    normalize_coverage_band,
+    normalize_data_status,
+    precision_suppression_reason,
+)
 
 
 def _digest(*parts):
@@ -19,58 +27,21 @@ def _digest(*parts):
     return hashlib.md5(payload.encode("utf-8")).hexdigest()[:10]
 
 
-def _coverage_percent(record):
-    raw = record.get("coverage")
-    if raw is None or raw == "" or raw == "N/A":
-        return "N/A"
-    if isinstance(raw, (int, float)) and not isinstance(raw, bool):
-        val = float(raw)
-        if 0 <= val <= 100:
-            return f"{int(val)}%" if val == int(val) else f"{round(val, 2)}%"
-        return "N/A"
-    coverage = str(raw).strip()
-    if coverage.endswith("%"):
-        return coverage
-    try:
-        val = float(coverage)
-        if 0 <= val <= 100:
-            return f"{int(val)}%" if val == int(val) else f"{round(val, 2)}%"
-    except ValueError:
-        pass
-    return "N/A"
-
-
-def _is_low_coverage(record):
-    band = str(record.get("coverage_band", "") or "").lower()
-    if band in LOW_COVERAGE_BANDS:
-        return True
-    coverage = _coverage_percent(record)
-    if coverage.endswith("%"):
-        try:
-            return float(coverage[:-1]) < 70
-        except ValueError:
-            return False
-    return False
-
-
 def _common(record, artifact_type, snapshot_suffix, formula_version):
     trading_date = str(record.get("date") or str(record.get("as_of", ""))[:10] or "")[:10]
-    data_status = record.get("data_status")
-    if data_status not in ("ok", "partial", "unavailable"):
-        data_status = "ok"
     return {
         "artifact_type": artifact_type,
         "schema_version": "1.0",
         "snapshot_id": f"{artifact_type}-{trading_date}-{snapshot_suffix}",
         "trading_date": trading_date,
         "as_of": str(record.get("recorded_at") or record.get("as_of") or trading_date),
-        "data_status": data_status,
-        "coverage": _coverage_percent(record),
-        "coverage_band": record.get("coverage_band") or "unknown",
+        "data_status": normalize_data_status(record.get("data_status")),
+        "coverage": coverage_percent(record),
+        "coverage_band": normalize_coverage_band(record.get("coverage_band")),
         "evidence_ids": list(record.get("evidence_ids") or []),
         "model_version": record.get("model_version") or "unknown",
         "formula_version": formula_version,
-        "status": "degraded" if _is_low_coverage(record) else "complete",
+        "status": "complete" if allow_precise_values(record) else "degraded",
         "source_kind": "dual_write",
     }
 
@@ -82,28 +53,50 @@ def _top_sectors(record):
     return sectors
 
 
+def _precise_probabilities(record):
+    """仅在门禁放行且原始概率完整时输出精确值；缺失一律不补造。"""
+    if not allow_precise_values(record):
+        return None
+    probs = record.get("probs")
+    if not isinstance(probs, dict) or not all(
+        isinstance(probs.get(key), (int, float)) and not isinstance(probs.get(key), bool)
+        for key in ("up", "side", "down")
+    ):
+        return None
+    return {key: float(probs[key]) for key in ("up", "side", "down")}
+
+
+def _suppression_missing(record, *fields):
+    """写明精确值被抑制的原因，区分数据状态与覆盖率两类门禁。"""
+    if allow_precise_values(record):
+        if not isinstance(record.get("probs"), dict):
+            return [f"{field}_suppressed_missing_source_probabilities" for field in fields]
+        return []
+    reason = precision_suppression_reason(record)
+    return [f"{field}_{reason}" for field in fields]
+
+
 def mirror_prediction_record(record, parent_lookup=None):
     """盘前预测 → prediction（PREOPEN_V1）；9:25 修订 → auction（AUCTION_V2，必须引用既有 PREOPEN 快照）。"""
     phase = str(record.get("market_phase", "preopen"))
     source_snapshot = str(record.get("snapshot_id") or _digest(record))
     common = _common(record, "prediction" if phase == "preopen" else "auction",
                      _digest(source_snapshot), record.get("formula_version", "prediction-v2"))
-    low = _is_low_coverage(record)
-    probs = record.get("probs")
+    probabilities = _precise_probabilities(record)
     if phase == "preopen":
+        precise = allow_precise_values(record) and probabilities is not None
         common.update({
             "stage": "PREOPEN_V1",
             "market_regime": str(record.get("regime", "")),
-            "probabilities": None if low else {
-                "up": float(probs["up"]), "side": float(probs["side"]), "down": float(probs["down"]),
-            },
-            "opportunity_score": None if low else record.get("opportunity"),
+            "probabilities": probabilities,
+            "opportunity_score": record.get("opportunity") if precise else None,
             "top_sectors": _top_sectors(record),
             "r1": record.get("r1"),
             "s1": record.get("s1"),
         })
-        if low:
-            common["missing"] = ["precise_probabilities_suppressed_low_coverage"]
+        missing = _suppression_missing(record, "probabilities", "opportunity_score")
+        if missing:
+            common["missing"] = missing
         return common
     parent = (parent_lookup or _default_parent_lookup)(str(common["trading_date"]))
     if not parent:
@@ -114,14 +107,13 @@ def mirror_prediction_record(record, parent_lookup=None):
     common.update({
         "stage": "AUCTION_V2",
         "parent_snapshot_id": parent,
-        "posterior_probabilities": None if low else {
-            "up": float(probs["up"]), "side": float(probs["side"]), "down": float(probs["down"]),
-        },
+        "posterior_probabilities": probabilities,
         "information_delta": delta,
         "top_sectors": _top_sectors(record),
     })
-    if low:
-        common["missing"] = ["precise_probabilities_suppressed_low_coverage"]
+    missing = _suppression_missing(record, "posterior_probabilities")
+    if missing:
+        common["missing"] = missing
     return common
 
 
@@ -209,8 +201,8 @@ def _summary_card(payload, subject, triggers):
         "logic_health": str(payload.get("logic_health") or "暂不评级"),
         "structure_position": str(_stock_structure_position(payload)),
         "confidence": str(payload.get("confidence") or "数据不足"),
-        "coverage": str(payload.get("coverage") or "N/A"),
-        "data_status": str(payload.get("data_status") or "partial"),
+        "coverage": coverage_percent(payload),
+        "data_status": normalize_data_status(payload.get("data_status")),
         "archetype": str(payload.get("archetype") or "N/A"),
         "model_selected": str(payload.get("model_selected") or "N/A"),
         "data_mode": str(payload.get("data_mode") or "reduced"),

@@ -11,6 +11,7 @@
     "trading_date": {"type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"},
     "as_of": {"type": "string", "minLength": 10},
     "data_status": {"enum": ["ok", "partial", "unavailable"]},
+    "coverage_band": {"enum": ["high", "medium", "low", "insufficient", "unknown", null]},
     "coverage": {"type": "string", "pattern": "^(N/A|(?:100|[0-9]{1,2})(?:\\.[0-9]+)?%)$"},
     "evidence_ids": {"type": "array", "items": {"type": "string"}, "uniqueItems": true},
     "model_version": {"type": ["string", "null"]},

@@ -66,7 +66,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 
 ### 2. 纯计算函数配方 (统一通过 scripts/calculate.py 调用)
 - **贝叶斯后验概率**：模型输入似然比，调用 `calculate_bayesian_posterior` 计算归一化后验概率。
-- **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。
+- **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。Pivot 口径唯一：优先 `(high + low + close) / 3`，缺 high/low 时用 `previous_close`；两者均缺失时 `pivot="N/A"` 且 `missing` 含 `pivot_ohlc`，**禁止模型心算或拿 MA5/MA20 顶替**。`current_price`/`ma5`/`ma20` 仅为兼容旧调用保留，不再作为 Pivot 依据。
 - **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。
 - **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），输入连板健康度、龙头溢价率与情绪周期。
 - **利好透支审计**：调用 `assess_catalyst_exhaustion` 评估冲高回落诱多风险。
@@ -113,7 +113,8 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
    | 龙头 A | 第一主线先锋 | $\ge +3.5\%$ | $\ge 1.5$ | $\le -2.0\%$ | 剧本 A / 剧本 C |
 6. **宏观概率分布、空间点位与双轨机会打分**：
    - 三态概率：$P_{	ext{Up}}, P_{	ext{Side}}, P_{	ext{Down}}$；
-   - 指数空间：R2 / R1 / Pivot / S1 / S2 及上下盈亏比；
+   - 指数空间：R2 / R1 / Pivot / S1 / S2 及上下盈亏比；Pivot 为 N/A 时须原样披露 `pivot_ohlc` 缺失，不得自行推算；
+   - **日内熔断阈值**：9:35 前只允许使用 `calculate_price_range(..., intraday_atr14=...)` 输出的 `intraday_s2` / `intraday_r2`；日线 `s2` 是收盘波动空间，不得当作日内熔断阈值。
    - 双轨机会：趋势机会分（宽基/机构）与情绪机会分（短线/连板）；
    - 利好透支度：exhaustion_risk 风险等级与冲高回落预警。
 7. **主线板块状态机与资金延续研判**：主线生命周期阶段（启动/分歧/强化/加速/衰竭）。
@@ -162,7 +163,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 ⚡【核心标的定调】龙头A (竞价+4.2% 量比1.8, 超预期抢筹) ｜ 龙头B (平开正常) ｜ 杂毛C (大幅低开-4%, 剔除)
 🎯【持仓处置预案】持仓标的X竞价达标，上移保本线继续持有；标的Y不及预期，开盘反抽9:33前减仓止损。
 🔘【开盘 5 分钟按键指令】执行剧本 X 对应开仓：9:30盯防龙头A首笔承接打板；若开盘脉冲不追后排。
-🛡️【极端熔断条件】若 9:35 前跌停封死超 2 家或指数击穿 S2，全天买入计划自动失效作废。
+🛡️【极端熔断条件】若 9:35 前跌停封死超 2 家或指数击穿日内 S2（intraday_s2，非日线 s2），全天买入计划自动失效作废。
 ```
 
 *(注：机器可读 `auction Artifact` 与台账 `eval record --market-phase auction` 在后台静默持久化，不阻塞前台极速交付)*

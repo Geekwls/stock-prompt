@@ -40,8 +40,9 @@ def record_args(**overrides):
         date="2026-09-08", regime="S3", p_up=55, p_side=30, p_down=15,
         opportunity=78, top_sector="半导体", top_sectors="半导体,PCB",
         r1=None, s1=None, model_version="test", formula_version="prediction-v2",
-        source_snapshot=None, market_phase="preopen", coverage_band=None,
-        volatility_band=None, data_status=None, revise=False, revision_reason=None,
+        source_snapshot=None, market_phase="preopen", coverage_band="high",
+        coverage="100%", volatility_band=None, data_status="ok",
+        backfill=True, revise=False, revision_reason=None,
         ledger=None, e1=None, e2=None, e3=None, e4=None,
     )
     base.update(overrides)
@@ -54,6 +55,7 @@ def result_args(**overrides):
         close=3842.0, high=3855.0, low=3805.0, top1_sector_change=3.8,
         model_version="test", formula_version="prediction-v2", source_snapshot=None,
         error_reasons="", revise=False, revision_reason=None, ledger=None,
+        coverage="100%", coverage_band="high", data_status="ok",
     )
     base.update(overrides)
     return base
@@ -63,6 +65,7 @@ def stock_handoff(subject_id, name):
     return {
         "report_type": "stock", "as_of": f"2026-09-08 16:00 +08:00",
         "source_count": 6, "coverage": "82%", "scored_weight": "80%",
+        "data_status": "ok", "coverage_band": "high",
         "confidence": "中", "regime_namespace": "stock-structure",
         "market_regime": "吸筹观察", "primary_sectors": ["半导体"],
         "summary": "机构趋势仍在，等待结构确认", "logic_health": "稳定",
@@ -170,6 +173,37 @@ class ArtifactPipelineE2E(unittest.TestCase):
         self.assertIsNone(payload["opportunity_score"])
         self.assertEqual(payload["status"], "degraded")
 
+    def test_unknown_coverage_suppresses_precise_values(self):
+        """覆盖率未知（含 band 未知、解析失败）时不得输出精确概率与机会分。"""
+        for record, expected_band in (
+            ({"coverage": "N/A", "coverage_band": "high", "data_status": "ok"}, "high"),
+            ({"coverage": "95%", "coverage_band": None, "data_status": "ok"}, "unknown"),
+            ({"coverage": "bad", "data_status": "ok"}, "unknown"),
+        ):
+            payload = adapters.mirror_prediction_record({
+                "date": "2026-09-08",
+                "probs": {"up": 0.55, "side": 0.30, "down": 0.15},
+                "opportunity": 78,
+                **record,
+            })
+            self.assertEqual(payload["coverage_band"], expected_band)
+            self.assertEqual(payload["status"], "degraded")
+            self.assertIsNone(payload["probabilities"])
+            self.assertIsNone(payload["opportunity_score"])
+            self.assertTrue(payload["missing"])
+
+    def test_missing_data_status_becomes_unavailable_and_suppresses_values(self):
+        """缺失/非法 data_status 归一为 unavailable，精确值不得输出。"""
+        payload = adapters.mirror_prediction_record({
+            "date": "2026-09-08", "coverage": "95%", "coverage_band": "high",
+            "probs": {"up": 0.55, "side": 0.30, "down": 0.15}, "opportunity": 78,
+        })
+        self.assertEqual(payload["data_status"], "unavailable")
+        self.assertEqual(payload["status"], "degraded")
+        self.assertIsNone(payload["probabilities"])
+        self.assertIsNone(payload["opportunity_score"])
+        self.assertTrue(any("unavailable" in item for item in payload["missing"]))
+
     def test_artifact_failure_does_not_block_analysis(self):
         """场景4：Artifact 双写失败时台账照常写入且仅告警。"""
         with patch.object(adapters, "mirror_and_store", side_effect=RuntimeError("disk full")):
@@ -181,7 +215,7 @@ class ArtifactPipelineE2E(unittest.TestCase):
         self.assertEqual(lines[0]["type"], "prediction")
 
     def test_old_and_new_paths_agree_on_metrics(self):
-        """场景5：新旧路径的 ATR 三态、Brier 与机会分完全一致。"""
+        """场景5：覆盖率未知时精确值抑制；显式覆盖率下新旧路径指标一致。"""
         run(EVAL.cmd_record, **record_args(ledger=self.ledger, opportunity=76))
         run(EVAL.cmd_result, **result_args(ledger=self.ledger))
         with open(self.ledger, encoding="utf-8") as stream:
@@ -189,15 +223,23 @@ class ArtifactPipelineE2E(unittest.TestCase):
         artifact_pred = ARTIFACTS.select_artifacts(artifact_type="prediction")[0]
         artifact_close = ARTIFACTS.select_artifacts(artifact_type="close_actual")[0]
 
-        self.assertEqual(artifact_pred["probabilities"]["up"], ledger_pred["probs"]["up"])
-        self.assertEqual(artifact_pred["opportunity_score"], ledger_pred["opportunity"])
+        # 台账记录未携带 coverage，严格门禁下不得出现精确概率与机会分。
+        self.assertIsNone(artifact_pred["probabilities"])
+        self.assertIsNone(artifact_pred["opportunity_score"])
+        self.assertEqual(artifact_pred["status"], "degraded")
+
+        # 显式补齐覆盖率后镜像，新旧路径的概率与 Brier 完全一致。
+        enriched = dict(ledger_pred, coverage="100%", coverage_band="high", data_status="ok")
+        mirrored = adapters.mirror_prediction_record(enriched)
+        self.assertEqual(mirrored["probabilities"]["up"], ledger_pred["probs"]["up"])
+        self.assertEqual(mirrored["opportunity_score"], ledger_pred["opportunity"])
         self.assertEqual(artifact_close["actual_state"], EVAL.zatr_to_state(0.62))
         self.assertEqual(
             calculate_atr_state(0.62, 0, 1)["value"],
             EVAL.zatr_to_state(0.62),
         )
         legacy_brier = EVAL.brier_multiclass(ledger_pred["probs"], "up")
-        unified_brier = calculate_multiclass_brier(artifact_pred["probabilities"], "up")["value"]
+        unified_brier = calculate_multiclass_brier(mirrored["probabilities"], "up")["value"]
         self.assertAlmostEqual(legacy_brier, unified_brier, places=10)
         self.assertEqual(ARTIFACTS.validate_artifact(artifact_close), [])
 

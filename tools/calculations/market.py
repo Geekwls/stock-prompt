@@ -21,8 +21,15 @@ REGIME_PRIORS = {
 def calculate_market_sentiment_score(
         breadth_score=None, limit_score=None, ladder_score=None, blown_score=None,
         amount_score=None, shrinking_rise=False, amount_ratio=None,
-        breadth_ratio=None, volume_dev=None, up_ratio=None, coverage=None, input_snapshot_id=None):
-    """计算收盘五项情绪分，并对缩量上涨执行 60 分封顶。"""
+        breadth_ratio=None, volume_dev=None, up_ratio=None, coverage=None, input_snapshot_id=None,
+        divergence_penalty=0.0, divergence_cap=False):
+    """计算收盘五项情绪分，并对缩量上涨执行 60 分封顶。
+
+    二八撕裂接线：调用方应把 calculate_market_divergence_index 的
+    score_penalty / cap_applied 透传为 divergence_penalty / divergence_cap。
+    顺序固定为「缩量封顶 -> 扣分 -> 撕裂封顶」，确保最终分不超过 60。
+    """
+    require_range("divergence_penalty", divergence_penalty, 0, 20)
     weights = {
         "breadth_score": 0.25,
         "limit_score": 0.20,
@@ -63,11 +70,18 @@ def calculate_market_sentiment_score(
     cap_applied = shrinking_rise and score > 60
     if cap_applied:
         score = 60.0
+    penalty_applied = float(divergence_penalty)
+    score = clamp(score - penalty_applied)
+    divergence_cap_applied = bool(divergence_cap)
+    if divergence_cap_applied:
+        score = min(score, 60.0)
     return result(
         round(score, 4), "market-sentiment-v1", input_snapshot_id, missing,
         scored_weight=round(scored_weight * 100, 2),
         coverage=round(effective_coverage, 2),
         shrinking_rise=shrinking_rise, cap_applied=cap_applied,
+        divergence_penalty_applied=penalty_applied,
+        divergence_cap_applied=divergence_cap_applied,
     )
 
 
@@ -220,7 +234,16 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
 
 
 def calculate_price_range(price=None, atr14=None, regular_multiplier=0.8, extreme_multiplier=1.5,
-                          input_snapshot_id=None, current_price=None, ma5=None, ma20=None):
+                          input_snapshot_id=None, current_price=None, ma5=None, ma20=None,
+                          high=None, low=None, previous_close=None, intraday_atr14=None):
+    """日线 R1/S1/R2/S2 与 Pivot。
+
+    Pivot 唯一口径：优先 (high + low + close) / 3；缺 high/low 时用 previous_close；
+    两者都缺失则 pivot="N/A" 且 missing 含 "pivot_ohlc"，禁止模型心算。
+    close 取 price / current_price，仅用于 R/S 数值锚点与典型价，ma5/ma20 不再作为 Pivot 依据。
+    传入 intraday_atr14 时额外输出 intraday_r2 / intraday_s2，专供 9:35 前日内熔断；
+    日线 s2 不得当作日内阈值使用。
+    """
     if price is None:
         price = current_price
     if price is None:
@@ -228,13 +251,43 @@ def calculate_price_range(price=None, atr14=None, regular_multiplier=0.8, extrem
     if atr14 is None or atr14 <= 0:
         return result("N/A", "price-range-atr-v1", input_snapshot_id, ["atr14"], "unavailable")
     price, atr14 = float(price), float(atr14)
+
+    pivot = None
+    pivot_basis = None
+    if high is not None and low is not None:
+        try:
+            pivot = (float(high) + float(low) + price) / 3.0
+            pivot_basis = "ohlc_typical_price"
+        except (TypeError, ValueError):
+            pivot_basis = None
+    if pivot is None and previous_close is not None:
+        try:
+            pivot = float(previous_close)
+            pivot_basis = "previous_close"
+        except (TypeError, ValueError):
+            pivot_basis = None
+    missing = []
+    if pivot is None:
+        pivot = "N/A"
+        pivot_basis = "unavailable"
+        missing.append("pivot_ohlc")
+
     value = {
         "r1": round(price + regular_multiplier * atr14, 6),
         "s1": round(price - regular_multiplier * atr14, 6),
         "r2": round(price + extreme_multiplier * atr14, 6),
         "s2": round(price - extreme_multiplier * atr14, 6),
+        "pivot": round(pivot, 6) if isinstance(pivot, float) else pivot,
+        "pivot_basis": pivot_basis,
     }
-    return result(value, "price-range-atr-v1", input_snapshot_id)
+    if intraday_atr14 is not None:
+        if intraday_atr14 <= 0:
+            return result("N/A", "price-range-atr-v1", input_snapshot_id,
+                          missing + ["intraday_atr14"], "unavailable")
+        intraday_atr = float(intraday_atr14)
+        value["intraday_r2"] = round(price + extreme_multiplier * intraday_atr, 6)
+        value["intraday_s2"] = round(price - extreme_multiplier * intraday_atr, 6)
+    return result(value, "price-range-atr-v1", input_snapshot_id, missing)
 
 
 def calculate_auction_traffic_light(
@@ -435,6 +488,8 @@ def calculate_market_divergence_index(
     high_low_spread=0.0,
     is_fake_positive=False,
     input_snapshot_id=None,
+    score_penalty=None,
+    cap_applied=None,
 ):
     """
     量化全市场二八撕裂与假阳线诱多指数。
@@ -442,6 +497,9 @@ def calculate_market_divergence_index(
     - 假阳线诱多 (fake_positive_trap): 指数收红但日内高开低走大阴线 (is_fake_positive=True 或 high_low_spread >= 1.5)；
     - 健康普涨 (healthy_broad_rise): 指数收红且红盘率 >= 60.0% 且中位数良好 (median_pct >= 0.5)；
     - 中性分化 (neutral): 常态震荡。
+
+    输出的 score_penalty / cap_applied（及同义的 divergence_penalty / divergence_cap）
+    必须回灌 calculate_market_sentiment_score，不得只展示撕裂提示而保留未扣分的总分。
     """
     try:
         idx_p = float(index_pct) if index_pct is not None else 0.0
@@ -482,11 +540,21 @@ def calculate_market_divergence_index(
         advice = "市场涨跌结构中性均衡，按主线板块节奏操作。"
         cap_60 = False
 
+    # 允许调用方透传已校准的扣分/封顶值（如台账校准后的档位），其余仍由规则推导。
+    if score_penalty is not None:
+        require_range("score_penalty", score_penalty, 0, 20)
+        penalty = float(score_penalty)
+    if cap_applied is not None:
+        cap_60 = bool(cap_applied)
+
     value = {
         "divergence_type": div_type,
         "polarization_index": round(polarization_index, 2),
         "score_penalty": penalty,
         "cap_applied": cap_60,
+        # 与 calculate_market_sentiment_score 的同名入参，便于直接 **透传。
+        "divergence_penalty": penalty,
+        "divergence_cap": cap_60,
         "tactical_guidance": advice,
         "metrics": {
             "index_pct": round(idx_p, 2),
@@ -621,7 +689,8 @@ def calculate_tactical_position_budget(
     计算次日实战推荐总仓位上限与单票风险配额。
     - sentiment_total: 0-100 全市场情绪得分
     - market_regime: S0-S6 市场环境
-    - divergence_level: healthy / neutral / severe_divergence / fake_positive_trap
+    - divergence_level: healthy / neutral / extreme_polarization / fake_positive_trap；
+      severe_divergence 是 extreme_polarization 的历史别名，二者等价（仍被接受）。
     - extreme_loss_ratio: 日内恶性亏钱个股占比(%)
     """
     try:

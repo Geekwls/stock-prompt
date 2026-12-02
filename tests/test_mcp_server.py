@@ -4,7 +4,7 @@ import json
 import unittest
 import urllib.error
 import urllib.parse
-from datetime import datetime
+from datetime import date, datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -89,6 +89,34 @@ class MarketGraphMCPServerTest(unittest.TestCase):
             self.assertIsNotNone(SERVER.get_cached("k0"))
             self.assertIsNotNone(SERVER.get_cached("k5"))
             self.assertIsNone(SERVER.get_cached("k1"))
+
+    def test_cache_key_includes_date_and_sorted_parts(self):
+        """带日期段的 key 对 parts 顺序不敏感，但跨日必然不同。"""
+        key = SERVER.make_cache_key("fflow", sector="BK1036", days=5)
+        reordered = SERVER.make_cache_key("fflow", days=5, sector="BK1036")
+        self.assertEqual(key, reordered)
+        self.assertIn(date.today().isoformat(), key)
+
+        historical = SERVER.make_cache_key("fflow", as_of="2026-09-10", sector="BK1036", days=5)
+        self.assertIn("2026-09-10", historical)
+        self.assertNotEqual(key, historical)
+
+    def test_cache_key_cross_day_not_hit(self):
+        """不同日期的 key 不共享 payload，跨日不会命中旧数据。"""
+        old_key = SERVER.make_cache_key("fflow", as_of="2026-09-10", sector="BK1036", days=5)
+        SERVER.set_cached(old_key, "old-payload", ttl=CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
+        today_key = SERVER.make_cache_key("fflow", as_of=date.today().isoformat(), sector="BK1036", days=5)
+        self.assertIsNone(SERVER.get_cached(today_key))
+        self.assertEqual(SERVER.get_cached(old_key), "old-payload")
+
+    def test_set_cached_downgrades_long_ttl_without_date(self):
+        """无日期 key 的长 TTL 被集中降级，带日期 key 保留长 TTL。"""
+        SERVER.set_cached("no_date_key", "x", ttl=CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
+        self.assertEqual(SERVER.CACHE_STORE["no_date_key"]["ttl"], SERVER.CACHE_TTL_SECONDS)
+
+        dated_key = SERVER.make_cache_key("quality", code="600519")
+        SERVER.set_cached(dated_key, "y", ttl=CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
+        self.assertEqual(SERVER.CACHE_STORE[dated_key]["ttl"], CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
 
     def test_cache_active_expiry_cleanup(self):
         """测试主动过期扫描机制与写入时的主动清扫"""

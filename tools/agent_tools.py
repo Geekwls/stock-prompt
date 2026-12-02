@@ -13,6 +13,7 @@ from typing import Any, Dict, Optional
 
 from tools.artifacts.store import load_artifact, save_artifact, select_artifacts
 from tools.calculations.metrics import calculate_multiclass_brier, calculate_topk_metrics
+from tools.data_gate import normalize_data_status
 
 
 SAFE_OUTPUT_NAME = re.compile(r"^[A-Za-z0-9._-]{1,160}$")
@@ -96,9 +97,9 @@ def evaluate_prediction_tool(
     """用收盘实际 Artifact 对盘前/竞价预测进行确定性评估。"""
     prediction_result = load_artifact_tool(prediction_snapshot_id, artifact_root=artifact_root)
     actual_result = load_artifact_tool(actual_snapshot_id, artifact_root=artifact_root)
-    if prediction_result["data_status"] != "ok":
+    if normalize_data_status(prediction_result.get("data_status")) != "ok":
         return _error("预测 Artifact 不可用", missing=[prediction_snapshot_id])
-    if actual_result["data_status"] != "ok":
+    if normalize_data_status(actual_result.get("data_status")) != "ok":
         return _error("收盘实际 Artifact 不可用", missing=[actual_snapshot_id])
 
     prediction = prediction_result["payload"]
@@ -230,7 +231,7 @@ def render_report_tool(
     artifact = None
     if snapshot_id:
         loaded = load_artifact_tool(snapshot_id, artifact_root=artifact_root)
-        if loaded["data_status"] != "ok":
+        if normalize_data_status(loaded.get("data_status")) != "ok":
             return loaded
         artifact = loaded["payload"]
         if report_data is None:

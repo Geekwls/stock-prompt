@@ -5,12 +5,22 @@
   "required": ["title", "date", "regime", "sentiment_score", "top_sector", "retention", "opportunity_score", "sentiment_breakdown", "regime_notes", "sectors_daily", "resonance_cards", "chain_lines", "stocks_pool", "opportunity_line", "strategy_line", "scenarios", "risk_line"],
   "properties": {
     "title": {"type": "string"}, "date": {"type": "string"}, "regime": {"type": "string"},
-    "sentiment_score": {"type": "number"}, "retention": {"type": "number"}, "opportunity_score": {"type": "number"},
+    "sentiment_score": {"type": "number"}, "retention": {"type": "number"}, "opportunity_score": {"type": "number", "minimum": 0, "maximum": 100},
     "sentiment_breakdown": {"type": "array"}, "sectors_daily": {"type": "array"}, "stocks_pool": {"type": "array"},
     "scenarios": {"type": "array"}, "risk_line": {"type": "string"},
     "next_day_watchlist": {
       "type": "array",
-      "items": {"type": "object", "required": ["symbol", "entry_trigger", "defense_line", "invalidation_condition"]}
+      "items": {
+        "type": "object",
+        "required": ["symbol", "entry_trigger", "defense_line", "invalidation_condition"],
+        "properties": {
+          "symbol": {"type": "string"},
+          "entry_trigger": {"type": "string"},
+          "defense_line": {"type": "string"},
+          "invalidation_condition": {"type": "string"}
+        },
+        "additionalProperties": true
+      }
     }
   },
   "additionalProperties": true

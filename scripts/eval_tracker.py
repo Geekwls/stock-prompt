@@ -39,6 +39,7 @@ for parent in script_path.parents:
 # 交易门禁依赖同目录 trading_calendar (scripts 模块)
 if str(script_path.parent) not in sys.path:
     sys.path.insert(0, str(script_path.parent))
+from tools.calculations.lifecycle import LIFECYCLE_ALIASES, LIFECYCLE_STATES, normalize_lifecycle_state
 from tools.calculations.market import calculate_atr_state
 from tools.calculations.metrics import (
     BRIER_UNIFORM_BASELINE,
@@ -62,18 +63,22 @@ ERROR_REASONS = {
 }
 EVIDENCE_STANCES = ("强偏多", "偏多", "中性", "偏空", "强偏空")
 EVIDENCE_CLUSTERS = ("e1", "e2", "e3", "e4")
-MAINLINE_STATES = ("启动", "强化", "加速", "分歧", "弱化", "退潮")
-MAINLINE_STATE_ALIASES = {
-    "启动期": "启动", "强化期": "强化", "加速期": "加速", "分歧期": "分歧",
-    "衰竭期": "退潮", "弱化期": "弱化", "退潮期": "退潮",
-}
+MAINLINE_STATES = LIFECYCLE_STATES
+MAINLINE_STATE_ALIASES = dict(LIFECYCLE_ALIASES)
 ROTATION_TACTIC_TYPES = ("mainline_focused", "electric_fan", "transitional")
+# 中军/龙头背离（来自 calculate_leader_core_divergence）
 DIVERGENCE_TYPES = ("healthy_resonance", "core_desertion", "leader_collapse", "neutral_divergence")
+# 全市场二八撕裂（来自 calculate_market_divergence_index），与上面的中军/龙头背离严格分开。
+MARKET_DIVERGENCE_TYPES = ("healthy_broad_rise", "extreme_polarization", "fake_positive_trap", "neutral")
 TACTIC_OUTCOMES = ("confirmed", "failed", "unverifiable")
 
 
 def normalize_mainline_state(value):
-    return MAINLINE_STATE_ALIASES.get(value, value)
+    """统一使用 tools.calculations.lifecycle 的规范映射；未知枚举不得静默透传。"""
+    normalized = normalize_lifecycle_state(value)
+    if normalized is not None:
+        return normalized
+    return None if value is None else "N/A"
 
 
 def opportunity_bucket(score):
@@ -266,6 +271,15 @@ def parse_probs(args):
     return probs
 
 
+def _call_validate_record_date(validator, date_str, phase, backfill=False):
+    """调用交易日历门禁，透传当前时刻与 --backfill（新签名）。"""
+    return validator(
+        date_str, phase,
+        current_time=datetime.now().astimezone().isoformat(),
+        allow_backfill=bool(backfill),
+    )
+
+
 def cmd_record(args):
     if args.opportunity is not None and not 0 <= args.opportunity <= 100:
         sys.exit("[ERR] --opportunity 必须位于 0-100")
@@ -274,7 +288,9 @@ def cmd_record(args):
         print(f"[WARN] regime '{args.regime}' 不符合 S0-S6 约定，仍按原样记录")
     phase = getattr(args, "market_phase", "preopen")
     from trading_calendar import validate_record_date
-    ok, gate_message = validate_record_date(args.date, phase)
+    ok, gate_message = _call_validate_record_date(
+        validate_record_date, args.date, phase, backfill=getattr(args, "backfill", False)
+    )
     if not ok:
         sys.exit(f"[BLOCKED] {gate_message}")
     previous = matching_records(args.ledger, "prediction", args.date, phase)
@@ -382,16 +398,19 @@ def enforce_strict_artifacts(args, outcome):
 
 
 
-def _require_trading_date(date_str, purpose="记录"):
+def _require_trading_date(date_str, purpose="记录", args=None):
     """通用门禁：目标日期必须是 A 股交易日 (复用交易日历, 禁止心算日历)。"""
     from trading_calendar import validate_record_date
-    ok, message = validate_record_date(date_str, "result")
+    ok, message = _call_validate_record_date(
+        validate_record_date, date_str, "result",
+        backfill=getattr(args, "backfill", False) if args is not None else False,
+    )
     if not ok:
         sys.exit(f"[BLOCKED] {purpose}日期校验失败: {message}")
 
 
 def cmd_result(args):
-    _require_trading_date(args.date, "收盘结果")
+    _require_trading_date(args.date, "收盘结果", args)
     previous = matching_records(args.ledger, "result", args.date)
     if previous and not getattr(args, "revise", False):
         sys.exit("[ERR] 同日收盘结果已存在；如需纠错，请使用 --revise 并填写 --revision-reason")
@@ -502,18 +521,20 @@ def cmd_record_daily(args):
     sei = getattr(args, "sei", None)
     rotation_type = getattr(args, "rotation_type", None)
     divergence_type = getattr(args, "divergence_type", None)
+    market_divergence_type = getattr(args, "market_divergence_type", None)
     if mainline_state and not mainline_sector:
         sys.exit("[ERR] --mainline-state 必须同时提供 --mainline-sector")
     if sei is not None and not mainline_sector:
         sys.exit("[ERR] --sei 必须同时提供 --mainline-sector")
     if sei is not None and not 0 <= sei <= 100:
         sys.exit("[ERR] --sei 必须位于 0-100")
-    if all(v is None for v in metrics.values()) and not mainline_sector and not rotation_type and not divergence_type:
-        sys.exit("[ERR] 至少提供一项评分指标 (--up-ratio / --premium / --promotion / --break-rate / --volume-dev / --sentiment-total / --capital-continuity / --opportunity / --mainline-sector / --rotation-type / --divergence-type)")
+    if (all(v is None for v in metrics.values()) and not mainline_sector
+            and not rotation_type and not divergence_type and not market_divergence_type):
+        sys.exit("[ERR] 至少提供一项评分指标 (--up-ratio / --premium / --promotion / --break-rate / --volume-dev / --sentiment-total / --capital-continuity / --opportunity / --mainline-sector / --rotation-type / --divergence-type / --market-divergence-type)")
     for key in ("up_ratio", "promotion", "break_rate", "sentiment_total", "capital_continuity", "opportunity"):
         if metrics[key] is not None and not 0 <= metrics[key] <= 100:
             sys.exit(f"[ERR] --{key.replace('_', '-')} 必须位于 0-100")
-    _require_trading_date(args.date, "每日评分")
+    _require_trading_date(args.date, "每日评分", args)
     # 合并写入：同一交易日的情绪分（daily-review 落盘）与战术结论（sector-rotation 落盘）
     # 往往来自不同 Skill 的不同批次，若整条覆盖会互相清空对方字段。此处以已有记录为基底，
     # 仅用本次显式提供的字段覆盖，缺省字段保留原值（同日期重复写仍满足后写覆盖语义）。
@@ -540,6 +561,8 @@ def cmd_record_daily(args):
         rec["rotation_type"] = rotation_type
     if divergence_type:
         rec["divergence_type"] = divergence_type
+    if market_divergence_type:
+        rec["market_divergence_type"] = market_divergence_type
     append_record(args.daily_ledger, rec)
     print(f"[OK] 已记录 {args.date} 每日评分 -> {args.daily_ledger}")
     outcome = dual_write_artifact(
@@ -1212,6 +1235,8 @@ def main():
     p_rec.add_argument("--revision-reason", help="修订原因；--revise 时必填")
     p_rec.add_argument("--normalize-probabilities", action="store_true",
                        help="显式允许把非 100 的三态概率归一化（默认严格拒绝，避免台账与 Artifact 口径漂移）")
+    p_rec.add_argument("--backfill", action="store_true",
+                       help="显式补录历史日期；放行时段/未来交易日门禁，仍须为有效交易日")
     p_rec.add_argument("--strict-artifacts", action="store_true",
                        help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_rec.set_defaults(func=cmd_record)
@@ -1234,6 +1259,8 @@ def main():
     p_res.add_argument("--error-reasons", help="未命中归因，逗号分隔：data_missing/source_delay/event_shock/regime_misread/sector_mapping/threshold_issue/evidence_conflict/overconfidence")
     p_res.add_argument("--revise", action="store_true", help="显式追加结果纠错，不覆盖原记录")
     p_res.add_argument("--revision-reason", help="结果修订原因；--revise 时必填")
+    p_res.add_argument("--backfill", action="store_true",
+                       help="显式补录历史日期；放行时段门禁，仍须为有效交易日")
     p_res.add_argument("--strict-artifacts", action="store_true",
                        help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_res.set_defaults(func=cmd_result)
@@ -1287,9 +1314,13 @@ def main():
                         help="当日轮动有效性判定（来自 assess_rotation_effectiveness）")
     p_drec.add_argument("--divergence-type", choices=DIVERGENCE_TYPES,
                         help="当日中军/龙头背离判定（来自 calculate_leader_core_divergence）")
+    p_drec.add_argument("--market-divergence-type", choices=MARKET_DIVERGENCE_TYPES,
+                        help="当日全市场二八撕裂判定（来自 calculate_market_divergence_index，与 --divergence-type 分开记录）")
     p_drec.add_argument("--model-version", default=discover_model_version(), help="模型版本，默认读取当前项目版本")
     p_drec.add_argument("--formula-version", default=DAILY_FORMULA_VERSION, help="每日评分公式版本")
     p_drec.add_argument("--source-snapshot", help="关联的来源快照或 Handoff ID")
+    p_drec.add_argument("--backfill", action="store_true",
+                        help="显式补录历史日期；放行时段门禁，仍须为有效交易日")
     p_drec.add_argument("--strict-artifacts", action="store_true",
                         help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_drec.set_defaults(func=cmd_record_daily)

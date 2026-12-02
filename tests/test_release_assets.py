@@ -67,6 +67,8 @@ class ReleaseAssetsTest(unittest.TestCase):
                     for module in (
                         "tools/probability_contract.py",
                         "tools/artifacts/mirror_status.py",
+                        "tools/data_gate.py",
+                        "tools/calculations/lifecycle.py",
                     ):
                         self.assertTrue(
                             any(n.endswith(module) for n in names),

@@ -1,6 +1,12 @@
 import unittest
 
-from tools.calculations.market import calculate_market_sentiment_score, calculate_opportunity_score, calculate_price_range
+from tools.calculations.market import (
+    calculate_market_divergence_index,
+    calculate_market_sentiment_score,
+    calculate_opportunity_score,
+    calculate_price_range,
+    calculate_tactical_position_budget,
+)
 from tools.calculations.metrics import calculate_calibration_curve
 from tools.calculations.sector import calculate_5d_sentiment_score, calculate_capital_continuity, calculate_sector_exhaustion
 from tools.calculations.stock import calculate_price_position, calculate_relative_strength, calculate_risk_reward, validate_stock_hard_gate
@@ -18,6 +24,64 @@ class CalculationAliasesTest(unittest.TestCase):
         self.assertIn("amount_score", partial["missing"])
         allowed = calculate_market_sentiment_score(80, 70, 60, 65, amount_score=None)
         self.assertEqual(allowed["status"], "partial")
+
+    def test_sentiment_divergence_penalty_and_cap(self):
+        base = calculate_market_sentiment_score(90, 90, 90, 90, 90)
+        self.assertEqual(base["value"], 90.0)
+        with_penalty = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90, divergence_penalty=20
+        )
+        self.assertEqual(with_penalty["value"], 70.0)
+        self.assertEqual(with_penalty["divergence_penalty_applied"], 20.0)
+        self.assertFalse(with_penalty["divergence_cap_applied"])
+        capped = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90, divergence_penalty=15, divergence_cap=True
+        )
+        self.assertEqual(capped["value"], 60.0)
+        self.assertTrue(capped["divergence_cap_applied"])
+        # 缩量上涨封顶先执行，之后扣分与撕裂封顶仍不得越过 60。
+        shrinking = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90, volume_dev=-5, up_ratio=60,
+            divergence_penalty=20, divergence_cap=True,
+        )
+        self.assertEqual(shrinking["value"], 40.0)
+        self.assertTrue(shrinking["cap_applied"])
+        with self.assertRaisesRegex(ValueError, "divergence_penalty"):
+            calculate_market_sentiment_score(90, 90, 90, 90, 90, divergence_penalty=21)
+
+    def test_end_to_end_divergence_wiring(self):
+        """撕裂指数输出必须可直接透传情绪总分，且报告分 <=60。"""
+        divergence = calculate_market_divergence_index(
+            index_pct=0.45, breadth_ratio=24.5, median_pct=-1.8,
+        )
+        self.assertEqual(divergence["value"]["divergence_type"], "extreme_polarization")
+        sentiment = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90,
+            divergence_penalty=divergence["value"]["score_penalty"],
+            divergence_cap=divergence["value"]["cap_applied"],
+        )
+        self.assertEqual(sentiment["value"], 60.0)
+        self.assertEqual(sentiment["divergence_penalty_applied"], 20.0)
+        self.assertTrue(sentiment["divergence_cap_applied"])
+        # 同义键可直接 ** 透传别名语义。
+        self.assertEqual(divergence["value"]["divergence_penalty"], 20.0)
+        self.assertTrue(divergence["value"]["divergence_cap"])
+        # 已校准值可由调用方覆盖。
+        overridden = calculate_market_divergence_index(
+            index_pct=0.8, breadth_ratio=70, median_pct=1.2,
+            score_penalty=12.0, cap_applied=True,
+        )
+        self.assertEqual(overridden["value"]["score_penalty"], 12.0)
+        self.assertTrue(overridden["value"]["cap_applied"])
+        # severe_divergence 是历史别名，与规范值等价。
+        self.assertEqual(
+            calculate_tactical_position_budget(
+                sentiment_total=60, market_regime="S4", divergence_level="severe_divergence"
+            )["value"]["max_position_cap"],
+            calculate_tactical_position_budget(
+                sentiment_total=60, market_regime="S4", divergence_level="extreme_polarization"
+            )["value"]["max_position_cap"],
+        )
 
     def test_market_and_sector_aliases(self):
         opportunity = calculate_opportunity_score(p_up=36, p_side=48, p_down=16, space_up=.7, space_down=.72, mainline_quality=80, capital_continuity=75, crowding=35)

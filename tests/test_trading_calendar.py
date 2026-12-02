@@ -28,6 +28,10 @@ TRACKER = importlib.util.module_from_spec(TRACKER_SPEC)
 TRACKER_SPEC.loader.exec_module(TRACKER)
 
 EMPTY_CLOSED = set()
+FAKE_TODAY_ENV = {
+    "STOCK_PROMPT_FAKE_TODAY": "2026-11-15",
+    "STOCK_PROMPT_ALLOW_FAKE_TODAY": "1",
+}
 
 
 class TradingCalendarPureTest(unittest.TestCase):
@@ -80,7 +84,7 @@ class ValidateRecordDateGateTest(unittest.TestCase):
 
 class TradingCalendarCliTest(unittest.TestCase):
     def test_resolve_target_cli(self):
-        env = dict(os.environ, STOCK_PROMPT_FAKE_TODAY="2026-11-15")
+        env = dict(os.environ, **FAKE_TODAY_ENV)
         proc = subprocess.run(
             [sys.executable, "scripts/trading_calendar.py", "resolve-target", "--date", "2026-11-15"],
             capture_output=True, text=True, env=env, timeout=30,
@@ -91,7 +95,7 @@ class TradingCalendarCliTest(unittest.TestCase):
         self.assertTrue(payload["derived"])
 
     def test_validate_record_cli_blocks_wrong_target(self):
-        env = dict(os.environ, STOCK_PROMPT_FAKE_TODAY="2026-11-15")
+        env = dict(os.environ, **FAKE_TODAY_ENV)
         proc = subprocess.run(
             [sys.executable, "scripts/trading_calendar.py", "validate-record", "--date", "2026-11-17", "--phase", "preopen"],
             capture_output=True, text=True, env=env, timeout=30,
@@ -107,8 +111,10 @@ class EvalRecordGateIntegrationTest(unittest.TestCase):
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
         self._prev_fake = os.environ.get("STOCK_PROMPT_FAKE_TODAY")
+        self._prev_allow = os.environ.get("STOCK_PROMPT_ALLOW_FAKE_TODAY")
         self._prev_artifact = os.environ.get("STOCK_PROMPT_ARTIFACT_DIR")
         os.environ["STOCK_PROMPT_FAKE_TODAY"] = "2026-11-15"
+        os.environ["STOCK_PROMPT_ALLOW_FAKE_TODAY"] = "1"
         os.environ["STOCK_PROMPT_ARTIFACT_DIR"] = str(Path(self._tmp.name) / "artifacts")
 
     def tearDown(self):
@@ -116,6 +122,10 @@ class EvalRecordGateIntegrationTest(unittest.TestCase):
             os.environ.pop("STOCK_PROMPT_FAKE_TODAY", None)
         else:
             os.environ["STOCK_PROMPT_FAKE_TODAY"] = self._prev_fake
+        if self._prev_allow is None:
+            os.environ.pop("STOCK_PROMPT_ALLOW_FAKE_TODAY", None)
+        else:
+            os.environ["STOCK_PROMPT_ALLOW_FAKE_TODAY"] = self._prev_allow
         if self._prev_artifact is None:
             os.environ.pop("STOCK_PROMPT_ARTIFACT_DIR", None)
         else:
@@ -127,7 +137,7 @@ class EvalRecordGateIntegrationTest(unittest.TestCase):
         return argparse.Namespace(
             date=date_str, regime="S6", p_up=6, p_side=25, p_down=69,
             opportunity=24, top_sector="影视院线", top_sectors="影视院线, 银行",
-            r1=3676.0, s1=3593.0, ledger=ledger,
+            r1=3676.0, s1=3593.0, ledger=ledger, backfill=True,
         )
 
     def test_wrong_future_target_is_blocked(self):
@@ -169,13 +179,13 @@ class HandoffDateGateTest(unittest.TestCase):
         return payload
 
     def test_weekend_as_of_auto_advances_to_next_trading_day(self):
-        with patch.dict(os.environ, {"STOCK_PROMPT_FAKE_TODAY": "2026-11-15"}):
+        with patch.dict(os.environ, FAKE_TODAY_ENV):
             prepared = STORE.prepare_handoff(self._payload("2026-11-15 22:00 + 周末盘前推演"), model_version="8.1.1")
         self.assertEqual(prepared["trading_date"], "2026-11-16")
         self.assertIn("自动顺延", prepared.get("trading_date_note", ""))
 
     def test_explicit_non_trading_trading_date_is_rejected(self):
-        with patch.dict(os.environ, {"STOCK_PROMPT_FAKE_TODAY": "2026-11-15"}):
+        with patch.dict(os.environ, FAKE_TODAY_ENV):
             with self.assertRaises(ValueError):
                 STORE.prepare_handoff(self._payload("2026-11-15 22:00", trading_date="2026-11-15"), "8.1.1")
 
@@ -188,6 +198,157 @@ class HandoffDateGateTest(unittest.TestCase):
     def test_non_prediction_types_keep_original_semantics(self):
         prepared = STORE.prepare_handoff(self._payload("2026-11-15 20:00", report_type="daily"), model_version="8.1.1")
         self.assertEqual(prepared["trading_date"], "2026-11-15")
+
+
+class CoverageYearGateTest(unittest.TestCase):
+    """covered_years 之外的年份默认拒绝，allow_uncovered 仅显式放行。"""
+
+    def test_uncovered_year_is_not_trading_day(self):
+        self.assertFalse(TC.is_trading_day(date(2027, 1, 4), EMPTY_CLOSED))
+        self.assertTrue(TC.is_trading_day(date(2027, 1, 4), EMPTY_CLOSED, allow_uncovered=True))
+
+    def test_next_and_prev_uncovered_year_raise_instead_of_looping(self):
+        with self.assertRaises(ValueError) as ctx:
+            TC.next_trading_day(date(2027, 1, 1), EMPTY_CLOSED)
+        self.assertIn("未覆盖", str(ctx.exception))
+        self.assertEqual(
+            TC.next_trading_day(date(2027, 1, 1), EMPTY_CLOSED, allow_uncovered=True),
+            date(2027, 1, 4),
+        )
+        with self.assertRaises(ValueError):
+            TC.prev_trading_day(date(2027, 1, 1), EMPTY_CLOSED)
+        self.assertEqual(
+            TC.prev_trading_day(date(2027, 1, 4), EMPTY_CLOSED, allow_uncovered=True),
+            date(2027, 1, 1),
+        )
+
+    def test_resolve_target_uncovered_year(self):
+        with self.assertRaises(ValueError):
+            TC.resolve_target_trading_day(date(2028, 1, 1), EMPTY_CLOSED)
+        self.assertEqual(
+            TC.resolve_target_trading_day(date(2028, 1, 1), EMPTY_CLOSED, allow_uncovered=True),
+            date(2028, 1, 3),
+        )
+
+    def test_validate_record_rejects_uncovered_year_unless_allowed(self):
+        ok, message = TC.validate_record_date(
+            "2027-01-04", "preopen", EMPTY_CLOSED, today=date(2027, 1, 3)
+        )
+        self.assertFalse(ok)
+        self.assertIn("未覆盖", message)
+        ok, _ = TC.validate_record_date(
+            "2027-01-04", "preopen", EMPTY_CLOSED,
+            today=date(2027, 1, 3), allow_uncovered=True,
+        )
+        self.assertTrue(ok)
+
+
+class PhaseWindowGateTest(unittest.TestCase):
+    """阶段窗口：收盘后补写 preopen 拒绝，allow_backfill 放行。"""
+
+    TODAY = date(2026, 11, 16)
+
+    def test_preopen_window(self):
+        ok, message = TC.validate_record_date(
+            "2026-11-16", "preopen", EMPTY_CLOSED,
+            today=self.TODAY, current_time="09:00",
+        )
+        self.assertTrue(ok, message)
+        ok, message = TC.validate_record_date(
+            "2026-11-16", "preopen", EMPTY_CLOSED,
+            today=self.TODAY, current_time="16:00",
+        )
+        self.assertFalse(ok)
+        self.assertIn("allow_backfill", message)
+        ok, _ = TC.validate_record_date(
+            "2026-11-16", "preopen", EMPTY_CLOSED,
+            today=self.TODAY, current_time="16:00", allow_backfill=True,
+        )
+        self.assertTrue(ok)
+
+    def test_auction_and_intraday_windows(self):
+        ok, message = TC.validate_record_date(
+            "2026-11-16", "auction", EMPTY_CLOSED,
+            today=self.TODAY, current_time="09:26",
+        )
+        self.assertTrue(ok, message)
+        ok, _ = TC.validate_record_date(
+            "2026-11-16", "intraday", EMPTY_CLOSED,
+            today=self.TODAY, current_time="14:00",
+        )
+        self.assertTrue(ok)
+        ok, _ = TC.validate_record_date(
+            "2026-11-16", "intraday", EMPTY_CLOSED,
+            today=self.TODAY, current_time="08:00",
+        )
+        self.assertFalse(ok)
+
+    def test_close_review_and_rotation(self):
+        ok, _ = TC.validate_record_date(
+            "2026-11-16", "close_review", EMPTY_CLOSED,
+            today=self.TODAY, current_time="16:00",
+        )
+        self.assertTrue(ok)
+        ok, _ = TC.validate_record_date(
+            "2026-11-16", "close_review", EMPTY_CLOSED,
+            today=self.TODAY, current_time="10:00",
+        )
+        self.assertFalse(ok)
+        ok, _ = TC.validate_record_date(
+            "2026-11-16", "rotation", EMPTY_CLOSED,
+            today=self.TODAY, current_time="03:00",
+        )
+        self.assertTrue(ok)
+
+
+class FakeTodaySwitchTest(unittest.TestCase):
+    def test_fake_today_requires_allow_switch(self):
+        with patch.dict(os.environ, {"STOCK_PROMPT_FAKE_TODAY": "2020-01-01"}, clear=False):
+            os.environ.pop("STOCK_PROMPT_ALLOW_FAKE_TODAY", None)
+            self.assertEqual(TC.fake_today(), date.today())
+        with patch.dict(os.environ, {
+            "STOCK_PROMPT_FAKE_TODAY": "2020-01-01",
+            "STOCK_PROMPT_ALLOW_FAKE_TODAY": "1",
+        }):
+            self.assertEqual(TC.fake_today(), date(2020, 1, 1))
+
+
+class TradingCalendarCliMetaTest(unittest.TestCase):
+    def _run(self, *args, **env_overrides):
+        env = dict(os.environ)
+        env.update(FAKE_TODAY_ENV)
+        env.update(env_overrides)
+        proc = subprocess.run(
+            [sys.executable, "scripts/trading_calendar.py", *args],
+            capture_output=True, text=True, env=env, timeout=30,
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def test_today_and_is_trading_expose_calendar_meta(self):
+        today = self._run("today")
+        self.assertEqual(today["calendar_covered_years"], [2025, 2026])
+        self.assertEqual(today["calendar_precision"], "holiday_calendar")
+        outside = self._run("is-trading", "--date", "2027-01-04")
+        self.assertFalse(outside["is_trading_day"])
+        self.assertEqual(outside["calendar_precision"], "weekday_fallback")
+        allowed = self._run("is-trading", "--date", "2027-01-04", "--allow-uncovered")
+        self.assertTrue(allowed["is_trading_day"])
+
+    def test_validate_record_cli_phase_window_flags(self):
+        base = ["validate-record", "--date", "2026-11-16", "--phase", "preopen"]
+        rejected = self._run(*base, "--current-time", "16:00")
+        self.assertFalse(rejected["ok"])
+        self.assertIn("allow_backfill", rejected["message"])
+        self.assertIn("calendar_covered_years", rejected)
+        backfill = self._run(*base, "--current-time", "16:00", "--allow-backfill")
+        self.assertTrue(backfill["ok"])
+        uncovered = self._run(
+            "validate-record", "--date", "2027-01-04", "--phase", "rotation",
+            "--current-time", "09:00", "--allow-uncovered",
+        )
+        self.assertTrue(uncovered["ok"])
+        self.assertEqual(uncovered["calendar_precision"], "weekday_fallback")
 
 
 if __name__ == "__main__":

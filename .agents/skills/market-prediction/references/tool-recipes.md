@@ -28,11 +28,17 @@
 |---|---|---|
 | **ATR 三态归类** | `python scripts/calculate.py calculate_atr_state --json '{"close": 3940, "previous_close": 3932, "atr14": 35}'` | `close`, `previous_close`, `atr14` |
 | **贝叶斯后验概率** | `python scripts/calculate.py calculate_bayesian_posterior --json '{"prior": {"up": 0.3, "side": 0.5, "down": 0.2}, "likelihoods": [{"up": 1.25, "side": 1.0, "down": 0.8}]}'` | `prior`, `likelihoods` |
-| **空间点位与盈亏比** | `python scripts/calculate.py calculate_price_range --json '{"price": 3940, "atr14": 35}'` | `price`, `atr14` |
+| **空间点位与盈亏比** | `python scripts/calculate.py calculate_price_range --json '{"price": 3940, "atr14": 35, "high": 3955, "low": 3930, "previous_close": 3932, "intraday_atr14": 12}'` | `price`/`current_price`（R/S 锚点与典型价 close）、`atr14`（日线）、`high`, `low`, `previous_close`（Pivot）、`intraday_atr14`（可选，日内阈值） |
 | **趋势机会得分** | `python scripts/calculate.py calculate_opportunity_score --json '{"probabilities": {"up": 36, "side": 48, "down": 16}, "space_up": 0.70, "space_down": 0.72, "mainline_quality": 80, "capital_continuity": 75, "crowding": 35}'` | `probabilities`, `space_up`, `space_down`, `mainline_quality`, `capital_continuity`, `crowding` |
 | **超短情绪机会分** | `python scripts/calculate.py calculate_sentiment_opportunity_score --json '{"ladder_health_score": 85, "leader_premium": 80, "limit_up_count": 65, "nuclear_count": 0, "emotion_cycle": "ice_breaking"}'` | `ladder_health_score`, `leader_premium`, `limit_up_count`, `nuclear_count`, `emotion_cycle` |
 | **利好透支审计** | `python scripts/calculate.py assess_catalyst_exhaustion --json '{"catalyst_level": "heavy", "yesterday_gain": 4.5, "expected_gap": 3.2, "consecutive_up_days": 3}'` | `catalyst_level`, `yesterday_gain`, `expected_gap`, `consecutive_up_days` |
 | **9:25 竞价极速红绿灯** | `python scripts/calculate.py calculate_auction_traffic_light --json '{"index_gap": 0.3, "leader_gap": 5.2, "leader_amount_ratio": 1.8, "nuclear_count": 0}'` | `index_gap`, `leader_gap`, `leader_amount_ratio`, `nuclear_count` |
+
+### Pivot 与日线 / 日内阈值口径
+
+- Pivot 优先 `(high + low + close) / 3`；缺 high/low 时退到 `previous_close`；两者都缺则 `pivot="N/A"`、`missing=["pivot_ohlc"]`，报告原样披露，不得心算或用 MA5/MA20 替代。
+- `r1/s1/r2/s2` 始终按 `price ± 乘数 × 日线 atr14` 计算，与 Pivot 来源解耦，旧调用数值不变。
+- 仅当显式传入 `intraday_atr14>0` 时输出 `intraday_r2` / `intraday_s2`。9:35 前的熔断/止损只认 `intraday_s2`；日线 `s2` 是收盘空间，**禁止**当作日内阈值。
 
 ---
 

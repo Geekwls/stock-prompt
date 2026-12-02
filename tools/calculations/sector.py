@@ -1,6 +1,7 @@
 """板块资金延续、衰竭、轮动、排名和生命周期。"""
 
 from .common import clamp, require_range, result
+from .lifecycle import LIFECYCLE_STATES, normalize_lifecycle_state
 
 
 def calculate_5d_sentiment_score(daily_scores, weights=None, input_snapshot_id=None):
@@ -348,20 +349,22 @@ def calculate_sector_ranking(sectors, weights=None, input_snapshot_id=None):
 
 def calculate_lifecycle_state(current_state, capital_continuity=None, accepted=False, acceleration=False,
                               distribution=False, retreat=False, new_catalyst=False, input_snapshot_id=None):
+    """状态转移规则：比较前先经共享规范映射，避免「启动」与「启动期」口径漂移。"""
+    state = normalize_lifecycle_state(current_state)
     if retreat:
         next_state, rule = "退潮期", "retreat"
-    elif current_state == "弱化期" and new_catalyst:
+    elif state == "弱化" and new_catalyst:
         next_state, rule = "启动期", "restart"
-    elif current_state == "高位分歧" and accepted:
+    elif state == "分歧" and accepted:
         next_state, rule = "强化期", "reacceptance"
     elif distribution:
-        next_state, rule = "高位分歧", "distribution"
+        next_state, rule = "分歧期", "distribution"
     elif acceleration:
         next_state, rule = "加速期", "acceleration"
-    elif current_state == "启动期" and accepted and (capital_continuity or 0) >= 80:
+    elif state == "启动" and accepted and (capital_continuity or 0) >= 80:
         next_state, rule = "强化期", "confirmation"
     else:
-        next_state, rule = current_state, "hold"
+        next_state, rule = (f"{state}期" if state in LIFECYCLE_STATES else current_state), "hold"
     return result(next_state, "lifecycle-rules-v1", input_snapshot_id, transition_rule=rule)
 
 
@@ -651,7 +654,7 @@ def map_capital_seesaw_matrix(
     `matched_keywords` 用于披露本次命中的关键词，便于审计映射是否合理。
     """
     mainline_str = str(current_mainline).lower()
-    lifecycle = str(current_lifecycle).lower()
+    lifecycle = normalize_lifecycle_state(current_lifecycle) or str(current_lifecycle).lower()
 
     # 经典资金跷跷板对立映射
     seesaw_rules = [
@@ -719,9 +722,14 @@ def map_capital_seesaw_matrix(
         }
         matched_keywords = []
 
-    is_active_outflow = lifecycle in ("divergence", "exhausted", "retreat", "declining", "fade")
+    is_active_outflow = lifecycle in ("分歧", "弱化", "退潮")
+    lifecycle_codes = {
+        "启动": "startup", "强化": "strengthen", "加速": "acceleration",
+        "分歧": "divergence", "弱化": "weakening", "退潮": "retreat",
+    }
+    lifecycle_code = lifecycle_codes.get(lifecycle, lifecycle)
     tactical_instruction = (
-        f"主线正处【{lifecycle}】阶段，资金外溢效应强烈，次日重点盯防向【{matched_pair['counterpart_name']}】的对流承接，切忌死守退潮高位股！"
+        f"主线正处【{lifecycle}({lifecycle_code})】阶段，资金外溢效应强烈，次日重点盯防向【{matched_pair['counterpart_name']}】的对流承接，切忌死守退潮高位股！"
         if is_active_outflow
         else f"主线当前处健康主升阶段，资金虹吸聚集，对立板块暂时承压，保持聚焦核心主线龙头。"
     )
@@ -841,36 +849,50 @@ def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id
     return result(value, "rotation-migration-v1", input_snapshot_id)
 
 
+# 半开区间：lower < SEI <= upper，首档额外包含 0。
+# 旧版 (0-30/31-60/61-80/81-100) 在 30.5 / 60.5 / 80.5 等连续浮点上留下空隙，
+# 自动推导的 SEI 会落入 candidate_bands 分支且没有 consistent，现已消除。
 EXHAUSTION_BANDS = (
-    (0, 30, "动能充沛", ("启动期", "强化期"), "动能充沛，可持有核心仓位并等待分歧低吸。"),
-    (31, 60, "良性分歧", ("强化期", "加速期", "高位分歧"), "良性分歧，降低追高频率，以均线防守滚动操作。"),
-    (61, 80, "严重衰竭", ("高位分歧", "弱化期", "退潮期"), "动能严重衰竭，高低切已确立，逢反弹减仓。"),
-    (81, 100, "全面退潮", ("退潮期",), "全面退潮踩踏，仓位清零，严禁接飞刀。"),
+    (0, 30, "(0,30]", ("启动", "强化"), "动能充沛，可持有核心仓位并等待分歧低吸。"),
+    (30, 60, "(30,60]", ("强化", "加速", "分歧"), "良性分歧，降低追高频率，以均线防守滚动操作。"),
+    (60, 80, "(60,80]", ("分歧", "弱化", "退潮"), "动能严重衰竭，高低切已确立，逢反弹减仓。"),
+    (80, 100, "(80,100]", ("退潮",), "全面退潮踩踏，仓位清零，严禁接飞刀。"),
 )
+
+
+def _in_exhaustion_band(sei, lower, upper):
+    value = float(sei)
+    if lower == 0 and value == 0:
+        return True
+    return lower < value <= upper
 
 
 def map_exhaustion_to_lifecycle(sei=None, lifecycle_state=None, input_snapshot_id=None):
     """把主线衰竭指数 (SEI) 分档与板块生命周期对齐，消除两套体系的口径冲突。
 
-    历史缺口：SEI 分档（0-30/31-60/61-80/81-100）与生命周期（启动/强化/加速/分歧/退潮）
-    是两套独立体系，报告可能同时出现「SEI=55 良性分歧」与「高位分歧」，自相矛盾。
-
-    - 传入 sei：返回所属分档、该分档允许的生命周期集合与战法提示；
+    - 传入 sei：返回所属分档、该分档允许的规范生命周期集合与战法提示；
     - 传入 lifecycle_state：返回该生命周期可能对应的 SEI 分档集合；
     - 同时传入：额外输出 consistent 一致性校验，不一致时给出 conflict_note。
+
+    生命周期先经 normalize_lifecycle_state 归一化；无法识别时返回 unavailable，
+    不再伪造 consistent=False，也不把未知枚举静默当作合法状态。
     """
     if sei is None and lifecycle_state is None:
         return result("N/A", "exhaustion-lifecycle-map-v1", input_snapshot_id,
                       ["sei_or_lifecycle_state"], "unavailable")
 
-    lifecycle = str(lifecycle_state) if lifecycle_state is not None else None
+    lifecycle = normalize_lifecycle_state(lifecycle_state)
+    if lifecycle_state is not None and lifecycle is None:
+        return result("N/A", "exhaustion-lifecycle-map-v1", input_snapshot_id,
+                      ["lifecycle_state"], "unavailable")
+
     band_info = None
     if sei is not None:
         require_range("sei", sei, 0, 100)
         for lower, upper, label, allowed, guidance in EXHAUSTION_BANDS:
-            if lower <= float(sei) <= upper:
+            if _in_exhaustion_band(sei, lower, upper):
                 band_info = {
-                    "band": f"{lower}-{upper}",
+                    "band": label,
                     "band_label": label,
                     "allowed_lifecycles": list(allowed),
                     "guidance": guidance,
@@ -879,7 +901,7 @@ def map_exhaustion_to_lifecycle(sei=None, lifecycle_state=None, input_snapshot_i
 
     if band_info is None:
         candidate_bands = [
-            {"band": f"{lower}-{upper}", "band_label": label}
+            {"band": label, "band_label": label}
             for lower, upper, label, _allowed, _guidance in EXHAUSTION_BANDS
             if lifecycle in _allowed
         ]

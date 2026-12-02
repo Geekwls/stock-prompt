@@ -1,5 +1,26 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.5] - 2026-12-02
+
+### 🛡️ 核心风控门禁加固、概率/Brier 口径统一与三层 MCP 真实诊断
+
+- **数据层门禁、缓存防串日与时段边界收紧 (`tools/data_gate.py`, `cache.py`, `trading_calendar.py`)**：
+  - 统一 `data_status` / `coverage_band` 门禁并在低覆盖度下抑制精确概率输出；
+  - 缓存 key 纳入交易日期，防止跨日脏读；
+  - 交易日历与盘前/收盘等生产时段增加越界与补录门禁；
+  - 修复 SEI 连续分档、生命周期别名映射（`tools/calculations/lifecycle.py`）、二八撕裂回灌与 Pivot 定义；
+  - `scripts/check_schema_parity.py` 升级为递归深度比对。
+- **概率契约统一、归一化 Brier 修正与双写失败可见 (`tools/probability_contract.py`, `tools/artifacts/mirror_status.py`)**：
+  - 新增 `tools/probability_contract.py` 作为量纲、合计与容差单一事实源，统一台账、Artifact、机会函数与 Brier 口径；默认严格校验拒绝非法概率，归一化需显式传 `--normalize-probabilities`；
+  - 三分类 Brier 归一化到 `0-1`（`multiclass-brier-v2`），非法概率返回 `N/A`，修正 `0.15/0.25` 评级阈值及输出 `brier_scale`；
+  - Artifact 校验器支持 `$ref`/`$defs`，个股诊断 L1-L8 必填约束真正生效；
+  - 新增 `tools/artifacts/mirror_status.py`，双写结果记录 `artifact_status`/`evaluation_status`/`handoff_status`，支持 `--strict-artifacts` 让失败显式可见。
+- **三层真实 MCP 注册诊断与安装文档补齐 (`scripts/mcp_registration.py`, `doctor.py`, `docs/INSTALL_AND_TROUBLESHOOTING.md`)**：
+  - 新增 `scripts/mcp_registration.py`，统一宿主配置发现、真实 stdio 握手探测与会话工具缓存核对；
+  - `doctor.py` 输出配置/进程/会话三层状态并纳入退出码（新增 `--no-probe` / `--ignore-mcp`），修正 WorkBuddy Skill 目录检测为 `~/.workbuddy/skills` 并检测 manifest 文件漂移；
+  - `install_skills.py` 与 `update_manager.py` 完善 WorkBuddy 同步支持，新增 `docs/INSTALL_AND_TROUBLESHOOTING.md` 并纳入专家包；
+  - `plugin.json` 统一为相对 MCP 入口，WorkBuddy 专家包正式接入 `build_release_assets.py` 发布流与 `SHA256SUMS` 校验清单，全量单测扩充至 439 项全绿。
+
 ## [v8.1.4] - 2026-11-30
 
 ### 🚀 WorkBuddy 专家生态适配、MCP 启动修复与全链路稳定性提速 (WorkBuddy & Resilience)

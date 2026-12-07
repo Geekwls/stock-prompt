@@ -204,22 +204,22 @@ class CoverageYearGateTest(unittest.TestCase):
     """covered_years 之外的年份默认拒绝，allow_uncovered 仅显式放行。"""
 
     def test_uncovered_year_is_not_trading_day(self):
-        self.assertFalse(TC.is_trading_day(date(2027, 1, 4), EMPTY_CLOSED))
-        self.assertTrue(TC.is_trading_day(date(2027, 1, 4), EMPTY_CLOSED, allow_uncovered=True))
+        self.assertFalse(TC.is_trading_day(date(2028, 1, 4), EMPTY_CLOSED))
+        self.assertTrue(TC.is_trading_day(date(2028, 1, 4), EMPTY_CLOSED, allow_uncovered=True))
 
     def test_next_and_prev_uncovered_year_raise_instead_of_looping(self):
         with self.assertRaises(ValueError) as ctx:
-            TC.next_trading_day(date(2027, 1, 1), EMPTY_CLOSED)
+            TC.next_trading_day(date(2028, 1, 1), EMPTY_CLOSED)
         self.assertIn("未覆盖", str(ctx.exception))
         self.assertEqual(
-            TC.next_trading_day(date(2027, 1, 1), EMPTY_CLOSED, allow_uncovered=True),
-            date(2027, 1, 4),
+            TC.next_trading_day(date(2028, 1, 1), EMPTY_CLOSED, allow_uncovered=True),
+            date(2028, 1, 3),
         )
         with self.assertRaises(ValueError):
-            TC.prev_trading_day(date(2027, 1, 1), EMPTY_CLOSED)
+            TC.prev_trading_day(date(2028, 1, 1), EMPTY_CLOSED)
         self.assertEqual(
-            TC.prev_trading_day(date(2027, 1, 4), EMPTY_CLOSED, allow_uncovered=True),
-            date(2027, 1, 1),
+            TC.prev_trading_day(date(2028, 1, 4), EMPTY_CLOSED, allow_uncovered=True),
+            date(2028, 1, 3),
         )
 
     def test_resolve_target_uncovered_year(self):
@@ -232,13 +232,13 @@ class CoverageYearGateTest(unittest.TestCase):
 
     def test_validate_record_rejects_uncovered_year_unless_allowed(self):
         ok, message = TC.validate_record_date(
-            "2027-01-04", "preopen", EMPTY_CLOSED, today=date(2027, 1, 3)
+            "2028-01-04", "preopen", EMPTY_CLOSED, today=date(2028, 1, 3)
         )
         self.assertFalse(ok)
         self.assertIn("未覆盖", message)
         ok, _ = TC.validate_record_date(
-            "2027-01-04", "preopen", EMPTY_CLOSED,
-            today=date(2027, 1, 3), allow_uncovered=True,
+            "2028-01-04", "preopen", EMPTY_CLOSED,
+            today=date(2028, 1, 3), allow_uncovered=True,
         )
         self.assertTrue(ok)
 
@@ -327,12 +327,18 @@ class TradingCalendarCliMetaTest(unittest.TestCase):
 
     def test_today_and_is_trading_expose_calendar_meta(self):
         today = self._run("today")
-        self.assertEqual(today["calendar_covered_years"], [2025, 2026])
+        self.assertEqual(today["calendar_covered_years"], [2025, 2026, 2027])
         self.assertEqual(today["calendar_precision"], "holiday_calendar")
-        outside = self._run("is-trading", "--date", "2027-01-04")
+        # 2027 已纳入覆盖：元旦休市，节后首个工作日恢复交易。
+        yuandan = self._run("is-trading", "--date", "2027-01-01")
+        self.assertFalse(yuandan["is_trading_day"])
+        self.assertEqual(yuandan["calendar_precision"], "holiday_calendar")
+        first_open = self._run("is-trading", "--date", "2027-01-04")
+        self.assertTrue(first_open["is_trading_day"])
+        outside = self._run("is-trading", "--date", "2028-01-04")
         self.assertFalse(outside["is_trading_day"])
         self.assertEqual(outside["calendar_precision"], "weekday_fallback")
-        allowed = self._run("is-trading", "--date", "2027-01-04", "--allow-uncovered")
+        allowed = self._run("is-trading", "--date", "2028-01-04", "--allow-uncovered")
         self.assertTrue(allowed["is_trading_day"])
 
     def test_validate_record_cli_phase_window_flags(self):
@@ -344,7 +350,7 @@ class TradingCalendarCliMetaTest(unittest.TestCase):
         backfill = self._run(*base, "--current-time", "16:00", "--allow-backfill")
         self.assertTrue(backfill["ok"])
         uncovered = self._run(
-            "validate-record", "--date", "2027-01-04", "--phase", "rotation",
+            "validate-record", "--date", "2028-01-04", "--phase", "rotation",
             "--current-time", "09:00", "--allow-uncovered",
         )
         self.assertTrue(uncovered["ok"])

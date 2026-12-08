@@ -63,9 +63,9 @@
 | 测试文件 | 用例数 | 核心验证内容 |
 |---|:---:|---|
 | [`test_calculations.py`](../tests/test_calculations.py) | 8 | ATR 波动率边界、三态划分、贝叶斯后验概率归一化与上限封顶、盘前机会分与收盘机会分解耦、Brier 评分与 NDCG |
-| [`test_calculations_extended.py`](../tests/test_calculations_extended.py) | 11 | 机会分权重自适应衰减、低覆盖率抑制精确评分、极端边界值溢出防护 |
-| [`test_tactical_position_and_risk.py`](../tests/test_tactical_position_and_risk.py) | 6 | **v8.1.0 重磅风控**：<br>1. `calculate_tactical_position_budget`：S0-S6 基准仓位锚定、二八割裂强制封顶 $\le 30\%$、极端大面扣减归零；<br>2. `calculate_extreme_loss_effect`：跌停封死超 30 亿或大面集中爆发触发 `short_term_veto`；<br>3. `validate_sector_capacity`：按成交额占比划分超级主线、标准主线与小微游击题材；<br>4. `map_capital_seesaw_matrix`：科技退潮对流红利防御等 A 股资金跷跷板推演；<br>5. `calculate_dynamic_trailing_stop`：浮盈 8% 保本线与浮盈 20% 利润锁定线；<br>6. `validate_stock_hard_gate`：空头破位持仓浮亏时一票否决逆势加仓摊平 |
-| [`test_sector_advanced.py`](../tests/test_sector_advanced.py) | 7 | 存量吸血极化度 (`siphon_index`)、连板梯队健康度 (`calculate_ladder_health`)、资金延续性评分 |
+| [`test_calculations_extended.py`](../tests/test_calculations_extended.py) | 13 | 机会分权重自适应衰减、低覆盖率抑制精确评分、极端边界值溢出防护 |
+| [`test_tactical_position_and_risk.py`](../tests/test_tactical_position_and_risk.py) | 8 | **v8.1.0 重磅风控**：<br>1. `calculate_tactical_position_budget`：S0-S6 基准仓位锚定、二八割裂强制封顶 $\le 30\%$、极端大面扣减归零；<br>2. `calculate_extreme_loss_effect`：跌停封死超 30 亿或大面集中爆发触发 `short_term_veto`；<br>3. `validate_sector_capacity`：按成交额占比划分超级主线、标准主线与小微游击题材；<br>4. `map_capital_seesaw_matrix`：科技退潮对流红利防御等 A 股资金跷跷板推演；<br>5. `calculate_dynamic_trailing_stop`：浮盈 8% 保本线与浮盈 20% 利润锁定线；<br>6. `validate_stock_hard_gate`：空头破位持仓浮亏时一票否决逆势加仓摊平 |
+| [`test_sector_advanced.py`](../tests/test_sector_advanced.py) | 10 | 存量吸血极化度 (`siphon_index`)、连板梯队健康度 (`calculate_ladder_health`)、资金延续性评分 |
 | [`test_sector_rotation_fixes.py`](../tests/test_sector_rotation_fixes.py) | 18 | **v8.1.2/v8.1.3 核心审计**：去除入参乐观默认值、超级主线容量双门槛判定、SEI 衰竭分与生命周期一致性校验、无参调用报 `missing` |
 
 ---
@@ -76,10 +76,10 @@
 | 测试文件 | 用例数 | 核心验证内容 |
 |---|:---:|---|
 | [`test_market_prediction_tactics.py`](../tests/test_market_prediction_tactics.py) | 6 | 9:25 竞价极速红绿灯卡、三大情景作战剧本匹配、利好透支冲高回落审计 (`assess_catalyst_exhaustion`)、昨日预案与自选池竞价对账核销 (`reconcile_watchlist_triggers`) |
-| [`test_daily_review_tactics.py`](../tests/test_daily_review_tactics.py) | 6 | 二八极端撕裂与假阳线诱多审计 (`calculate_market_divergence_index`)、盘中 10:00 分水岭真假脉冲拦截 (`filter_intraday_impulse`)、次日实战候选作战池结构校验 |
+| [`test_daily_review_tactics.py`](../tests/test_daily_review_tactics.py) | 10 | 二八极端撕裂与假阳线诱多审计 (`calculate_market_divergence_index`)、撕裂回灌必填、仓位预算必填与 `short_term_veto`、盘中 10:00 分水岭真假脉冲拦截 (`filter_intraday_impulse`)、次日实战候选作战池结构校验 |
 | [`test_sector_rotation_tactics.py`](../tests/test_sector_rotation_tactics.py) | 7 | 电风扇无效轮动过滤器 (`assess_rotation_effectiveness`)、中军 vs 龙头假繁荣背离出货审计 (`calculate_leader_core_divergence`)、多周期时间尺度识别 (`resolve_rotation_timeframe`) |
 | [`test_stock_archetype_modes.py`](../tests/test_stock_archetype_modes.py) | 8 | 识别情绪连板、机构趋势、红利价值、次新事件四大生态；全量/减水/事件数据模式适配，次新股不再被粗暴放弃 |
-| [`test_stock_report_validation.py`](../tests/test_stock_report_validation.py) | 6 | 校验个股诊断三轴独立裁决输出，减水模式禁用跨模型综合打分 |
+| [`test_stock_report_validation.py`](../tests/test_stock_report_validation.py) | 13 | 校验个股诊断三轴独立裁决输出与减水模式禁用综合打分；收盘复盘卡情绪总分复算（分项合计 → 缩量封顶 → 撕裂扣分 → 撕裂封顶）与跨字段自洽 |
 | [`test_router_skill.py`](../tests/test_router_skill.py) | 2 | 总控路由聚焦时序调度，禁止替代专业分析，保证 `handoff_store` 程序化调用 |
 
 ---
@@ -90,13 +90,13 @@
 | 测试文件 | 用例数 | 核心验证内容 |
 |---|:---:|---|
 | [`test_artifact_store.py`](../tests/test_artifact_store.py) | 6 | 标准不可变 Artifact 格式校验、防篡改快照写入、按股票代码主体过滤 |
-| [`test_artifact_pipeline.py`](../tests/test_artifact_pipeline.py) | 7 | 竞价快照不可覆盖盘前快照、双写失败平滑降级仅告警、低覆盖率强制移除精确概率与分值 |
-| [`test_handoff_store.py`](../tests/test_handoff_store.py) | 12 | 跨 Skill 交接摘要的校验、读写、原子落盘、交易日窗口过滤与安全回滚 |
+| [`test_artifact_pipeline.py`](../tests/test_artifact_pipeline.py) | 10 | 竞价快照不可覆盖盘前快照、双写失败平滑降级仅告警、低覆盖率强制移除精确概率与分值 |
+| [`test_handoff_store.py`](../tests/test_handoff_store.py) | 17 | 跨 Skill 交接摘要的校验、读写、原子落盘、交易日窗口过滤与安全回滚；daily 写入强制 `review_delta`、交易日与 15:00 时段门禁、触发器核销状态写回 |
 | [`test_thesis_store.py`](../tests/test_thesis_store.py) | 4 | 个股长期投资逻辑 (Thesis Ledger) 写入、更新历史保留、触发器结构化核验 |
-| [`test_eval_tracker.py`](../tests/test_eval_tracker.py) | 29 | 预测评估台账：record (盘前记录)、result (收盘对账)、record-daily (情绪与主线记录)、replay (滚动回放)、misses (漏判主线复盘)、report (Brier与命中率报告)、换行缺失保护与安全落盘 |
+| [`test_eval_tracker.py`](../tests/test_eval_tracker.py) | 44 | 预测评估台账：record (盘前记录)、result (收盘对账)、record-daily (情绪与主线记录)、replay (滚动回放)、misses (漏判主线复盘)、report (Brier与命中率报告)、换行缺失保护与安全落盘 |
 | [`test_eval_tracker_versioning.py`](../tests/test_eval_tracker_versioning.py) | 3 | 台账数据 Schema、模型与公式版本自动迁移机制 |
 | [`test_review_insights.py`](../tests/test_review_insights.py) | 13 | 周度/月度复盘洞察摘要生成器与多主线迁移矩阵 |
-| [`test_trading_calendar.py`](../tests/test_trading_calendar.py) | 17 | 交易日历确定性工具与时间门禁：假期与周末判定、交易日窗口推导、落盘时点合法性门禁 |
+| [`test_trading_calendar.py`](../tests/test_trading_calendar.py) | 28 | 交易日历确定性工具与时间门禁：假期与周末判定、交易日窗口推导、落盘时点合法性门禁 |
 | [`test_stock_prompt_cli.py`](../tests/test_stock_prompt_cli.py) | 6 | `scripts/stock_prompt.py` 统一 CLI 子命令转发与调用 |
 | [`test_stock_prompt_home.py`](../tests/test_stock_prompt_home.py) | 3 | 环境变量 `STOCK_PROMPT_HOME` 路径解析与状态目录隔离 |
 
@@ -107,8 +107,8 @@
 
 | 测试文件 | 用例数 | 核心验证内容 |
 |---|:---:|---|
-| [`test_mcp_server.py`](../tests/test_mcp_server.py) | 74 | 21 个 MCP 原生工具的 Mock 网络传输与解析；内存缓存 LRU 淘汰与主动清扫；HTTP 退避重试与断路器半开自愈探测 |
-| [`test_mcp_context_tools.py`](../tests/test_mcp_context_tools.py) | 29 | 核心上下文聚合网关：收盘复盘证据包 (`get_close_review_context`)、轮动证据包 (`get_rotation_context`)、盘前证据包 (`get_prediction_context`)、个股诊断证据包 (`get_stock_diagnostic_context`) 的并发抓取、聚合与降级逻辑 |
+| [`test_mcp_server.py`](../tests/test_mcp_server.py) | 78 | 21 个 MCP 原生工具的 Mock 网络传输与解析；内存缓存 LRU 淘汰与主动清扫；HTTP 退避重试与断路器半开自愈探测 |
+| [`test_mcp_context_tools.py`](../tests/test_mcp_context_tools.py) | 24 | 核心上下文聚合网关：收盘复盘证据包 (`get_close_review_context`) 的日期一致性门禁与派生确定性块、轮动证据包 (`get_rotation_context`)、盘前证据包 (`get_prediction_context`)、个股诊断证据包 (`get_stock_diagnostic_context`) 的并发抓取、聚合与降级逻辑 |
 
 ---
 
@@ -117,7 +117,7 @@
 | 测试文件 | 用例数 | 核心验证内容 |
 |---|:---:|---|
 | [`test_agent_tool_events_e2e.py`](../tests/test_agent_tool_events_e2e.py) | 3 | 按钮驱动投研分析、证据查看与战报渲染端到端闭环 |
-| [`test_ui_event_router.py`](../tests/test_ui_event_router.py) | 5 | UI 事件分发路由、日内 5 大时序守卫、确定性事件免 LLM 介入机制 |
+| [`test_ui_event_router.py`](../tests/test_ui_event_router.py) | 10 | UI 事件分发路由、日内 5 大时序守卫（与 `trading_calendar.PHASE_WINDOWS` 同源）、确定性事件免 LLM 介入机制 |
 | [`test_install_skills.py`](../tests/test_install_skills.py) | 6 | 工作区捆绑脚本同步、全平台宿主安装器、dry-run 演练 |
 | [`test_update_manager.py`](../tests/test_update_manager.py) | 8 | 自动更新管理器：语义化版本比较、校验和比对、防路径遍历与静默缓存 |
 | [`test_doctor.py`](../tests/test_doctor.py) | 2 | `stock_prompt.py doctor` 健康诊断与权限检查 |
@@ -153,7 +153,7 @@ python3 scripts/sync_skill_contracts.py --check
 # 门禁 3：版本与 MCP 清单一致性检查
 python3 scripts/check_version_parity.py
 
-# 门禁 4：运行全量 312 项单元测试
+# 门禁 4：运行全量单元测试（当前 466 项，实时数量以 CI 为准）
 python3 -m unittest discover -s tests -q
 
 # 门禁 5：系统健康诊断

@@ -86,7 +86,58 @@ description: >-
 6. **结构双假设**：威科夫适用时输出威科夫假设；不适用时输出当前模型的主解释与竞争解释。
 7. **筹码、席位与合规排雷**：公开席位归类（不猜游资马甲）、质押双比例、解禁公告、审计意见。
 8. **关键价位矩阵与触发器**：确认价、失效价、时间窗口与复核触发器。
-9. **跨 Skill 交接摘要**：输出标准 JSON（含 archetype、model_selected、data_mode、position_context 与 structure_position）。
+9. **跨 Skill 交接摘要**：输出下述 JSON（含 archetype、model_selected、data_mode、position_context、structure_position 与 Artifact 门禁字段）：
+
+```json
+{
+  "report_type": "stock",
+  "as_of": "YYYY-MM-DD HH:mm +08:00",
+  "source_count": 0,
+  "coverage": "0%",
+  "scored_weight": "0%",
+  "data_status": "ok | partial | unavailable",
+  "coverage_band": "high | medium | low | insufficient",
+  "confidence": "高 | 中 | 低 | 数据不足",
+  "regime_namespace": "stock-structure",
+  "market_regime": "吸筹观察 | 派发风险 | 趋势延续 | ...",
+  "primary_sectors": ["所属主线"],
+  "watchlist": ["股票代码"],
+  "risk_flags": ["风险预警"],
+  "archetype": "sentiment_leader | institutional_trend | dividend_value | event_special",
+  "archetype_confidence": "高 | 中 | 低 | 数据不足",
+  "model_selected": "模型 ID",
+  "data_mode": "full | reduced | event",
+  "position_context": {"position_state": "watching | holding_profit | holding_loss | unknown"},
+  "structure_position": "结构阶段或位置",
+  "logic_health": "强化 | 稳定 | 弱化 | 证伪",
+  "next_triggers": [
+    {
+      "id": "TRG-01",
+      "trigger_type": "结构确认 | 分时均线 | 板块承接",
+      "condition": "主触发条件描述",
+      "status": "pending",
+      "condition_above": "超预期条件",
+      "action_above": "超预期执行预案",
+      "condition_as_expected": "符合预期条件",
+      "action_as_expected": "符合预期执行预案",
+      "condition_below": "低于预期条件",
+      "action_below": "低于预期执行预案",
+      "invalidation_condition": "失效条件"
+    }
+  ],
+  "review_delta": {
+    "previous_snapshot_id": null,
+    "changed_facts": [],
+    "conclusion_delta": [],
+    "confirmed_hypotheses": [],
+    "invalidated_hypotheses": [],
+    "unchanged_but_important": []
+  },
+  "subject": {"type": "stock", "id": "股票代码", "name": "股票简称"}
+}
+```
+
+`data_status` / `coverage_band` 是 Artifact 门禁字段：缺失时镜像出的 stock_diagnostic Artifact 恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」；`subject` 必须按代码隔离。
 
 ### 术语白话化规则（强制）
 专业术语首次出现必须附一句话白话解释（如吸筹、派发、Spring、SOS、Bias等）。
@@ -95,6 +146,6 @@ description: >-
 
 ## 六、交付、Thesis 管理与卡片渲染
 
-1. **交接摘要落盘**：调用 `python scripts/handoff_store.py write --stdin`（自动双写 stock_diagnostic Artifact）。
+1. **交接摘要落盘**：调用 `python scripts/handoff_store.py write --stdin`（自动双写 stock_diagnostic Artifact）；`trading_date` 必须是有效交易日，`subject.id` 按代码隔离。
 2. **长期 Thesis 管理**：需长期跟踪时，调用 `python scripts/thesis_store.py write --stdin` 更新个股逻辑档案。
 3. **可选战报长图**：用户要求生成卡片时，调用 `python scripts/generate_report_card.py --type stock --json report.json`。

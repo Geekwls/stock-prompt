@@ -16,7 +16,10 @@ from tools.calculations.stock import (
 class TacticalPositionAndRiskTest(unittest.TestCase):
     def test_position_budget_regimes_and_caps(self):
         # 1. 常规 S2 震荡市，中性
-        res_s2 = calculate_tactical_position_budget(sentiment_total=50.0, market_regime="S2")
+        res_s2 = calculate_tactical_position_budget(
+            sentiment_total=50.0, market_regime="S2", divergence_level="neutral",
+            extreme_loss_ratio=0.0, short_term_veto=False,
+        )
         self.assertEqual(res_s2["status"], "complete")
         self.assertEqual(res_s2["value"]["max_position_cap"], 40.0)
         self.assertEqual(res_s2["value"]["cash_buffer_min"], 60.0)
@@ -24,11 +27,15 @@ class TacticalPositionAndRiskTest(unittest.TestCase):
         self.assertEqual(res_s2["value"]["single_core_cap"], 24.0)    # min(25, 40*0.6=24) -> 24.0
 
         # 2. S4 趋势主升市，高情绪
-        res_s4 = calculate_tactical_position_budget(sentiment_total=80.0, market_regime="S4")
+        res_s4 = calculate_tactical_position_budget(
+            sentiment_total=80.0, market_regime="S4", divergence_level="healthy",
+        )
         self.assertEqual(res_s4["value"]["max_position_cap"], 80.0)  # 80 + 10 -> cap at 80
 
         # 3. S6 无序退潮市，清零
-        res_s6 = calculate_tactical_position_budget(sentiment_total=30.0, market_regime="S6")
+        res_s6 = calculate_tactical_position_budget(
+            sentiment_total=30.0, market_regime="S6", divergence_level="neutral",
+        )
         self.assertEqual(res_s6["value"]["max_position_cap"], 0.0)
         self.assertEqual(res_s6["value"]["tactical_guidance"], "绝对防守空仓")
 
@@ -41,18 +48,45 @@ class TacticalPositionAndRiskTest(unittest.TestCase):
 
         # 5. 极端恶性亏钱扣减
         res_loss = calculate_tactical_position_budget(
-            sentiment_total=50.0, market_regime="S2", extreme_loss_ratio=18.0
+            sentiment_total=50.0, market_regime="S2", divergence_level="neutral", extreme_loss_ratio=18.0
         )
         self.assertEqual(res_loss["value"]["max_position_cap"], 20.0)
+
+    def test_position_budget_rejects_missing_or_unknown_regime(self):
+        """未知环境不得回落 30% 仓位；缺失必填项一律 N/A。"""
+        self.assertEqual(calculate_tactical_position_budget()["status"], "unavailable")
+        self.assertEqual(
+            calculate_tactical_position_budget(
+                sentiment_total=55.0, market_regime="N/A", divergence_level="neutral",
+            )["status"],
+            "unavailable",
+        )
+        self.assertEqual(
+            calculate_tactical_position_budget(sentiment_total=55.0, market_regime="S2")["status"],
+            "unavailable",
+        )
 
     def test_extreme_loss_effect_quantification(self):
         # 1. 正常安全区间
         res_safe = calculate_extreme_loss_effect(
-            limit_down_count=3, limit_down_sealed_amount_yi=2.5, nuclear_count=0, big_face_count=2
+            limit_down_count=3, limit_down_sealed_amount_yi=2.5, nuclear_count=0,
+            big_face_count=2, nuclear_sealed_max_yi=1.2,
         )
         self.assertEqual(res_safe["status"], "complete")
         self.assertEqual(res_safe["value"]["loss_effect_level"], "low")
         self.assertFalse(res_safe["value"]["short_term_veto"])
+        self.assertTrue(res_safe["value"]["evidence_complete"])
+
+    def test_extreme_loss_requires_freeze_evidence(self):
+        """无流动性冻结证据时不得输出「安全区间」。"""
+        self.assertEqual(calculate_extreme_loss_effect()["status"], "unavailable")
+        no_freeze = calculate_extreme_loss_effect(limit_down_count=3, big_face_count=2)
+        self.assertEqual(no_freeze["status"], "unavailable")
+        self.assertIn("limit_down_sealed_amount_yi", no_freeze["missing"])
+        partial = calculate_extreme_loss_effect(limit_down_sealed_amount_yi=2.5, nuclear_count=0)
+        self.assertEqual(partial["status"], "partial")
+        self.assertFalse(partial["value"]["evidence_complete"])
+        self.assertEqual(partial["value"]["loss_effect_level"], "low")
 
         # 2. 局部亏钱效应
         res_med = calculate_extreme_loss_effect(

@@ -126,6 +126,8 @@ description: >-
   "source_count": 0,
   "coverage": "0%",
   "scored_weight": "0%",
+  "data_status": "ok | partial | unavailable",
+  "coverage_band": "high | medium | low | insufficient",
   "confidence": "高 | 中 | 低 | 数据不足",
   "regime_namespace": "rotation-state-1-4",
   "market_regime": "State 2: 畏高切低/补涨",
@@ -154,6 +156,6 @@ description: >-
 
 ## 五、交付与持久化
 
-1. **交接摘要落盘与标准 Artifact**：调用 `python scripts/handoff_store.py write --stdin`（自动双写 rotation Artifact）。
+1. **交接摘要落盘与标准 Artifact**：调用 `python scripts/handoff_store.py write --stdin`（自动双写 rotation Artifact）。交接 JSON 必须显式带 `data_status` 与 `coverage_band`：缺失时镜像出的 rotation Artifact 恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」。
 2. **可选战报长图**：用户要求生成卡片时，调用 `python scripts/generate_report_card.py --type rotation --json report.json`。
 3. **战术结论评估台账（可选持久化）**：为让结论可被次日证伪，收盘复盘后执行 `python scripts/eval_tracker.py record-daily --date <T> --rotation-type <类型> --divergence-type <类型>` 落盘当日结论，次日用 `reconcile-tactics` 回填 `confirmed/failed/unverifiable`，再用 `report-tactics` 输出历史命中率（`unverifiable` 不计入分母；可判定样本 <20 时仅供观察）。台账不可用时标注 `evaluation_status=emitted_only`，不影响专业分析完成。

@@ -93,34 +93,64 @@ class MCPContextToolsTest(unittest.TestCase):
             self.assertIn("sectors_preview", res["payload"])
             self.assertEqual(res["missing"], [])
 
-    def test_close_review_context_aggregation_and_conflict(self):
-        """测试 get_close_review_context 聚合及指数涨红盘率低的冲突判定。"""
+    def _close_review_mocks(self, index_date="2026-09-10", sent_date="20260910",
+                            ladder_date="20260910", lhb_date="2026-09-10", quality_date="20260910"):
+        """与生产形状一致的收盘复盘子源 mock（指数日期在 days[-1].date，无顶层 date/change_pct）。"""
+        index_days = [
+            {"date": "2026-09-09", "open": 3905.0, "close": 3900.0, "high": 3912.0, "low": 3890.0, "change_pct": "-0.10%"},
+            {"date": index_date, "open": 3940.0, "close": 3933.0, "high": 3950.0, "low": 3915.0, "change_pct": "+0.85%"},
+        ]
         mock_idx = {
-            "source": "P3_Tencent_Index_KLine", "data_status": "ok",
-            "latest_date": "2026-09-10",
-            "indices": {"SHCI": {"name": "上证指数", "change_pct": "0.85%"}},
+            "source": "P3_Tencent_Index_Kline", "data_status": "ok",
+            "indices": {"SHCI": {
+                "name": "上证指数", "days": index_days, "latest_close": 3933.0,
+                "atr14": 35.0, "atr14_pct": "0.89%", "ma5": 3920.0, "ma20": 3905.0, "ma60": None,
+                "high_20d": 3950.0, "low_20d": 3890.0, "extreme_window_bars": 20, "extreme_window_is_20d": True,
+            }},
         }
-        mock_sent = {"source": "P3_Eastmoney_Market_Sentiment", "data_status": "ok", "date": "2026-09-10"}
-        # 红盘率 34% < 40% 且沪指 +0.85% > 0.6%，应触发「二八分化」冲突。
-        # 结构与生产 fetch_market_breadth 一致（latest_exact_snapshot.red_rate），
-        # 避免历史 mock 注入生产中不存在的 red_ratio 字段造成假阳性。
+        mock_sent = {
+            "source": "P3_Public_Financial_Gateways", "data_status": "ok", "date": sent_date,
+            "zt_count": 70, "zb_count": 17, "dt_count": 12, "exact_break_rate": "19.54%",
+            "total_turnover_billion": 1950.0, "sh_index_change": "+0.85%",
+            "extreme_loss_inputs": {
+                "limit_down_count": 12, "limit_down_sealed_amount_yi": 12.0,
+                "nuclear_sealed_max_yi": 3.2, "nuclear_count_approx": 1, "big_face_count": None,
+            },
+        }
         mock_breadth = {
             "source": "P3_Public_Financial_Gateways", "data_status": "ok",
             "latest_exact_snapshot": {
-                "date": "2026-09-10", "up_count": 1394, "down_count": 2706,
+                "date": index_date, "up_count": 1394, "down_count": 2706,
                 "flat_count": 100, "total_stocks": 4200, "red_rate": "33.19%",
+                "median_pct": -1.4, "median_precision": "1% 分桶内线性插值，误差约 ±0.5%",
             },
-            "days_window": [{"date": "2026-09-10", "red_rate": "33.19%"}],
+            "days_window": [{"date": index_date, "red_rate": "33.19%", "median_pct": -1.4,
+                             "breadth_precision": "exact"}],
         }
         mock_fund = {
             "source": "P3_Eastmoney_Sector_Fund_Flow", "data_status": "ok",
-            "rankings": [{"sector_name": "半导体", "net_inflow_million": 1200.0}],
+            "sector_taxonomy": "eastmoney_industry",
+            "top_inflow_sectors": [{"rank": 1, "name": "半导体", "code": "BK1036"}],
+            "top_gainer_sectors": [{"rank": 1, "name": "农业种植", "code": "BK0425"}],
+            "top_outflow_sectors": [{"rank": 1, "name": "医药生物", "code": "BK0465"}],
         }
-        mock_ladder = {"source": "P3_Eastmoney_Limit_Up_Ladder", "data_status": "ok"}
-        mock_quality = {"source": "P3_Eastmoney_Sector_Limit_Quality", "data_status": "ok", "seal_quality_score": 78.0}
-        mock_lhb = {"source": "P3_Eastmoney_Longhubang", "data_status": "ok"}
+        mock_ladder = {
+            "source": "P3_Eastmoney_LimitUp_Ladder", "data_status": "ok", "date": ladder_date,
+            "max_height": 4, "total_limit_up": 70,
+            "ladder_distribution": [{"height": "4 连板", "count": 1}, {"height": "1 连板", "count": 15}],
+        }
+        mock_lhb = {"source": "P3_Eastmoney_Longhubang", "data_status": "ok", "date": lhb_date}
+        mock_quality = {
+            "source": "P3_Eastmoney_Sector_Limit_Quality", "data_status": "ok",
+            "date": quality_date, "seal_quality_q": 78.0, "touched_count": 9,
+        }
+        return mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality
 
-        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+    def test_close_review_context_aggregation_and_conflict(self):
+        """收盘证据包聚合、派生确定性块与同口径二八撕裂冲突判定。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality = mocks
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx) as idx_call, \
              patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
              patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
@@ -128,10 +158,69 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
              patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality):
 
-            res = SERVER.fetch_close_review_context(top_sectors_count=3)
+            res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
+
             self.assertEqual(res["data_status"], "ok")
             self.assertEqual(res["source"], "P3_MarketGraph_Close_Review")
-            self.assertTrue(any("二八分化" in c for c in res["conflicts"]))
+            self.assertEqual(res["data_date"], "2026-09-10")
+            self.assertEqual(res["requested_date"], "2026-09-10")
+            self.assertEqual(res["date_consistency"]["blocks"]["indices"], "2026-09-10")
+            # 冲突判定与 calculate_market_divergence_index 同口径（指数 >=0.2 且红盘率 <=35 或中位数 <=-1）
+            self.assertTrue(any("extreme_polarization" in c for c in res["conflicts"]))
+            # 指数窗口必须足以算出 ATR14 / MA20
+            self.assertGreaterEqual(idx_call.call_args.kwargs.get("count", 0), 20)
+            # 派生确定性块：假阳线审计与撕裂入参
+            candle = res["payload"]["index_candle_audit"]["SHCI"]["value"]
+            self.assertTrue(candle["is_fake_positive"])
+            self.assertIn("intraday_pullback_pct", candle)
+            inputs = res["payload"]["divergence_inputs"]
+            self.assertEqual(inputs["index_pct"], 0.85)
+            self.assertEqual(inputs["breadth_ratio"], 33.19)
+            self.assertEqual(inputs["median_pct"], -1.4)
+            # 封板质量取样口径为领涨榜
+            self.assertEqual(res["payload"]["mainline_limit_quality_basis"], "top_gainer_sectors")
+            self.assertIn("农业种植", res["payload"]["mainline_limit_quality"])
+            self.assertIn("top_outflow_sectors", res["payload"])
+            self.assertIn("extreme_loss_inputs", res["payload"]["sentiment"])
+
+    def test_close_review_context_blocks_cross_date_stitching(self):
+        """请求历史日期时，日期不一致或无法核验的子块必须按缺失处理。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality = mocks
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=dict(mock_sent, date="20260909")), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=dict(mock_ladder, date="20260909")), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=dict(mock_lhb, date="2026-09-09")), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=dict(mock_quality, date="20260909")):
+
+            res = SERVER.fetch_close_review_context(date_str="2026-09-09", top_sectors_count=3)
+
+            self.assertEqual(res["data_status"], "partial")
+            for block in ("indices", "breadth", "top_fund_flow_sectors"):
+                self.assertNotIn(block, res["payload"])
+            self.assertIn("sentiment", res["payload"])
+            self.assertIn("limit_up_ladder", res["payload"])
+            self.assertTrue(any("date_mismatch" in item for item in res["missing"]))
+            self.assertTrue(any("date_unverifiable" in item for item in res["missing"]))
+            self.assertTrue(any("禁止跨日拼接" in c for c in res["conflicts"]))
+            self.assertEqual(res["date_consistency"]["requested_date"], "2026-09-09")
+            self.assertNotIn("divergence_inputs", res["payload"])
+
+    def test_close_review_context_rejects_invalid_date(self):
+        res = SERVER.fetch_close_review_context(date_str="2026-09-1")
+        self.assertEqual(res["data_status"], "unavailable")
+        self.assertIn("date_str", res["error"])
+
+    def test_index_helpers_read_production_shape(self):
+        """生产 payload 没有顶层 date / change_pct，真实值在 days[-1]。"""
+        payload = {"indices": {"SHCI": {
+            "days": [{"date": "2026-09-09", "change_pct": "-0.10%"},
+                     {"date": "2026-09-10", "change_pct": "+0.85%"}],
+        }}}
+        self.assertEqual(SERVER.index_latest_date(payload), "2026-09-10")
+        self.assertEqual(SERVER._index_latest_change_pct(payload["indices"]["SHCI"]), 0.85)
 
     def test_rotation_context_aggregation(self):
         """测试 get_rotation_context 聚合资金、指数、广度趋势与主线板块量价（5 区块契约）。"""
@@ -515,8 +604,14 @@ class MCPContextToolsTest(unittest.TestCase):
         }
         with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
              patch.object(SERVER, "fetch_market_sentiment", side_effect=TimeoutError("sentiment net timeout")), \
-             patch.object(SERVER, "fetch_market_breadth", return_value={"data_status": "ok", "red_rate": "55%"}), \
-             patch.object(SERVER, "fetch_sector_fund_flow", return_value={"data_status": "ok", "rankings": []}), \
+             patch.object(SERVER, "fetch_market_breadth", return_value={
+                 "data_status": "ok",
+                 "latest_exact_snapshot": {"date": "2026-09-10", "red_rate": "55.00%", "median_pct": 0.2},
+                 "days_window": [{"date": "2026-09-10", "red_rate": "55.00%", "breadth_precision": "exact"}],
+             }), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value={
+                 "data_status": "ok", "top_inflow_sectors": [], "top_gainer_sectors": [], "top_outflow_sectors": [],
+             }), \
              patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "ok"}), \
              patch.object(SERVER, "fetch_longhubang_detail", return_value={"data_status": "ok"}):
 

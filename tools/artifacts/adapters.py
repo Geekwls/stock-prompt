@@ -29,12 +29,18 @@ def _digest(*parts):
 
 def _common(record, artifact_type, snapshot_suffix, formula_version):
     trading_date = str(record.get("date") or str(record.get("as_of", ""))[:10] or "")[:10]
-    return {
+    # as_of 语义是「数据时点」：显式传入时优先于写入时刻（recorded_at）。
+    as_of = str(record.get("as_of") or record.get("recorded_at") or record.get("created_at") or trading_date)
+    gate_inputs_missing = [
+        key for key in ("data_status", "coverage", "coverage_band")
+        if record.get(key) in (None, "")
+    ]
+    payload = {
         "artifact_type": artifact_type,
         "schema_version": "1.0",
         "snapshot_id": f"{artifact_type}-{trading_date}-{snapshot_suffix}",
         "trading_date": trading_date,
-        "as_of": str(record.get("recorded_at") or record.get("as_of") or trading_date),
+        "as_of": as_of,
         "data_status": normalize_data_status(record.get("data_status")),
         "coverage": coverage_percent(record),
         "coverage_band": normalize_coverage_band(record.get("coverage_band")),
@@ -44,6 +50,15 @@ def _common(record, artifact_type, snapshot_suffix, formula_version):
         "status": "complete" if allow_precise_values(record) else "degraded",
         "source_kind": "dual_write",
     }
+    if gate_inputs_missing:
+        # 区分「真实数据降级」与「调用方没传门禁字段」，避免下游把两者混为一谈。
+        payload["gate_inputs_missing"] = sorted(gate_inputs_missing)
+        payload["gate_note"] = (
+            "台账记录未携带完整门禁字段（data_status/coverage/coverage_band），"
+            "status=degraded 属于字段缺失而非已核验的数据降级；"
+            "请用 eval result/record-daily 的 --coverage/--coverage-band/--data-status 补齐后重写"
+        )
+    return payload
 
 
 def _top_sectors(record):

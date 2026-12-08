@@ -113,6 +113,21 @@ def record_metadata(args, formula_default):
     }
 
 
+def gate_metadata(args):
+    """数据门禁字段：coverage / coverage_band / data_status / as_of。
+
+    历史实现只有 `record`（盘前）写入这些字段，`result` / `record-daily` 既不写也没有
+    CLI 入口，导致 close_actual / daily_score Artifact 经 `allow_precise_values` 恒为
+    `data_status=unavailable, coverage=N/A, status=degraded`，门禁 100% 误报降级。
+    """
+    payload = {}
+    for key in ("coverage", "coverage_band", "data_status", "as_of"):
+        value = getattr(args, key, None)
+        if value not in (None, ""):
+            payload[key] = value
+    return payload
+
+
 def read_records(path):
     records = []
     if not os.path.exists(path):
@@ -313,6 +328,11 @@ def cmd_record(args):
         "coverage_band": getattr(args, "coverage_band", None),
         "data_status": getattr(args, "data_status", None),
         "volatility_band": getattr(args, "volatility_band", None),
+        # 历史实现只写 coverage_band / data_status，缺 coverage 时镜像出的 prediction /
+        # auction Artifact 恒为 coverage=N/A + status=degraded，概率与机会分被全部抑制，
+        # evaluate_prediction / view_calibration 在 Artifact 路径上从未跑通。
+        **({"coverage": args.coverage} if getattr(args, "coverage", None) not in (None, "") else {}),
+        **({"as_of": args.as_of} if getattr(args, "as_of", None) not in (None, "") else {}),
     }
     rec.update(revision_metadata(previous, f"{args.date}-{phase}-prediction"))
     if previous:
@@ -398,11 +418,16 @@ def enforce_strict_artifacts(args, outcome):
 
 
 
-def _require_trading_date(date_str, purpose="记录", args=None):
-    """通用门禁：目标日期必须是 A 股交易日 (复用交易日历, 禁止心算日历)。"""
+def _require_trading_date(date_str, purpose="记录", args=None, phase="close_review"):
+    """通用门禁：目标日期必须是 A 股交易日，且写入时刻落在阶段窗口内。
+
+    `result` / `record-daily` 历史实现传 `phase="result"`，而 PHASE_WINDOWS 没有该键，
+    等于 15:00 收盘门禁从未生效（10:00 也能把盘中快照写进收盘台账）。现统一传
+    `close_review`。
+    """
     from trading_calendar import validate_record_date
     ok, message = _call_validate_record_date(
-        validate_record_date, date_str, "result",
+        validate_record_date, date_str, phase,
         backfill=getattr(args, "backfill", False) if args is not None else False,
     )
     if not ok:
@@ -423,7 +448,9 @@ def cmd_result(args):
         "actual_state": zatr_to_state(args.z_atr),
         "top_sectors": [s.strip() for s in args.top_sectors.split(",") if s.strip()],
         "created_at": datetime.now().astimezone().isoformat(timespec="seconds"),
+        "recorded_at": datetime.now().astimezone().isoformat(timespec="seconds"),
     }
+    rec.update(gate_metadata(args))
     rec.update(revision_metadata(previous, f"{args.date}-result"))
     if previous:
         rec["revision_reason"] = args.revision_reason
@@ -541,6 +568,8 @@ def cmd_record_daily(args):
     existing = {item["date"]: item for item in load_daily_ledger(args.daily_ledger)}.get(args.date, {})
     rec = dict(existing)
     rec.update({"type": "daily_review", "date": args.date, "created_at": datetime.now().strftime("%Y-%m-%d %H:%M")})
+    rec["recorded_at"] = datetime.now().astimezone().isoformat(timespec="seconds")
+    rec.update(gate_metadata(args))
     rec.update(record_metadata(args, DAILY_FORMULA_VERSION))
     rec.update({k: round(v, 2) for k, v in metrics.items() if v is not None})
     if mainline_sector:
@@ -1204,6 +1233,16 @@ def cmd_migrate(args):
     return sum(migrate_ledger(path) for path in targets)
 
 
+def _add_gate_arguments(parser):
+    """为 result / record-daily 补齐数据门禁字段入口（Artifact 双写与下游读取依赖）。"""
+    parser.add_argument("--coverage", help="数据覆盖率，如 85%% 或 85（写入 Artifact 门禁）")
+    parser.add_argument("--coverage-band", choices=("high", "medium", "low", "insufficient"),
+                        help="证据覆盖率分组")
+    parser.add_argument("--data-status", choices=("ok", "partial", "unavailable"),
+                        help="数据状态（与 tools.data_gate 口径一致）")
+    parser.add_argument("--as-of", dest="as_of", help="数据时点，如 '2026-12-08 15:00 +08:00'（缺省用写入时刻）")
+
+
 def main():
     parser = argparse.ArgumentParser(description="评估台账：record / result / report / record-daily / report-daily")
     parser.add_argument("--ledger", default=None, help=f"台账文件路径 (默认 {default_ledger()}，固定不随目录漂移)")
@@ -1229,8 +1268,11 @@ def main():
     p_rec.add_argument("--source-snapshot", help="关联的来源快照或 Handoff ID")
     p_rec.add_argument("--market-phase", choices=("preopen", "auction"), default="preopen", help="预测阶段")
     p_rec.add_argument("--coverage-band", choices=("high", "medium", "low", "insufficient"), help="证据覆盖率分组")
+    p_rec.add_argument("--coverage", help="数据覆盖率，如 85%% 或 85（Artifact 门禁必需；缺省会导致概率被抑制）")
+    p_rec.add_argument("--as-of", dest="as_of", help="数据时点，如 'YYYY-MM-DD 08:30 +08:00'（缺省用写入时刻）")
     p_rec.add_argument("--volatility-band", choices=("low", "normal", "high"), help="波动率分组")
-    p_rec.add_argument("--data-status", choices=("ok", "partial", "degraded"), help="数据状态分组")
+    p_rec.add_argument("--data-status", choices=("ok", "partial", "unavailable", "degraded"),
+                       help="数据状态分组（Artifact 门禁只认 ok/partial/unavailable，degraded 会被归一为 unavailable）")
     p_rec.add_argument("--revise", action="store_true", help="显式追加修订，不覆盖原预测")
     p_rec.add_argument("--revision-reason", help="修订原因；--revise 时必填")
     p_rec.add_argument("--normalize-probabilities", action="store_true",
@@ -1261,6 +1303,7 @@ def main():
     p_res.add_argument("--revision-reason", help="结果修订原因；--revise 时必填")
     p_res.add_argument("--backfill", action="store_true",
                        help="显式补录历史日期；放行时段门禁，仍须为有效交易日")
+    _add_gate_arguments(p_res)
     p_res.add_argument("--strict-artifacts", action="store_true",
                        help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_res.set_defaults(func=cmd_result)
@@ -1321,6 +1364,7 @@ def main():
     p_drec.add_argument("--source-snapshot", help="关联的来源快照或 Handoff ID")
     p_drec.add_argument("--backfill", action="store_true",
                         help="显式补录历史日期；放行时段门禁，仍须为有效交易日")
+    _add_gate_arguments(p_drec)
     p_drec.add_argument("--strict-artifacts", action="store_true",
                         help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
     p_drec.set_defaults(func=cmd_record_daily)

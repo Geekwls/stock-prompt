@@ -26,7 +26,10 @@ if str(Path(__file__).resolve().parent) not in sys.path:
 SCHEMA_VERSION = "1.0"
 REPORT_TYPES = {"prediction", "daily", "rotation", "stock"}
 CONFIDENCE_LEVELS = {"高", "中", "低", "数据不足"}
-TRIGGER_STATUSES = {"pending", "confirmed", "failed", "expired", "unverifiable"}
+# 触发器状态：pending/confirmed/failed/expired/unverifiable 为契约枚举；
+# abandoned/stop_loss 是 reconcile_watchlist_triggers 的核销输出（达标执行/失效放弃/破位止损），
+# 历史实现两套枚举互不相通，market-prediction 核销后写回 Handoff 会被直接拒绝。
+TRIGGER_STATUSES = {"pending", "confirmed", "failed", "expired", "unverifiable", "abandoned", "stop_loss"}
 HANDOFF_STATUSES = {"complete", "partial", "degraded", "failed", "emitted_only"}
 REGIME_NAMESPACES = {"market-s0-s6", "rotation-state-1-4", "stock-structure", "not-applicable"}
 REPORT_TYPE_ALIASES = {"close_review": "daily"}
@@ -35,6 +38,13 @@ REQUIRED_FIELDS = (
     "report_type", "as_of", "source_count", "coverage", "scored_weight",
     "confidence", "market_regime", "primary_sectors", "watchlist",
     "risk_flags", "next_triggers",
+)
+# Artifact 门禁字段的规范取值（与 tools.data_gate 一致）；写入路径校验，读取路径保持宽松。
+GATE_DATA_STATUS = {"ok", "partial", "unavailable"}
+GATE_COVERAGE_BANDS = {"high", "medium", "low", "insufficient"}
+REVIEW_DELTA_FIELDS = (
+    "previous_snapshot_id", "changed_facts", "conclusion_delta",
+    "confirmed_hypotheses", "invalidated_hypotheses", "unchanged_but_important",
 )
 
 
@@ -126,7 +136,13 @@ def parse_trading_date(value):
     return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
 
 
-def validate_handoff(payload):
+def validate_handoff(payload, *, require_review_delta=False):
+    """校验交接摘要。
+
+    `require_review_delta=True` 只在**写入路径**（prepare_handoff）对 daily 生效：
+    公共契约要求每份复盘核验旧结论并输出 `review_delta`。读取路径保持宽松，避免
+    历史 Handoff（无 review_delta）被判为无效而读不到。
+    """
     payload = normalize_handoff_aliases(payload)
     errors = []
     if not isinstance(payload, dict):
@@ -181,8 +197,20 @@ def validate_handoff(payload):
                 errors.append(f"next_triggers[{index}].{field} 必须是非空字符串")
         if trigger.get("status") not in TRIGGER_STATUSES:
             errors.append(f"next_triggers[{index}].status 不在允许枚举内")
+    if require_review_delta:
+        # 写入路径：门禁字段取值必须规范，否则镜像 Artifact 会被归一为 unavailable / unknown。
+        if payload.get("data_status") is not None and payload["data_status"] not in GATE_DATA_STATUS:
+            errors.append(f"data_status 必须是 {'/'.join(sorted(GATE_DATA_STATUS))} 之一")
+        if payload.get("coverage_band") is not None and payload["coverage_band"] not in GATE_COVERAGE_BANDS:
+            errors.append(f"coverage_band 必须是 {'/'.join(sorted(GATE_COVERAGE_BANDS))} 之一")
     if "review_delta" in payload and not isinstance(payload["review_delta"], dict):
         errors.append("review_delta 必须是对象")
+    elif isinstance(payload.get("review_delta"), dict):
+        missing_delta = [field for field in REVIEW_DELTA_FIELDS if field not in payload["review_delta"]]
+        if missing_delta:
+            errors.append("review_delta 缺少字段: " + ", ".join(missing_delta))
+    if require_review_delta and payload.get("report_type") == "daily" and "review_delta" not in payload:
+        errors.append("daily 交接必须提供 review_delta（首次基准时 previous_snapshot_id 为 null）")
     if "inherited_from" in payload and not isinstance(payload["inherited_from"], list):
         errors.append("inherited_from 必须是数组")
     return errors
@@ -196,7 +224,14 @@ def load_json(path=None, from_stdin=False):
     return json.loads(Path(path).read_text(encoding="utf-8"))
 
 
-def prepare_handoff(payload, model_version=None):
+def prepare_handoff(payload, model_version=None, allow_backfill=False):
+    """校验并补齐交接摘要（写入路径）。
+
+    写入路径比读取路径多三道门禁：
+    1. 所有 report_type 的 `trading_date` 必须是 A 股交易日（公共契约要求；历史实现只校验 prediction）；
+    2. daily 的完整收盘交接必须落在 15:00 之后（`status=partial` 的盘中快照不受限）；
+    3. daily 必须携带 `review_delta`（连续复盘与判断审计）。
+    """
     prepared = normalize_handoff_aliases(payload)
     trading_date = parse_trading_date(prepared.get("trading_date") or prepared.get("as_of"))
     if prepared.get("report_type") == "prediction":
@@ -216,6 +251,25 @@ def prepare_handoff(payload, model_version=None):
                 f"预测 trading_date 自动顺延至 {derived.isoformat()}"
             )
             trading_date = derived
+    else:
+        from trading_calendar import is_trading_day, validate_record_date, weekday_cn
+        _, closed, _ = load_calendar(find_calendar())
+        if not is_trading_day(trading_date, closed):
+            raise ValueError(
+                f"{prepared.get('report_type')} 交接的 trading_date {trading_date.isoformat()} "
+                f"不是 A 股交易日（{weekday_cn(trading_date)}）；请以 scripts/trading_calendar.py 推算"
+            )
+        if prepared.get("report_type") == "daily" and prepared.get("status") != "partial":
+            ok, message = validate_record_date(
+                trading_date.isoformat(), "close_review",
+                current_time=datetime.now().astimezone().isoformat(),
+                allow_backfill=bool(allow_backfill),
+            )
+            if not ok:
+                raise ValueError(
+                    f"daily 收盘交接未通过时段门禁: {message}；"
+                    f"盘中快照请标 status=partial，历史补录请显式传 --allow-backfill"
+                )
     prepared.setdefault("schema_version", SCHEMA_VERSION)
     prepared.setdefault("model_version", model_version or discover_model_version())
     prepared.setdefault("created_at", datetime.now().astimezone().isoformat(timespec="seconds"))
@@ -226,7 +280,7 @@ def prepare_handoff(payload, model_version=None):
         "snapshot_id",
         f"{trading_date.isoformat()}-{prepared.get('report_type', 'unknown')}-{subject_token}-{datetime.now().strftime('%H%M%S%f')}",
     )
-    errors = validate_handoff(prepared)
+    errors = validate_handoff(prepared, require_review_delta=True)
     if errors:
         raise ValueError("；".join(errors))
     return prepared
@@ -407,6 +461,8 @@ def main():
     source.add_argument("--input")
     source.add_argument("--stdin", action="store_true")
     write.add_argument("--model-version")
+    write.add_argument("--allow-backfill", action="store_true",
+                       help="显式放行 daily 交接的 15:00 时段门禁（历史补录用；交易日门禁仍生效）")
     write.add_argument("--strict-artifacts", action="store_true",
                        help="Artifact 双写失败时以非零退出码暴露（默认仅告警并落地状态）")
 
@@ -427,7 +483,8 @@ def main():
     args = parser.parse_args()
     root = state_root(args.state_dir)
     if args.command == "write":
-        payload = prepare_handoff(load_json(args.input, args.stdin), args.model_version)
+        payload = prepare_handoff(load_json(args.input, args.stdin), args.model_version,
+                                  allow_backfill=getattr(args, "allow_backfill", False))
         print(atomic_write(payload, root))
         if payload.get("report_type") in ("rotation", "stock"):
             outcome = dual_write_artifact(payload, state_dir=root)

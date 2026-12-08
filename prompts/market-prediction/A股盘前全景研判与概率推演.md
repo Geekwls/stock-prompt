@@ -24,7 +24,8 @@
 - **禁止心算日期、星期与交易日**：所有日期字段（`as_of`、`trading_date`、目标交易日、相对时间词）必须以系统时钟与交易日历工具的输出为准——优先执行 `python scripts/trading_calendar.py today`（输出日期、星期、前后交易日）；运行环境只提供日期不含星期时，必须先用日历工具确认星期，不得自行推算。
 - 报告中的相对时间词（今天/明天/上周五/近5日）首次出现必须括注绝对日期与星期（如"明天（2026-11-16 星期一）"）。
 - 首屏摘要卡必须输出**时间基准行**（日期 + 星期 + 目标交易日），由日历工具生成，不得手写。
-- 台账与 Artifact 落盘强制交易日一致性校验（`eval record` / `handoff write` 内置门禁）：目标日期必须是有效交易日；盘前/竞价类预测的"未来日期"必须等于日历推算的下一交易日；预测类 Handoff 的 `trading_date` 落在周末/节假日时自动顺延至下一交易日并注明派生来源。校验失败拒绝写入并输出 `[BLOCKED]`，不得静默落盘。
+- 台账与 Artifact 落盘强制交易日一致性校验（`eval record` / `eval result` / `eval record-daily` / `handoff write` 内置门禁）：目标日期必须是有效交易日；盘前/竞价类预测的"未来日期"必须等于日历推算的下一交易日；预测类 Handoff 的 `trading_date` 落在周末/节假日时自动顺延至下一交易日并注明派生来源；daily / rotation / stock 交接落在非交易日一律拒绝。校验失败拒绝写入并输出 `[BLOCKED]`，不得静默落盘。
+- 阶段时段窗口（`preopen` 08:30-09:25 / `auction` 09:25-09:30 / `intraday` 09:30-15:00 / `close_review` 15:00 及以后）**只约束当日写入**；补录历史交易日不受当前钟点限制。`rotation` 不做时段校验。台账、UI 事件路由与 Agent 路由三处必须同源（`scripts/trading_calendar.PHASE_WINDOWS`）。
 
 ## MCP 与结构化公开数据协议
 
@@ -47,6 +48,7 @@ Scored Weight = 实际参与评分的原始权重
 
 各 Skill 必须明确自己的计划证据组和权重。不得只按“找到几个字段”计算覆盖率，也不得把 N/A 作为 0 分或中性分。
 
+- 覆盖率与数据状态必须随结论一起落盘：`eval result` / `eval record-daily` 需显式传 `--coverage` / `--coverage-band` / `--data-status` / `--as-of`，否则镜像 Artifact 恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」。
 - `>=85%`：允许完整评分；高置信仍需证据一致。
 - `70%–84%`：允许条件化评分，置信度最高为“中”。
 - `50%–69%`：只输出条件判断，不输出精确概率、综合分或个性化风险暴露。
@@ -65,7 +67,7 @@ Scored Weight = 实际参与评分的原始权重
 
 存在前序交接时，报告必须先核验旧结论，而不是重新生成一份互不相干的快照。第一屏在核心结论后输出：较上次变化、此前假设的确认/失效状态、结论变化原因、仍未变化但重要的风险。没有前序快照时明确标记“首次基准”，不得虚构变化。
 
-交接中的 `review_delta` 使用 `previous_snapshot_id`、`changed_facts`、`conclusion_delta`、`confirmed_hypotheses`、`invalidated_hypotheses`、`unchanged_but_important` 六组字段。`next_triggers` 新生成时优先使用结构化对象，至少包含 `id`、`condition`、`status=pending`，可计算时补充 `metric`、`operator`、`threshold`、`deadline` 以及触发/失败后果。读取旧字符串触发器时保持兼容；下一份复盘必须将旧触发器更新为 `confirmed / failed / expired / unverifiable` 之一并回指证据。
+交接中的 `review_delta` 使用 `previous_snapshot_id`、`changed_facts`、`conclusion_delta`、`confirmed_hypotheses`、`invalidated_hypotheses`、`unchanged_but_important` 六组字段；**daily 交接写入时必填**（首次基准 `previous_snapshot_id` 为 `null`），读取历史文件保持宽松。`next_triggers` 新生成时优先使用结构化对象，至少包含 `id`、`condition`、`status=pending`，可计算时补充 `metric`、`operator`、`threshold`、`deadline` 以及触发/失败后果。触发器状态枚举为 `pending / confirmed / failed / expired / unverifiable / abandoned / stop_loss`（后两者是 `reconcile_watchlist_triggers` 的核销输出：失效放弃 / 破位止损）。读取旧字符串触发器时保持兼容；下一份复盘必须将旧触发器更新为上述状态之一并回指证据。
 
 状态持久化默认不得保存账户、仓位和成本等敏感信息；确需保存必须取得用户明确授权。状态目录和文件分别使用仅用户可访问的权限。
 
@@ -84,9 +86,10 @@ Scored Weight = 实际参与评分的原始权重
 - 每个 Artifact 至少包含 `artifact_type`、`schema_version`、`snapshot_id`、`trading_date`、`as_of`、`data_status`、`coverage`、`evidence_ids`、`formula_version` 和 `status`；具体字段以 `contracts/artifacts/*.schema.json` 为准。
 - 可执行脚本时，先用 `artifact_store.py validate --input <file>` 校验，再用 `save` 不可变落盘；同一 `snapshot_id` 禁止覆盖。无法执行或写入失败时，报告仍完成，并标记 `artifact_status=emitted_only|failed`。
 - ATR 三态、贝叶斯后验、机会分、资金延续、SEI、RS、赔率与评估指标在计算工具可用时必须调用当前 Skill `scripts/calculate.py`，不得由模型重新发明公式。工具不可用时仍允许 Skill 独立完成报告，但必须沿用本 Skill 明示公式、披露 `calculation_status=manual_fallback`，并在输入不完整时输出 `N/A`。
-- 计算结果必须保留 `formula_version`、`input_snapshot_id`、`missing` 与 `status`；盘前机会函数（Opportunity）若 `missing` 包含 `direction`，说明核心方向概率缺失或非法，其数值仅为残缺偏置分（`status=partial`），严禁直接作为正式机会评分引用；主线衰竭指数（SEI）支持客观推导模式（`derivation=objective`），基于缩量天数、背离比率、断板率、炸板率、成交占比与低位扩散比率自动推导；涉及比例类参数（`divergence_ratio`、`relay_failed_ratio`、`break_rate`、`sector_turnover_share`、`low_position_spillover`），统一推荐传入 `0–1` 标准小数（如 1% 传 `0.01`）或显式百分比字符串（如 `'1%'`、`'12%'`），严禁对 1% 传入裸数值 `1` 或 `1.0`（系统强制抛出 ValueError 拦截 100 倍歧义）；连板梯队必须经过 `calculate_ladder_health` 审计，最高板 $\ge 4$ 且断层 $\ge 2$ 时强制输出 `isolated_leader_risk` 孤桩龙头风险；存量博弈下领涨主线成交额占比 $\ge 8\%$ 且流出板块平均跌幅 $> 1.5\%$ 时由 `calculate_sector_cannibalization` 触发 `siphon_extreme` 存量吸血极化预警；盘中快照模式（09:30–15:00）须遵循 10:00 分水岭规则，早盘 10:00 前板块脉冲标为 `early_morning_impulse`，需经分时均线站稳方确认为日内强势；威科夫计算只输出量价特征，结构阶段和竞争假设仍由模型结合证据裁决。
+- 计算结果必须保留 `formula_version`、`input_snapshot_id`、`missing` 与 `status`；盘前机会函数（Opportunity）若 `missing` 包含 `direction`，说明核心方向概率缺失或非法，其数值仅为残缺偏置分（`status=partial`），严禁直接作为正式机会评分引用；主线衰竭指数（SEI）支持客观推导模式（`derivation=objective`），基于缩量天数、背离比率、断板率、炸板率、成交占比与低位扩散比率自动推导；涉及比例类参数（`divergence_ratio`、`relay_failed_ratio`、`break_rate`、`sector_turnover_share`、`low_position_spillover`），统一推荐传入 `0–1` 标准小数（如 1% 传 `0.01`）或显式百分比字符串（如 `'1%'`、`'12%'`），严禁对 1% 传入裸数值 `1` 或 `1.0`（系统强制抛出 ValueError 拦截 100 倍歧义）；情绪五项分必须先经 `calculate_sentiment_subscores` 把原始指标映射为 0–100 分项（映射表固化在函数内，报告不得自行发明分档），再交给 `calculate_market_sentiment_score`；假阳线诱多必须由 `calculate_fake_positive_candle` 确定性判定（`close > previous_close` 且 `close < open`，回落幅度与实体跌幅均按占昨收百分比），其 `is_fake_positive_trap` / `intraday_pullback_pct` 透传 `calculate_market_divergence_index`；`calculate_market_divergence_index` 的 `index_pct` / `breadth_ratio` / `median_pct` 与 `calculate_market_sentiment_score` 的 `divergence_penalty` / `divergence_cap` 均为**必填**，缺任一即 `N/A`，不得用默认值产出「无撕裂 / 未扣分」的结论；`calculate_tactical_position_budget` 的 `sentiment_total` / `market_regime`（S0–S6）/ `divergence_level` 必填，`short_term_veto` 为真时单票先锋额度归零；连板梯队必须经过 `calculate_ladder_health` 审计（兼容 MCP 的 `[{"height": "N 连板", "count": n}]` 形状），最高板 $\ge 4$ 且断层 $\ge 2$ 时强制输出 `isolated_leader_risk` 孤桩龙头风险；收盘机会分用 `calculate_opportunity_score(mode="close")`，`mainline_quality` 取主线 `seal_quality_q`（触板 <3 家为 `null` 时不得用全市场炸板率替代）；存量博弈下领涨主线成交额占比 $\ge 8\%$ 且流出板块平均跌幅 $> 1.5\%$ 时由 `calculate_sector_cannibalization` 触发 `siphon_extreme` 存量吸血极化预警；盘中快照模式（09:30–15:00）须遵循 10:00 分水岭规则，早盘 10:00 前板块脉冲标为 `early_morning_impulse`，需经分时均线站稳方确认为日内强势；威科夫计算只输出量价特征，结构阶段和竞争假设仍由模型结合证据裁决。
 
-报告末尾输出可复用的交接摘要；没有对应内容时使用空数组或 `N/A`，不得补造：
+报告末尾输出可复用的交接摘要；没有对应内容时使用空数组或 `N/A`，不得补造。
+`data_status` 与 `coverage_band` 是 Artifact 门禁字段：缺失时镜像出的 rotation / stock_diagnostic Artifact 会恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」，因此**每份交接都必须显式给出**（写入路径会校验取值）：
 
 ```json
 {
@@ -95,6 +98,8 @@ Scored Weight = 实际参与评分的原始权重
   "source_count": 0,
   "coverage": "0%",
   "scored_weight": "0%",
+  "data_status": "ok | partial | unavailable",
+  "coverage_band": "high | medium | low | insufficient",
   "confidence": "高 | 中 | 低 | 数据不足",
   "regime_namespace": "market-s0-s6 | rotation-state-1-4 | stock-structure | not-applicable",
   "market_regime": "N/A",
@@ -277,6 +282,8 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
   "source_count": 0,
   "coverage": "0%",
   "scored_weight": "0%",
+  "data_status": "ok | partial | unavailable",
+  "coverage_band": "high | medium | low | insufficient",
   "confidence": "高 | 中 | 低 | 数据不足",
   "regime_namespace": "market-s0-s6",
   "market_regime": "S2",

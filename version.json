@@ -1,8 +1,8 @@
 {
-  "latest": "8.1.5",
+  "latest": "8.1.6",
   "channel": "stable",
-  "release_date": "2026-12-02",
+  "release_date": "2026-12-08",
   "repo": "Geekwls/stock-prompt",
-  "release_url": "https://github.com/Geekwls/stock-prompt/releases/tag/v8.1.5",
+  "release_url": "https://github.com/Geekwls/stock-prompt/releases/tag/v8.1.6",
   "changelog_url": "https://github.com/Geekwls/stock-prompt/blob/main/CHANGELOG.md"
 }

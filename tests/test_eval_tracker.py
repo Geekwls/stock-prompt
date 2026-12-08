@@ -663,7 +663,7 @@ class BackfillGateTest(unittest.TestCase):
                 with redirect_stdout(io.StringIO()):
                     TRACKER.cmd_result(result_args)
                     TRACKER.cmd_record_daily(daily_args)
-            self.assertEqual([call["phase"] for call in calls], ["result", "result"])
+            self.assertEqual([call["phase"] for call in calls], ["close_review", "close_review"])
             self.assertTrue(all(call["allow_backfill"] is True for call in calls))
             self.assertTrue(all(call["current_time"] for call in calls))
 

@@ -22,6 +22,7 @@ EXPLICIT_OPERATIONS = {
     "filter_intraday_impulse",
     "map_capital_seesaw_matrix",
     "map_exhaustion_to_lifecycle",
+    "normalize_ladder_distribution",
     "reconcile_watchlist_triggers",
     "resolve_rotation_timeframe",
     "resolve_stock_data_mode",

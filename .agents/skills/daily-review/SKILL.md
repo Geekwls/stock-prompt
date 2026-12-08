@@ -1,7 +1,7 @@
 ---
 name: daily-review
 description: >-
-  用于A股交易日收盘后的每日复盘，或盘中大盘走势与板块异动快照；分析市场情绪、主线板块、产业链共振、资金延续及龙头中军状态。不适用于盘前预测或近5日轮动复盘。
+  用于A股交易日收盘后的每日复盘，或盘中大盘走势与板块异动快照；分析市场情绪与二八撕裂、极端大面防爆雷、主线生命周期、连板梯队、资金延续与龙头中军状态，并产出次日实战候选作战池。不适用于盘前预测或近5日轮动复盘。
 ---
 
 # A股每日复盘与实战作战发起引擎
@@ -36,6 +36,14 @@ description: >-
 1. **时间锚定**：收盘复盘以最近已收盘交易日（T日 15:00 完场数据）为基准。交易日 09:30–15:00 的大盘走势或板块异动请求使用“盘中快照模式”：`as_of` 标注盘中时点，`status` 为 `partial`，数据不强制向收盘评估台账落盘；待 15:00 完场后再做确定性回测。
 2. **工具调用路由**：收盘模式优先调用 MCP `get_close_review_context`。盘中模式改用原子接口获取快照。未注册 MCP 时平滑降级为定向搜网。具体调用配方见 `references/tool-recipes.md`。
 3. **覆盖率审计**：计算 `Data Coverage`，覆盖率低于 70% 时只输出定性观察，不输出精确评分或个性化风险暴露。
+4. **日期一致性门禁（禁止跨日拼接）**：`get_close_review_context` 的 `date_str` 只对情绪 / 连板天梯 / 龙虎榜 / 板块封板质量生效；指数、全市场广度与板块资金流网关没有历史日期参数，永远返回最新交易日。请求日期与子块真实日期不一致或无法核验时，该子块会被**按缺失处理**并写入 `missing` / `conflicts` / `date_consistency`。因此：
+   - 复盘「最近已收盘交易日」时可传 `date_str`，也可省略；
+   - 复盘更早的历史日期时，指数 / 广度 / 资金流必然缺失，二八撕裂与资金延续审计不可执行，必须按覆盖率降级为定性结论，**严禁把最新交易日数据当作历史日数据拼接**。
+5. **收盘证据包新增确定性块**（直接消费，不要重新心算）：
+   - `index_candle_audit.SHCI`：由 `calculate_fake_positive_candle` 算出的假阳线与日内回落幅度；
+   - `divergence_inputs`：`calculate_market_divergence_index` 的全部入参（`index_pct` / `breadth_ratio` / `median_pct` / `fake_positive_trap` / `intraday_pullback_pct`）；
+   - `sentiment.extreme_loss_inputs`：跌停家数、跌停封单总额、单只最大封单与核按钮近似家数；
+   - `top_gainer_sectors` / `top_outflow_sectors` / `mainline_limit_quality_basis`：领涨榜、流出榜与封板质量取样口径。
 
 ---
 
@@ -45,16 +53,23 @@ description: >-
 
 ### 1. 全市场情绪总分与二八撕裂审计
 $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) + \text{连板晋级率}(20) + \text{炸板率得分}(20) + \text{两市成交量能}(15)$$
+- **分项映射必须走纯函数**：先调用 `calculate_sentiment_subscores(up_ratio, premium, promotion, break_rate, volume_dev)` 得到五个 0–100 分项（映射表固化在函数内，报告不得自行发明分档），再调用 `calculate_market_sentiment_score(...)`。映射口径：
+  - `breadth_score` = 红盘率；`limit_score` = 50 + 昨涨停溢价超额% × 10；`ladder_score` = 晋级率 / 80 × 100；`blown_score` = 100 − 全市场炸板率% × 2；`amount_score` = 50 + 量能偏离% × 2.5。
+  - 昨涨停溢价与连板晋级率在公开网关没有直接接口：取不到就留 `None`（分项缺失会拉低 `scored_weight`，覆盖率 <70% 时总分直接 `N/A`），**严禁估算**。
 - **缩量封顶**：缩量上涨情绪总分强制封顶 60 分；
 - **二八撕裂与假阳线审计 (`calculate_market_divergence_index`)**：
+  - 入参 `index_pct` / `breadth_ratio` / `median_pct` **必填**（缺任一即 `N/A`）；优先直接透传证据包的 `divergence_inputs`。
   - 若指数收涨但红盘率 $\le 35\%$ 或中位数 $\le -1.0\%$，判定为 `extreme_polarization`（权重护盘掩护出货），情绪分扣减 20 分并封顶 60 分；
-  - 若指数收假阳大阴线（日内回落 $\ge 1.5$ 点或假阳实体），判定为 `fake_positive_trap`（假阳线诱多），情绪分扣减 15 分并封顶 60 分。
-  - **强制回灌**：撕裂指数输出的 `score_penalty` / `cap_applied`（同义键 `divergence_penalty` / `divergence_cap`）必须原样传入 `calculate_market_sentiment_score(divergence_penalty=..., divergence_cap=...)`。报告与台账中的情绪总分只能是回灌扣分后的最终值；**严禁只展示撕裂提示而总分仍按未扣分的原始加权分输出**。回灌后总分必须 $\le 60$（撕裂封顶为真时）。撕裂判定用 `--market-divergence-type` 记录，中军/龙头背离用 `--divergence-type` 记录，两者不得混用。
+  - 假阳线诱多由 `calculate_fake_positive_candle(open, high, low, close, previous_close)` 确定性判定：`close > previous_close` 且 `close < open`（收红实体阴），且自日内高点回落 $\ge 1.5\%$ 或实体跌幅 $\ge 0.5\%$（**占昨收百分比**，不再是「点」）。把输出的 `is_fake_positive_trap` / `intraday_pullback_pct` 透传给撕裂指数；两者都缺时函数返回 `trap_unverified=true` 与 `status=partial`，不得据此断言「无诱多」。
+  - **强制回灌**：`divergence_penalty` / `divergence_cap` 是 `calculate_market_sentiment_score` 的**必填参数**（缺任一即 `N/A`），必须原样透传撕裂指数的 `score_penalty` / `cap_applied`。报告与台账中的情绪总分只能是回灌扣分后的最终值；**严禁只展示撕裂提示而总分仍按未扣分的原始加权分输出**。回灌后总分必须 $\le 60$（撕裂封顶为真时）。撕裂判定用 `--market-divergence-type` 记录，中军/龙头背离用 `--divergence-type` 记录，两者不得混用。
 - **极端大面与流动性踩踏防爆雷审计 (`calculate_extreme_loss_effect`)**：
-  - 统计跌停封单总金额与冲高回落大面个股数（日内最高 $\ge 5\%$ 但收盘 $\le -3\%$）；
-  - 若跌停封死金额超 30 亿或核按钮 $\ge 3$ 家，触发 `short_term_veto: true`，禁止盘前和次日追涨任何接力标的！
+  - 输入优先取证据包 `sentiment.extreme_loss_inputs`：`limit_down_count`、`limit_down_sealed_amount_yi`（跌停封单总额，亿元）、`nuclear_sealed_max_yi`、`nuclear_count_approx`（跌停池 `fbt` 以 09:25 开头近似为一字跌停，非交易所口径，须在报告中标注为近似）。
+  - 大面家数（日内最高 $\ge 5\%$ 但收盘 $\le -3\%$）需全市场分时高点，公开网关不提供：`big_face_count` 保持缺失并披露，**不得估算**。
+  - 流动性冻结证据（封单总额 / 核按钮 / 单只最大封单）全部缺失时函数返回 `N/A`，**不得输出「安全区间」**；
+  - 若跌停封死金额超 30 亿或核按钮 $\ge 3$ 家或单只封单 $\ge 8$ 亿，触发 `short_term_veto: true`，禁止盘前和次日追涨任何接力标的！
 - **次日实战全局仓位总控预算 (`calculate_tactical_position_budget`)**：
-  - 依据当前 `market_regime` 锚定基准仓位，结合二八割裂级别与大面率计算次日全局最大仓位上限与单票风险敞口。
+  - 必填 `sentiment_total`（回灌后最终分）、`market_regime`（S0–S6，非法值返回 `N/A`，不再回落 30%）、`divergence_level`（撕裂判定结果）；
+  - 建议同时传 `short_term_veto`（真时单票先锋额度归零并把总仓位压到 $\le 30\%$）与 `extreme_loss_ratio`；`extreme_loss_ratio` 口径为 `big_face_count / max(涨停家数 + 炸板家数, 1) × 100`，缺失时输出 `extreme_loss_unverified=true`，必须在报告中披露「未扣减」。
 
 ### 2. 盘中 10:00 分水岭分时脉冲拦截 (`filter_intraday_impulse`)（盘中模式专用）
 - **早盘诱多陷阱 (`early_morning_trap`)**：10:00 前快速冲高，但在回踩时跌破分时均价线（分时黄线），直接判定为诱多废票，禁止追高；
@@ -62,6 +77,9 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
 
 ### 3. 主线生命周期与连板梯队断层预警
 - 调用 `calculate_ladder_health`，最高板 $\ge 4$ 且断层 $\ge 2$ 层时强制输出 `isolated_leader_risk: 孤桩龙头` 风险旗标。
+- 该函数已兼容 MCP 的 `ladder_distribution` 生产形状（`[{"height": "4 连板", "count": 2}, ...]`），可直接把证据包 `limit_up_ladder.ladder_distribution` 透传，不必手工转成 `{层级: 家数}`。
+- 主线封板质量取 `mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`：优先涨幅榜前 2，其次主力净流入榜前 2）；触板 <3 家时 `seal_quality_q` 为 `null`，不得借用全市场炸板率。
+- **收盘机会分（台账 `--opportunity`）**：`calculate_opportunity_score(mode="close", sentiment_score=<回灌后总分>, mainline_quality=<seal_quality_q>, capital_continuity=<资金延续>, divergence_penalty=<撕裂扣分>)`；`mainline_quality` 缺失时不得用全市场炸板率替代。
 
 ---
 
@@ -70,7 +88,8 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
 收盘模式按以下结构输出完整报告（盘中快照模式只输出截至 `as_of` 已发生事实与分时脉冲审计）：
 
 1. **首屏摘要卡（必须置顶）**：
-   严格遵循公共 Agent 输出协议：结论、逻辑状态（市场状态）、当前位置（主线阶段）、置信度、覆盖率、数据状态、最大风险和下一步观察；同时附带 `next_actions`（查看证据、运行次日推演、生成报告）。
+   严格遵循公共 Agent 输出协议：结论、**时间基准行（日期 + 星期 + 目标交易日，由 `trading_calendar.py` 生成，不得手写）**、逻辑状态（市场状态）、当前位置（主线阶段）、置信度、覆盖率、数据状态、最大风险和下一步观察；同时附带 `next_actions`（查看证据、运行次日推演、生成报告）。
+   存在前序交接时，紧随结论输出**较上次变化**：此前假设的确认/失效状态、结论变化原因、仍未变化但重要的风险；没有前序快照时明确标记「首次基准」，不得虚构变化。
 2. **白话速览（第一屏，无行话）**：解答“今天盘面整体怎么样（真涨还是假阳诱多）”、“最强板块在发生什么”、“明天要防什么陷阱”。
 3. **全市场情绪温度、二八割裂与极端大面防爆雷指数**：披露五项情绪分值、二八撕裂判定、跌停封死金额与大面率、Market Regime 状态。
 4. **领涨主线与中军龙头状态机**：主力资金流向、领航龙头与容量中军表现、连板梯队健康度。
@@ -88,7 +107,10 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
    | 标的 B | 主线中军 | 容量趋势中军 | 回踩 5 日均线企稳且大单承接 | 分时均线逢低低吸 | 跌破 10 日线硬止损 |
 6. **次日盘前推演衔接矩阵**：次日 9:25 竞价高开/平开/低开的确认与证伪观测点。
 7. **数据来源与覆盖率审计**：披露数据时点、来源链接、覆盖率与参与评分权重。
-8. **跨 Skill 交接摘要 (Handoff JSON)**：输出下述 JSON，供次日 `market-prediction` 对账与穿透 `stock-analysis` 继承：
+8. **跨 Skill 交接摘要 (Handoff JSON)**：输出下述 JSON，供次日 `market-prediction` 对账与穿透 `stock-analysis` 继承。
+   - `review_delta` 为**必填**（`handoff_store.py write` 会拒绝缺失的 daily 交接）；首次基准时 `previous_snapshot_id` 写 `null`。
+   - **必须核销昨日触发器**：读取上一份 daily 交接的 `next_triggers`，逐条更新为 `confirmed / failed / expired / unverifiable`（或 `reconcile_watchlist_triggers` 输出的 `abandoned / stop_loss`）并回指证据，不得让旧触发器一直停在 `pending`。
+   - 落盘：`python scripts/stock_prompt.py handoff write --stdin`；daily 完整交接受 15:00 时段门禁约束（盘中快照请标 `status=partial`，历史补录传 `--allow-backfill`）。
 
 ```json
 {
@@ -104,6 +126,14 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
   "primary_sectors": ["领涨主线1", "领涨主线2"],
   "watchlist": ["龙头标的代码", "中军标的代码"],
   "risk_flags": ["二八撕裂预警", "高位分歧风险"],
+  "review_delta": {
+    "previous_snapshot_id": null,
+    "changed_facts": [],
+    "conclusion_delta": [],
+    "confirmed_hypotheses": [],
+    "invalidated_hypotheses": [],
+    "unchanged_but_important": []
+  },
   "next_triggers": [
     {
       "id": "TRG-0925-01",
@@ -126,7 +156,9 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
 
 ## 五、交付与台账闭环
 
-1. **台账与标准 Artifact 持久化**：盘中模式不执行收盘台账；仅在 15:00 完场数据核验后执行。
+1. **台账与标准 Artifact 持久化**：盘中模式不执行收盘台账；仅在 15:00 完场数据核验后执行。`eval result` / `eval record-daily` 现在按 `close_review` 阶段做时段门禁：**当日**写入必须在 15:00 之后（时段窗口只约束当日，补录历史日期不受当前钟点限制），非交易日一律 `[BLOCKED]`。
    - 记录收盘实际表现（自动双写 close_actual Artifact）：`python scripts/stock_prompt.py eval result --date YYYY-MM-DD --z-atr ...`。
    - 记录每日情绪与主线状态（自动双写 daily_score Artifact）：`python scripts/stock_prompt.py eval record-daily --date YYYY-MM-DD --sentiment-total ...`。
-2. **可选战报长图**：用户要求生成卡片时，调用 `python scripts/generate_report_card.py --type daily --json report.json`。
+   - **必须同时传数据门禁字段** `--coverage <x%> --coverage-band <high|medium|low|insufficient> --data-status <ok|partial|unavailable> --as-of "<数据时点>"`：不传时镜像出的 Artifact 会恒为 `data_status=unavailable / coverage=N/A / status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」。
+   - `--sentiment-total` 必须是**回灌扣分后**的最终分；`--market-divergence-type` 记录全市场撕裂判定。
+2. **可选战报长图**：用户要求生成卡片时，按 `references/report-card-example.json` 的现行 8 段结构组装 `report.json`，再调用 `python scripts/generate_report_card.py --type daily --json report.json`。校验器会复算情绪总分（分项合计 → 缩量封顶 → 撕裂扣分 → 撕裂封顶），「只展示撕裂提示而总分未扣分」会被直接拒绝。

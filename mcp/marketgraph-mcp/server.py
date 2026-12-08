@@ -18,7 +18,7 @@ import urllib.request
 import urllib.error
 import urllib.parse
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime, date
+from datetime import datetime, date, timedelta, timezone
 from pathlib import Path
 from typing import Dict, Any, List, Optional, Tuple, Callable
 
@@ -92,6 +92,16 @@ except ImportError:
     def validate_position_context(pos):
         return pos
 
+try:
+    from tools.calculations.market import calculate_fake_positive_candle
+except ImportError:
+    def calculate_fake_positive_candle(**kwargs):
+        return {
+            "value": "N/A", "formula_version": "fake-positive-candle-v1",
+            "input_snapshot_id": "N/A", "missing": ["tools_module_unavailable"],
+            "status": "unavailable",
+        }
+
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
 if hasattr(sys.stderr, 'reconfigure'):
@@ -100,6 +110,23 @@ if hasattr(sys.stderr, 'reconfigure'):
 # -----------------------------------------------------------------------------
 # 1. 基础配置与轻量内存缓存 (TTL Cache，防止频繁请求)
 # -----------------------------------------------------------------------------
+try:
+    from zoneinfo import ZoneInfo
+
+    _CN_TZ: Any = ZoneInfo("Asia/Shanghai")
+except Exception:  # noqa: BLE001  zoneinfo 数据缺失时退回固定 +08:00
+    _CN_TZ = timezone(timedelta(hours=8))
+
+
+def _now_cn() -> datetime:
+    """A 股交易时段统一时钟（Asia/Shanghai）。
+
+    历史实现用 `datetime.now()`（服务器本地时区）却在信封里硬标 `+08:00`，且用它判断
+    「是否当日」，服务器时区不是 Asia/Shanghai 时 `as_of` 与 `is_today` 都会错。
+    """
+    return datetime.now(_CN_TZ)
+
+
 def safe_float(val: Any, default: Optional[float] = 0.0) -> Optional[float]:
     try:
         if val is None or str(val).strip() == "":
@@ -166,15 +193,25 @@ def index_latest_date(index_result: Any) -> Optional[str]:
     """从 fetch_index_kline 结果取最新交易日（各指数 payload 的 date 最大值）。
 
     历史实现读取并不存在的顶层 `latest_date`，使上下文信封的 data_date 静默回落为
-    今天，任何历史查询都会被标注为当日数据。
+    今天，任何历史查询都会被标注为当日数据。生产 payload 也没有顶层 `date`，真实
+    日期在 `days[-1].date`，此处同时兼容两种形状。
     """
     if not isinstance(index_result, dict):
         return None
     indices = index_result.get("indices")
     if not isinstance(indices, dict):
         return None
-    dates = [normalize_date(item.get("date")) for item in indices.values() if isinstance(item, dict)]
-    dates = [item for item in dates if item]
+    dates = []
+    for item in indices.values():
+        if not isinstance(item, dict):
+            continue
+        candidate = item.get("date")
+        days = item.get("days")
+        if candidate is None and isinstance(days, list) and days and isinstance(days[-1], dict):
+            candidate = days[-1].get("date")
+        normalized = normalize_date(candidate)
+        if normalized:
+            dates.append(normalized)
     return max(dates) if dates else None
 
 
@@ -256,7 +293,7 @@ def fetch_stock_quote(symbol: str) -> Dict[str, Any]:
             "float_market_cap_billion": float_market_cap,
             "is_capacity_core": is_capacity_core,
             "core_role_tag": core_role_tag,
-            "as_of": parts[30] if len(parts) > 30 and len(parts[30]) >= 8 else datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "as_of": parts[30] if len(parts) > 30 and len(parts[30]) >= 8 else _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
         }
         set_cached(cache_key, res)
         return res
@@ -322,7 +359,10 @@ def fetch_index_kline(indices: Optional[List[str]] = None, count: int = 5) -> Di
                     continue
                 days.append({
                     "date": cur["date"],
+                    "open": cur["open"],
                     "close": cur["close"],
+                    "high": cur["high"],
+                    "low": cur["low"],
                     "change_pct": f"{((cur['close'] - prev_close) / prev_close * 100):+.2f}%",
                 })
             if not days:
@@ -345,6 +385,7 @@ def fetch_index_kline(indices: Optional[List[str]] = None, count: int = 5) -> Di
             def index_ma(window: int) -> Optional[float]:
                 return round(sum(closes_full[-window:]) / window, 2) if n_bars >= window else None
 
+            extreme_window = min(20, n_bars)
             payload = {
                 "name": name,
                 "ts_code": ts_code,
@@ -355,9 +396,18 @@ def fetch_index_kline(indices: Optional[List[str]] = None, count: int = 5) -> Di
                 "ma5": index_ma(5),
                 "ma20": index_ma(20),
                 "ma60": index_ma(60),
-                "high_20d": max(highs_full[-min(20, n_bars):]),
-                "low_20d": min(lows_full[-min(20, n_bars):]),
+                "high_20d": max(highs_full[-extreme_window:]),
+                "low_20d": min(lows_full[-extreme_window:]),
+                # high_20d/low_20d 只有在窗口真实达到 20 根时才是「20 日高低」；
+                # 历史实现窗口不足时仍用同名键，静默给出更短窗口的极值。
+                "extreme_window_bars": extreme_window,
+                "extreme_window_is_20d": extreme_window == 20,
+                "bars_available": n_bars,
             }
+            if extreme_window < 20:
+                payload["extreme_window_note"] = (
+                    f"high_20d/low_20d 实际为最近 {extreme_window} 根 K 线极值（请求 count={count}），不是 20 日高低"
+                )
             set_cached(cache_key, payload, ttl=600)
             result[key] = payload
         except Exception:
@@ -819,8 +869,8 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
     norm_date = normalize_date_str(date_str) if date_str else None
     if date_str and not norm_date:
         return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
-    compact_date = norm_date.replace("-", "") if norm_date else datetime.now().strftime("%Y%m%d")
-    is_today = compact_date == datetime.now().strftime("%Y%m%d")
+    compact_date = norm_date.replace("-", "") if norm_date else _now_cn().strftime("%Y%m%d")
+    is_today = compact_date == _now_cn().strftime("%Y%m%d")
 
     cache_key = make_cache_key("sentiment", as_of=norm_date, date=compact_date)
     cached = get_cached(cache_key)
@@ -832,6 +882,10 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
     zb_count = 0
     dt_count = 0
     max_height = 0
+    # 跌停池扩展指标：封单资金(元)、单只最大封单、开盘即封死的一字跌停近似家数
+    dt_sealed_amount_yuan = 0.0
+    dt_max_sealed_yuan = 0.0
+    dt_nuclear_approx = 0
     unavailable_sources: List[str] = []
 
     try:
@@ -853,10 +907,16 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         unavailable_sources.append(f"炸板池: {type(exc).__name__}")
 
     try:
-        # 跌停池
+        # 跌停池（fund=封单资金；fbt=首次封板时间，09:25 即封死近似为一字跌停/核按钮）
         dt_url = f"https://push2ex.eastmoney.com/getTopicDTPool?ut={EM_UT}&dpt={EM_DPT}&Pageindex=0&pagesize=500&sort=fund:asc&date={compact_date}"
         dt_data = json.loads(http_get(dt_url, timeout=4)).get("data", {}).get("pool", [])
         dt_count = len(dt_data)
+        for item in dt_data:
+            fund = safe_float(item.get("fund"), 0.0) or 0.0
+            dt_sealed_amount_yuan += fund
+            dt_max_sealed_yuan = max(dt_max_sealed_yuan, fund)
+            if str(item.get("fbt", "")).startswith("09:25"):
+                dt_nuclear_approx += 1
     except Exception as exc:
         unavailable_sources.append(f"跌停池: {type(exc).__name__}")
 
@@ -944,19 +1004,23 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
             except Exception as exc:
                 unavailable_sources.append(f"深市历史成交额: {type(exc).__name__}")
 
-    if unavailable_sources:
-        return {
-            "source": "P3_Public_Financial_Gateways",
-            "data_status": "partial",
-            "date": compact_date,
-            "unavailable_sources": unavailable_sources,
-            "message": "部分上游数据不可用，不能据此计算市场情绪结论。",
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-
     total_turnover = sh_amount + sz_amount
     total_touch = zt_count + zb_count
     break_rate = (zb_count / total_touch * 100) if total_touch > 0 else 0.0
+
+    # 极端大面防爆雷的确定性输入（供 calculate_extreme_loss_effect 使用）。
+    # big_face_count 需要全市场日内最高价，公开网关不提供，保持缺失而不是估算。
+    extreme_loss_inputs = {
+        "limit_down_count": dt_count,
+        "limit_down_sealed_amount_yi": round(dt_sealed_amount_yuan / 100000000.0, 2),
+        "nuclear_sealed_max_yi": round(dt_max_sealed_yuan / 100000000.0, 2),
+        "nuclear_count_approx": dt_nuclear_approx,
+        "nuclear_count_basis": "跌停池 fbt 以 09:25 开头（集合竞价即封死）近似为一字跌停，非交易所口径",
+        "big_face_count": None,
+        "big_face_note": "日内最高>=5% 且收盘<=-3% 的大面家数需全市场分时高点，公开网关不提供；缺失时不得估算",
+        "extreme_loss_ratio_basis": "big_face_count / max(zt_count + zb_count, 1) × 100",
+        "touched_limit_stocks": total_touch,
+    }
 
     res = {
         "source": "P3_Public_Financial_Gateways",
@@ -970,8 +1034,23 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         "exact_break_rate": f"{break_rate:.2f}%",
         "max_ladder_height": f"{max_height} 连板",
         "market_broad_status": "良性分歧" if break_rate < 30 else ("高位退潮" if break_rate > 45 else "震荡博弈"),
-        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "extreme_loss_inputs": extreme_loss_inputs,
+        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
     }
+    if unavailable_sources:
+        # partial 时保留已成功抓到的字段（历史实现整块丢弃，等于无谓把覆盖率打到 70% 以下），
+        # 同时继续标 partial + unavailable_sources，按契约不得参与精确计算。
+        res["data_status"] = "partial"
+        res["unavailable_sources"] = unavailable_sources
+        res["message"] = "部分上游数据不可用，缺失字段不得参与精确计算或方向结论。"
+        res["missing_fields"] = [
+            name for name, flag in (
+                ("zt_count", "涨停池" in "".join(unavailable_sources)),
+                ("zb_count", "炸板池" in "".join(unavailable_sources)),
+                ("dt_count", "跌停池" in "".join(unavailable_sources)),
+                ("total_turnover_billion", "成交额" in "".join(unavailable_sources)),
+            ) if flag
+        ]
     set_cached(cache_key, res, ttl=CACHE_TTL_SECONDS if is_today else HISTORICAL_CACHE_TTL_SECONDS)
     return res
 
@@ -981,8 +1060,8 @@ def fetch_limit_up_ladder(date_str: Optional[str] = None) -> Dict[str, Any]:
     norm_date = normalize_date_str(date_str) if date_str else None
     if date_str and not norm_date:
         return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
-    compact_date = norm_date.replace("-", "") if norm_date else datetime.now().strftime("%Y%m%d")
-    is_today = compact_date == datetime.now().strftime("%Y%m%d")
+    compact_date = norm_date.replace("-", "") if norm_date else _now_cn().strftime("%Y%m%d")
+    is_today = compact_date == _now_cn().strftime("%Y%m%d")
 
     cache_key = make_cache_key("ladder", as_of=norm_date, date=compact_date)
     cached = get_cached(cache_key)
@@ -1162,8 +1241,8 @@ def fetch_sector_limit_quality(sector: str, date_str: Optional[str] = None) -> D
     norm_date = normalize_date_str(date_str) if date_str else None
     if date_str and not norm_date:
         return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
-    compact_date = norm_date.replace("-", "") if norm_date else datetime.now().strftime("%Y%m%d")
-    is_today = compact_date == datetime.now().strftime("%Y%m%d")
+    compact_date = norm_date.replace("-", "") if norm_date else _now_cn().strftime("%Y%m%d")
+    is_today = compact_date == _now_cn().strftime("%Y%m%d")
 
     clean = sector.strip()
     upper = clean.upper().replace("90.", "")
@@ -1333,6 +1412,11 @@ def fetch_market_breadth(days: int = 5) -> Dict[str, Any]:
                 "total_stocks": total, "red_rate": round(up / total * 100.0, 2),
                 "median_change_pct": f"{median_val:+.2f}%",
                 "median_pct": median_val,
+                "median_precision": "1% 分桶内线性插值，误差约 ±0.5%",
+                "median_precision_note": (
+                    "median_pct 由东财 1% 宽涨跌分布桶插值得到，判定阈值（如 -1.0%）正好落在桶边界，"
+                    "边界附近应改用 red_rate 或披露精度，不得当作精确中位数"
+                ),
             }
             exact_date = f"{qdate[:4]}-{qdate[4:6]}-{qdate[6:8]}" if len(qdate) == 8 else None
     except Exception as exc:
@@ -2147,7 +2231,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                 }
                 for i, s in enumerate(top_losers)
             ],
-            "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+            "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
         }
 
         # days > 1: 对流入/流出榜板块逐个回补主力资金 N 日历史 (单板块失败不影响整体, 标记 partial)
@@ -2276,7 +2360,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                         }
                         for i, s in enumerate(top_losers)
                     ],
-                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
                     }
                 if days > 1:
                     # 同花顺兜底无 N 日历史回补能力, 必须显式声明而非静默省略 (曾致资金延续结论不可复现)
@@ -2360,7 +2444,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                         }
                         for i, s in enumerate(top_losers)
                     ],
-                        "timestamp": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
                     }
                     if days > 1:
                         fallback_res["history_days"] = days
@@ -2573,7 +2657,7 @@ def fetch_longhubang_detail(symbol: Optional[str] = None, date_str: Optional[str
             res = {
                 "source": "P3_Eastmoney_LHB_Daily_Summary",
                 "data_status": "ok",
-                "date": norm_date or (data_rows[0].get("TRADE_DATE", "")[:10] if data_rows else datetime.now().strftime("%Y-%m-%d")),
+                "date": norm_date or (data_rows[0].get("TRADE_DATE", "")[:10] if data_rows else _now_cn().strftime("%Y-%m-%d")),
                 "total_stocks_on_list": len(stocks),
                 "top_net_buy_stocks": stocks[:10],
                 "core_seat_previews": seat_previews,
@@ -2703,7 +2787,7 @@ def fetch_company_quality(symbol: str) -> Dict[str, Any]:
             }
 
         future_lifts = []
-        now_date = datetime.now().strftime("%Y-%m-%d")
+        now_date = _now_cn().strftime("%Y-%m-%d")
         for lr in lift_rows:
             free_date_str = str(lr.get("FREE_DATE", ""))[:10]
             if free_date_str >= now_date:
@@ -2894,6 +2978,12 @@ def fetch_stock_timeline(symbol: str) -> Dict[str, Any]:
 # -----------------------------------------------------------------------------
 # 2.1 上下文聚合型数据包引擎 (Context-Oriented Aggregators)
 # -----------------------------------------------------------------------------
+def _iso_offset(moment: datetime) -> str:
+    """把 UTC 偏移格式化为 +08:00 形式（%z 原生输出 +0800）。"""
+    offset = moment.strftime("%z") or "+0800"
+    return f"{offset[:3]}:{offset[3:]}" if len(offset) == 5 else offset
+
+
 def _make_context_envelope(
     context_name: str,
     payload: Dict[str, Any],
@@ -2902,6 +2992,8 @@ def _make_context_envelope(
     data_date: Optional[str] = None,
     source: Optional[str] = None,
     core_data_available: Optional[bool] = None,
+    requested_date: Optional[str] = None,
+    date_consistency: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """标准化上下文证据信封，保证统一输出与优雅降级。
 
@@ -2910,9 +3002,13 @@ def _make_context_envelope(
       data_mode/archetype/position_context 等派生块）掩盖全量数据降级，
       让消费方正确识别「无真实数据」而非误判 partial。
     - 传 None 时回退到「payload 非空即 partial」的启发式，保持其它上下文行为不变。
+
+    requested_date / date_consistency 仅在调用方显式传入时出现在信封中，用于披露
+    「请求日期 vs 各子块真实数据日期」的一致性，避免跨日拼接被静默当成当日数据。
     """
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S +08:00")
-    today_date = date.today().strftime("%Y-%m-%d")
+    now = _now_cn()
+    now_str = f"{now.strftime('%Y-%m-%d %H:%M:%S')} {_iso_offset(now)}"
+    today_date = now.strftime("%Y-%m-%d")
     total_expected = len(payload) + len(missing)
     if core_data_available is False:
         status = "unavailable"
@@ -2935,10 +3031,18 @@ def _make_context_envelope(
     }
     if core_data_available is not None:
         envelope["core_data_available"] = core_data_available
+    if requested_date is not None:
+        envelope["requested_date"] = requested_date
+    if date_consistency is not None:
+        envelope["date_consistency"] = date_consistency
     return envelope
 
 
 MAX_CONTEXT_WORKERS = 6
+
+# 收盘复盘指数窗口：至少 21 根才能算出 ATR14（Z_ATR 判档必需）与 MA20。
+# 历史实现用 count=2，导致 atr14/ma5/ma20/ma60 全为 null、high_20d/low_20d 实为 3 根极值。
+CLOSE_REVIEW_INDEX_COUNT = 25
 
 
 def _run_parallel_tasks(
@@ -3053,18 +3157,67 @@ def fetch_preopen_context(
     )
 
 
+def _index_latest_change_pct(index_payload: Any) -> Optional[float]:
+    """取指数最新交易日涨跌幅（%）。
+
+    生产 payload 的涨跌幅在 `days[-1].change_pct`，没有顶层 `change_pct`；历史冲突检测
+    直接读顶层键，恒为 None，「指数涨但红盘率低」的二八分化提示在生产中永不触发。
+    """
+    if not isinstance(index_payload, dict):
+        return None
+    days = index_payload.get("days")
+    if isinstance(days, list) and days and isinstance(days[-1], dict):
+        return safe_float(str(days[-1].get("change_pct", "")).rstrip("%"), None)
+    return safe_float(str(index_payload.get("change_pct", "")).rstrip("%"), None)
+
+
+def _breadth_block_date(breadth: Any) -> Optional[str]:
+    """从广度信封取真实数据日期（优先精确快照，其次窗口最后一日）。"""
+    if not isinstance(breadth, dict):
+        return None
+    snapshot = breadth.get("latest_exact_snapshot")
+    if isinstance(snapshot, dict) and snapshot.get("date"):
+        return normalize_date(snapshot.get("date"))
+    window = breadth.get("days_window")
+    if isinstance(window, list) and window and isinstance(window[-1], dict):
+        return normalize_date(window[-1].get("date"))
+    return None
+
+
+def _breadth_row(breadth: Any, target_date: Optional[str]) -> Optional[Dict[str, Any]]:
+    if not isinstance(breadth, dict) or not target_date:
+        return None
+    window = breadth.get("days_window")
+    if not isinstance(window, list):
+        return None
+    for row in window:
+        if isinstance(row, dict) and normalize_date(row.get("date")) == target_date:
+            return row
+    return None
+
+
 def fetch_close_review_context(
     date_str: Optional[str] = None,
     top_sectors_count: int = 5,
 ) -> Dict[str, Any]:
-    """聚合 A 股收盘复盘标准化证据包：收盘核心指数、情绪指标、广度红盘率、主力资金板块及领头封板质量（并发多线程）"""
+    """聚合 A 股收盘复盘标准化证据包：收盘核心指数、情绪指标、广度红盘率、主力资金板块及领头封板质量（并发多线程）。
+
+    日期一致性门禁：`date_str` 只对情绪/天梯/龙虎榜/板块封板质量生效；指数、广度与资金流网关
+    没有历史日期参数，永远返回「最新交易日」。因此请求日期与子块真实日期不一致（或无法核验）时，
+    该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`，绝不跨日拼接。
+    """
+    requested = normalize_date_str(date_str) if date_str else None
+    if date_str and not requested:
+        return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
+
     missing: List[str] = []
     conflicts: List[str] = []
     payload: Dict[str, Any] = {}
-    data_date = None
+    data_date: Optional[str] = None
+    date_consistency: Dict[str, Any] = {"requested_date": requested, "blocks": {}}
 
     tasks = {
-        "indices": lambda: fetch_index_kline(["SHCI", "SZCI", "CYB", "CSIALL", "HS300"], count=2),
+        "indices": lambda: fetch_index_kline(["SHCI", "SZCI", "CYB", "CSIALL", "HS300"], count=CLOSE_REVIEW_INDEX_COUNT),
         "sentiment": lambda: fetch_market_sentiment(date_str),
         "breadth": lambda: fetch_market_breadth(days=2),
         "sector_fund_flow": lambda: fetch_sector_fund_flow(count=max(top_sectors_count, 1), days=1),
@@ -3073,13 +3226,42 @@ def fetch_close_review_context(
     }
     task_res = _run_parallel_tasks(tasks)
 
-    # 1. indices
+    latest_session_date: Optional[str] = None
+
+    def _accept(block: str, actual_date: Optional[str], *, latest_snapshot: bool = False) -> bool:
+        """日期一致性门禁：请求日期与子块真实日期不一致或无法核验时按缺失处理。"""
+        if requested is None:
+            date_consistency["blocks"][block] = actual_date or "unverified"
+            return True
+        if actual_date is None:
+            if latest_snapshot and requested == (latest_session_date or _now_cn().strftime("%Y-%m-%d")):
+                date_consistency["blocks"][block] = f"{requested}(latest_session_snapshot)"
+                return True
+            missing.append(f"{block}(date_unverifiable)")
+            conflicts.append(
+                f"{block} 数据日期无法核验（请求 {requested}），按缺失处理；禁止与其它日期的子块拼接计算"
+            )
+            date_consistency["blocks"][block] = "unverified"
+            return False
+        if actual_date != requested:
+            missing.append(f"{block}(date_mismatch:{actual_date})")
+            conflicts.append(
+                f"{block} 数据日期 {actual_date} 与请求日期 {requested} 不一致，已按缺失处理；禁止跨日拼接"
+            )
+            date_consistency["blocks"][block] = actual_date
+            return False
+        date_consistency["blocks"][block] = actual_date
+        return True
+
+    # 1. indices（count>=25：收盘复盘需要 ATR14/MA5/MA20 与真实 20 日高低，历史 count=2 会让这些指标全为 null）
     idx_res, idx_exc = task_res.get("indices", (None, None))
     if idx_exc is not None:
         missing.append(f"indices({idx_exc})")
     elif _core_result_ready(idx_res):
-        payload["indices"] = idx_res.get("indices", {})
-        data_date = index_latest_date(idx_res)
+        latest_session_date = index_latest_date(idx_res)
+        if _accept("indices", latest_session_date):
+            payload["indices"] = idx_res.get("indices", {})
+            data_date = latest_session_date
     else:
         missing.append("indices")
 
@@ -3088,9 +3270,10 @@ def fetch_close_review_context(
     if sent_exc is not None:
         missing.append(f"sentiment({sent_exc})")
     elif _core_result_ready(sent_res):
-        payload["sentiment"] = sent_res
-        if not data_date:
-            data_date = sent_res.get("date")
+        sent_date = normalize_date(sent_res.get("date"))
+        if _accept("sentiment", sent_date):
+            payload["sentiment"] = sent_res
+            data_date = data_date or sent_date
     else:
         missing.append("sentiment")
 
@@ -3099,16 +3282,32 @@ def fetch_close_review_context(
     if breadth_exc is not None:
         missing.append(f"breadth({breadth_exc})")
     elif _core_result_ready(breadth_res):
-        payload["breadth"] = breadth_res
+        breadth_date = _breadth_block_date(breadth_res)
+        if _accept("breadth", breadth_date):
+            payload["breadth"] = breadth_res
+            data_date = data_date or breadth_date
+            row = _breadth_row(breadth_res, requested or breadth_date)
+            if row is not None and row.get("breadth_precision") != "exact":
+                missing.append("breadth_exact_snapshot")
+                conflicts.append(
+                    f"广度在 {row.get('date')} 只有涨停/炸板/跌停池口径（breadth_precision="
+                    f"{row.get('breadth_precision')}），红盘率与中位数缺失，二八撕裂审计不可执行"
+                )
     else:
         missing.append("breadth")
 
-    # 4. sector_fund_flow
+    # 4. sector_fund_flow（网关无日期字段，只能视为「最新交易日快照」）
     fund_res, fund_exc = task_res.get("sector_fund_flow", (None, None))
     if fund_exc is not None:
         missing.append(f"sector_fund_flow({fund_exc})")
     elif _core_result_ready(fund_res):
-        payload["top_fund_flow_sectors"] = fund_res.get("top_inflow_sectors", []) or fund_res.get("top_gainer_sectors", []) or fund_res.get("rankings", [])
+        if _accept("sector_fund_flow", None, latest_snapshot=True):
+            payload["top_fund_flow_sectors"] = (
+                fund_res.get("top_inflow_sectors", []) or fund_res.get("rankings", [])
+            )
+            payload["top_gainer_sectors"] = fund_res.get("top_gainer_sectors", [])
+            payload["top_outflow_sectors"] = fund_res.get("top_outflow_sectors", [])
+            payload["sector_taxonomy"] = fund_res.get("sector_taxonomy")
     else:
         missing.append("sector_fund_flow")
 
@@ -3117,7 +3316,8 @@ def fetch_close_review_context(
     if ladder_exc is not None:
         missing.append(f"ladder({ladder_exc})")
     elif _core_result_ready(ladder_res):
-        payload["limit_up_ladder"] = ladder_res
+        if _accept("limit_up_ladder", normalize_date(ladder_res.get("date"))):
+            payload["limit_up_ladder"] = ladder_res
     else:
         missing.append("ladder")
 
@@ -3126,15 +3326,19 @@ def fetch_close_review_context(
     if lhb_exc is not None:
         missing.append(f"longhubang({lhb_exc})")
     elif _core_result_ready(lhb_res):
-        payload["longhubang"] = lhb_res
+        if _accept("longhubang", normalize_date(lhb_res.get("date"))):
+            payload["longhubang"] = lhb_res
     else:
         missing.append("longhubang")
 
-    # 阶段2：前 2 个板块领头封板质量并发抓取
-    rankings = payload.get("top_fund_flow_sectors", [])
-    if rankings:
+    # 阶段2：领涨主线（涨幅榜优先，其次主力净流入榜）前 2 个板块的封板质量并发抓取
+    gainers = payload.get("top_gainer_sectors") or []
+    inflow = payload.get("top_fund_flow_sectors") or []
+    quality_basis = "top_gainer_sectors" if gainers else "top_fund_flow_sectors"
+    source_rank = gainers or inflow
+    if source_rank:
         sampled_names = []
-        for item in rankings[:2]:
+        for item in source_rank[:2]:
             sec_name = item.get("sector_name") or item.get("name")
             if sec_name:
                 sampled_names.append(sec_name)
@@ -3147,24 +3351,64 @@ def fetch_close_review_context(
             sampled_qualities = {}
             for name in sampled_names:
                 q, q_exc = quality_res.get(name, (None, None))
-                if q_exc is None and isinstance(q, dict) and not q.get("error"):
-                    sampled_qualities[name] = q
+                if q_exc is not None or not isinstance(q, dict) or q.get("error"):
+                    continue
+                if requested and normalize_date(q.get("date")) != requested:
+                    missing.append(f"mainline_limit_quality:{name}(date_mismatch:{q.get('date')})")
+                    continue
+                sampled_qualities[name] = q
             if sampled_qualities:
                 payload["mainline_limit_quality"] = sampled_qualities
+                payload["mainline_limit_quality_basis"] = quality_basis
 
     indices_data = payload.get("indices", {})
     sh_info = indices_data.get("SHCI", {}) or indices_data.get("sh000001", {})
     breadth_data = payload.get("breadth", {})
+
+    # 指数 K 线确定性审计：假阳线诱多与日内回落幅度（取代模型目测）
+    sh_days = sh_info.get("days") if isinstance(sh_info, dict) else None
+    if isinstance(sh_days, list) and len(sh_days) >= 2:
+        cur_day, prev_day = sh_days[-1], sh_days[-2]
+        candle = calculate_fake_positive_candle(
+            open_price=cur_day.get("open"), high=cur_day.get("high"), low=cur_day.get("low"),
+            close=cur_day.get("close"), previous_close=prev_day.get("close"),
+        )
+        payload["index_candle_audit"] = {
+            "SHCI": {
+                "status": candle.get("status"),
+                "missing": candle.get("missing", []),
+                "value": candle.get("value"),
+                "date": cur_day.get("date"),
+                "formula_version": candle.get("formula_version"),
+            }
+        }
+
+    # 二八撕裂输入与冲突提示：阈值与 calculate_market_divergence_index 完全同口径，
+    # 避免同一份报告出现两套「二八撕裂」定义。
     if sh_info and breadth_data:
-        sh_chg = safe_float(str(sh_info.get("change_pct", "")).rstrip("%"), None)
+        sh_chg = _index_latest_change_pct(sh_info)
         red_ratio = breadth_red_ratio(breadth_data)
+        snapshot = breadth_data.get("latest_exact_snapshot") if isinstance(breadth_data, dict) else None
+        median_pct = safe_float(snapshot.get("median_pct"), None) if isinstance(snapshot, dict) else None
+        candle_value = (payload.get("index_candle_audit", {}).get("SHCI") or {}).get("value")
         if sh_chg is not None and red_ratio is not None:
-            if sh_chg > 0.6 and red_ratio < 40.0:
-                conflicts.append("指数明显上涨但全市场红盘率不足40%，呈现典型权重推升二八分化")
+            payload["divergence_inputs"] = {
+                "index_pct": sh_chg,
+                "breadth_ratio": red_ratio,
+                "median_pct": median_pct,
+                "fake_positive_trap": candle_value.get("is_fake_positive_trap") if isinstance(candle_value, dict) else None,
+                "intraday_pullback_pct": candle_value.get("intraday_pullback_pct") if isinstance(candle_value, dict) else None,
+                "median_precision": (snapshot or {}).get("median_precision") if isinstance(snapshot, dict) else None,
+                "note": "直接透传 calculate_market_divergence_index；缺项按该函数规则记 missing，不得估算",
+            }
+            if sh_chg >= 0.2 and (red_ratio <= 35.0 or (median_pct is not None and median_pct <= -1.0)):
+                conflicts.append(
+                    "extreme_polarization：指数上涨但红盘率≤35% 或中位数≤-1.0%（与 calculate_market_divergence_index 同口径）"
+                )
             elif sh_chg < -0.6 and red_ratio > 60.0:
                 conflicts.append("指数明显下跌但红盘率超60%，呈现权重拖累中小题材活跃")
 
-    # 核心真实数据块显式判定；mainline_limit_quality 为派生块，不得掩盖核心缺失。
+    # 核心真实数据块显式判定；mainline_limit_quality / index_candle_audit 为派生块，不得掩盖核心缺失。
     core_keys = (
         "indices", "sentiment", "breadth", "top_fund_flow_sectors",
         "limit_up_ladder", "longhubang",
@@ -3173,8 +3417,10 @@ def fetch_close_review_context(
     if not core_data_available:
         missing.append("core_data_unavailable")
     return _make_context_envelope(
-        "Close_Review", payload, missing, conflicts, data_date,
+        "Close_Review", payload, missing, conflicts, data_date or requested,
         core_data_available=core_data_available,
+        requested_date=requested,
+        date_consistency=date_consistency,
     )
 
 
@@ -3541,7 +3787,7 @@ def fetch_stock_diagnostic_context(
 # -----------------------------------------------------------------------------
 SERVER_INFO = {
     "name": "marketgraph-data",
-    "version": "2.4.0",
+    "version": "2.5.0",
 }
 
 def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:

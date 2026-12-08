@@ -1,7 +1,7 @@
 {
   "$schema": "https://json.schemastore.org/agent-plugin-1.0.json",
   "name": "a-stock-research",
-  "version": "8.1.5",
+  "version": "8.1.6",
   "description": "A-Share Quantitative & Wyckoff Research Protocol for Autonomous Agents (Agent Plugins 1.0)",
   "homepage": "https://github.com/Geekwls/stock-prompt",
   "skills": [
@@ -14,9 +14,9 @@
   "mcpServers": {
     "marketgraph-data": {
       "command": "python3",
-        "args": [
-          "mcp/marketgraph-mcp/server.py"
-        ]
+      "args": [
+        "mcp/marketgraph-mcp/server.py"
+      ]
     }
   }
 }

@@ -76,18 +76,90 @@ class StockReportValidationTest(unittest.TestCase):
             REPORT.validate_report_data("stock", data)
 
 
+def valid_daily_data():
+    """与现行 daily-review 八段结构一致的最小合规输入。"""
+    return {
+        "title": "A股每日复盘",
+        "date": "2026-09-03",
+        "time_basis": "2026-09-03 星期四 ｜ 目标交易日 2026-09-04 星期五",
+        "summary": "指数收红但红盘率仅 33%，极端二八撕裂。",
+        "regime": "S5",
+        "structure_position": "分歧期",
+        "confidence": "中",
+        "coverage": "85%",
+        "data_status": "ok",
+        "risk_flags": ["极端二八撕裂"],
+        "sentiment_raw_total": 53.55,
+        "shrinking_cap_applied": False,
+        "sentiment_total": 33.55,
+        "sentiment_breakdown": [
+            ["涨跌比得分 (25%)", "红盘率 33.19%", 8.3],
+            ["昨涨停溢价 (20%)", "超额 +2.4%", 14.8],
+            ["连板晋级率 (20%)", "晋级率 55%", 13.75],
+            ["炸板率得分 (20%)", "炸板率 19.5%", 12.2],
+            ["两市成交量能 (15%)", "量能偏离 -8%", 4.5],
+        ],
+        "divergence": {"type": "extreme_polarization", "penalty": 20.0, "cap_applied": True, "note": "扣 20 并封顶 60"},
+        "extreme_loss": {"level": "medium", "short_term_veto": False, "note": "未达阈值"},
+        "position_budget": {
+            "max_position_cap": 30.0, "cash_buffer_min": 70.0,
+            "single_leader_cap": 12.0, "single_core_cap": 18.0, "guidance": "轻仓防守试错",
+        },
+        "mainline": [["半导体", "+4.22%", "14 家", "+12.0 亿", "78", "分歧期"]],
+        "next_day_watchlist": [{
+            "symbol": "中际旭创 (300308)", "entry_trigger": "回踩 5 日线企稳",
+            "defense_line": "跌破 10 日线", "invalidation_condition": "放巨量跌停",
+        }],
+        "preopen_matrix": [["TRG-01", "中军平开", "高开确认", "持股观望", "低开防守", "巨量跌停"]],
+        "data_audit": [["指数与 ATR", "P3 MarketGraph", "2026-09-03 15:00", "100% 可用"]],
+    }
+
+
 class AllTypesValidationTest(unittest.TestCase):
     NON_STOCK_TYPES = ("prediction", "daily", "rotation")
 
     def test_minimal_complete_data_passes_for_non_stock_types(self):
         for report_type in self.NON_STOCK_TYPES:
+            if report_type == "daily":
+                REPORT.validate_report_data("daily", valid_daily_data())
+                continue
             data = {field: "x" for field in REPORT.REQUIRED_FIELDS[report_type]}
             REPORT.validate_report_data(report_type, data)
+
+    def test_daily_rejects_unwired_sentiment_total(self):
+        """只展示撕裂提示而总分仍用未扣分原始分，必须被拒绝。"""
+        data = valid_daily_data()
+        data["sentiment_total"] = 53.55
+        with self.assertRaisesRegex(ValueError, "回灌"):
+            REPORT.validate_report_data("daily", data)
+
+    def test_daily_rejects_breakdown_sum_mismatch(self):
+        data = valid_daily_data()
+        data["sentiment_breakdown"][0][2] = 9.9
+        with self.assertRaisesRegex(ValueError, "分项合计"):
+            REPORT.validate_report_data("daily", data)
+
+    def test_daily_veto_requires_zero_leader_cap(self):
+        data = valid_daily_data()
+        data["extreme_loss"]["short_term_veto"] = True
+        with self.assertRaisesRegex(ValueError, "single_leader_cap"):
+            REPORT.validate_report_data("daily", data)
+
+    def test_daily_low_coverage_cannot_claim_complete_data(self):
+        data = valid_daily_data()
+        data["coverage"] = "65%"
+        with self.assertRaisesRegex(ValueError, "data_status"):
+            REPORT.validate_report_data("daily", data)
 
     def test_missing_required_field_rejected_for_every_type(self):
         for report_type, fields in REPORT.REQUIRED_FIELDS.items():
             with self.subTest(report_type=report_type):
-                data = valid_stock_data() if report_type == "stock" else {field: "x" for field in fields}
+                if report_type == "stock":
+                    data = valid_stock_data()
+                elif report_type == "daily":
+                    data = valid_daily_data()
+                else:
+                    data = {field: "x" for field in fields}
                 data.pop(sorted(fields)[0])
                 with self.assertRaisesRegex(ValueError, "缺少必要字段"):
                     REPORT.validate_report_data(report_type, data)
@@ -99,7 +171,7 @@ class AllTypesValidationTest(unittest.TestCase):
             REPORT.validate_report_data("prediction", data)
 
     def test_none_value_counts_as_missing(self):
-        data = {field: "x" for field in REPORT.REQUIRED_FIELDS["daily"]}
+        data = valid_daily_data()
         data["sentiment_breakdown"] = None
         with self.assertRaisesRegex(ValueError, "缺少必要字段"):
             REPORT.validate_report_data("daily", data)

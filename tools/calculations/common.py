@@ -26,3 +26,23 @@ def require_range(name, value, lower=0.0, upper=100.0):
     if isinstance(value, bool) or not isinstance(value, (int, float)) or not lower <= value <= upper:
         raise ValueError(f"{name} 必须在 {lower}–{upper} 之间")
 
+
+def coerce_percent(name, value, lower=0.0, upper=100.0):
+    """把百分比入参归一为 float：接受数值与 '85%' / '85' 字符串。
+
+    Handoff、Artifact 与报告里的 coverage 一律是百分比字符串（如 "85%"），
+    历史实现只接受数值，跨层透传会直接抛 ValueError。非法值仍按 require_range 拒绝。
+    """
+    if value is None:
+        return None
+    if isinstance(value, str):
+        text = value.strip()
+        if text.endswith("%"):
+            text = text[:-1].strip()
+        try:
+            value = float(text)
+        except ValueError as exc:
+            raise ValueError(f"{name} 必须是 {lower}–{upper} 之间的数值或百分比字符串") from exc
+    require_range(name, value, lower, upper)
+    return float(value)
+

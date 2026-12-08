@@ -5,6 +5,7 @@ from tools.calculations.sector import (
     calculate_ladder_health,
     calculate_sector_cannibalization,
     calculate_sector_exhaustion,
+    normalize_ladder_distribution,
 )
 
 
@@ -125,5 +126,37 @@ class SectorAdvancedCalculationTest(unittest.TestCase):
         self.assertEqual(cap_pct["value"], cap_dec["value"])
 
 
+
+class LadderShapeAndContinuityTest(unittest.TestCase):
+    def test_ladder_health_accepts_mcp_shape(self):
+        """MCP 的 ladder_distribution 是 [{"height": "N 连板", "count": n}]，必须可直接消费。"""
+        mcp_shape = [
+            {"height": "7 连板", "count": 1},
+            {"height": "2 连板", "count": 2},
+            {"height": "1 连板", "count": 15},
+        ]
+        output = calculate_ladder_health(mcp_shape)
+        self.assertEqual(output["status"], "complete")
+        self.assertEqual(output["value"]["max_height"], 7)
+        self.assertEqual(output["value"]["fault_gap"], 4)
+        self.assertIn("isolated_leader_risk", output["value"]["risk_flag"])
+        self.assertEqual(normalize_ladder_distribution(mcp_shape), {7: 1, 2: 2, 1: 15})
+        self.assertEqual(normalize_ladder_distribution({"4连板": 2, "3连板": 3}), {4: 2, 3: 3})
+
+    def test_ladder_health_rejects_invalid_shapes(self):
+        with self.assertRaises(ValueError):
+            calculate_ladder_health([{"count": 2}])
+        with self.assertRaises(ValueError):
+            calculate_ladder_health({"4": -1})
+        self.assertEqual(calculate_ladder_health([])["status"], "unavailable")
+
+    def test_capital_continuity_discloses_volume_saturation(self):
+        saturated = calculate_capital_continuity(amount_ratio=1.16, break_rate=0.25, trigger_count=5)
+        self.assertTrue(saturated["volume_saturated"])
+        self.assertEqual(saturated["amount_ratio_raw"], 1.16)
+        self.assertIn("饱和", saturated["volume_note"])
+        normal = calculate_capital_continuity(amount_ratio=0.85, break_rate=0.25, trigger_count=5)
+        self.assertFalse(normal["volume_saturated"])
+        self.assertIsNone(normal["volume_note"])
 if __name__ == "__main__":
     unittest.main()

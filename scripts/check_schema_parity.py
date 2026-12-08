@@ -192,6 +192,10 @@ def build_expectations(registry):
                 stock_path, f"/properties/coverage_breakdown/items/prefixItems/{index}",
                 "report_card.validation coverage percentage", pattern=coverage_pattern,
             )
+        add(
+            registry["schemas"]["report_card_daily"], "/properties/coverage",
+            "report_card.validation DAILY_COVERAGE_RE", pattern=coverage_pattern,
+        )
     add(
         registry["schemas"]["report_card_daily"], "/properties/next_day_watchlist/items",
         "report_card.validation.NEXT_DAY_WATCHLIST_ITEM_FIELDS",
@@ -221,11 +225,15 @@ def build_expectations(registry):
         add(relative, "", "运行时对象兼容未知字段", additionalProperties=True)
 
     # eval_tracker 的 --opportunity / metrics 校验要求 0 <= score <= 100。
-    for schema_name in (TYPE_TO_SCHEMA["prediction"], TYPE_TO_SCHEMA["daily"]):
-        add(
-            registry["schemas"][schema_name], "/properties/opportunity_score",
-            "eval_tracker opportunity 0..100", minimum=0, maximum=100,
-        )
+    add(
+        registry["schemas"][TYPE_TO_SCHEMA["prediction"]], "/properties/opportunity_score",
+        "eval_tracker opportunity 0..100", minimum=0, maximum=100,
+    )
+    # 收盘复盘卡不再有 opportunity_score（收盘机会分走台账），改为约束情绪总分。
+    add(
+        registry["schemas"]["report_card_daily"], "/properties/sentiment_total",
+        "report_card.validation sentiment_total 0..100", minimum=0, maximum=100,
+    )
     return expectations
 
 

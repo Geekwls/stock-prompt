@@ -1,5 +1,36 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.6] - 2026-12-08
+
+### 🩺 daily-review 全链路审计修复：日期一致性、确定性口径与闭环门禁
+
+- **收盘证据包禁止跨日拼接 (`mcp/marketgraph-mcp/server.py`)**：
+  - `get_close_review_context` 新增日期一致性门禁：`date_str` 与子块真实日期不一致或无法核验时，该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`，信封新增 `requested_date`；历史日期复盘不再把最新交易日的指数/广度/资金流拼进历史情绪与天梯；
+  - 指数窗口由 `count=2` 扩到 `25`，`atr14` / `ma5` / `ma20` 与真实 20 日高低恢复可用；`high_20d` / `low_20d` 新增 `extreme_window_bars` / `extreme_window_is_20d` / `extreme_window_note`，窗口不足时不再冒名 20 日极值；
+  - 指数每日行补 `open` / `high` / `low`；新增 `index_candle_audit`（`calculate_fake_positive_candle` 输出）与 `divergence_inputs`（撕裂指数全部入参）；
+  - 修复 `index_latest_date` 与冲突检测读取生产端不存在的顶层 `date` / `change_pct`（两个死分支）；冲突阈值与 `calculate_market_divergence_index` 统一为同口径；
+  - `mainline_limit_quality` 改为优先取**涨幅榜**前 2（新增 `mainline_limit_quality_basis`），并补 `top_gainer_sectors` / `top_outflow_sectors` / `sector_taxonomy`；
+  - `fetch_market_sentiment` 聚合跌停池封单资金与核按钮近似家数（`extreme_loss_inputs`），partial 时保留已成功字段并列出 `missing_fields`；`fetch_market_breadth` 标注中位数精度（1% 分桶插值 ±0.5%）；
+  - 全站时间戳与「是否当日」判断改用 `Asia/Shanghai` 时钟（`_now_cn`），不再把服务器本地时间硬标 `+08:00`。
+- **纯函数去除乐观默认值与口径补齐 (`tools/calculations/`)**：
+  - 新增 `calculate_sentiment_subscores`（情绪五项分唯一确定性映射）与 `calculate_fake_positive_candle`（假阳线与日内回落幅度，占昨收百分比）；
+  - `calculate_market_divergence_index` 的 `index_pct` / `breadth_ratio` / `median_pct` 必填，假阳线证据缺失时返回 `trap_unverified=true` 与 `status=partial`；
+  - `calculate_market_sentiment_score` 的 `divergence_penalty` / `divergence_cap` 必填（漏传即 `N/A`），`coverage` 接受 `"85%"` 字符串；
+  - `calculate_extreme_loss_effect` 全部入参改为可空，流动性冻结证据全缺时返回 `N/A`（不再输出「安全区间」），并输出 `veto_basis` / `evidence_complete`；
+  - `calculate_tactical_position_budget` 的 `sentiment_total` / `market_regime`（S0–S6）/ `divergence_level` 必填，新增 `short_term_veto`（单票先锋额度归零）并显式披露 `extreme_loss_unverified` / `short_term_veto_unverified`；
+  - `calculate_ladder_health` 兼容 MCP 的 `[{"height": "N 连板", "count": n}]` 形状（新增 `normalize_ladder_distribution`）；`calculate_capital_continuity` 披露量能饱和（`volume_saturated`）。
+- **台账、Artifact 与 Handoff 闭环门禁 (`scripts/`)**：
+  - `eval result` / `eval record-daily` 的时段门禁由死代码 `phase="result"` 修正为 `close_review`，盘中写入收盘台账会被 `[BLOCKED]`；
+  - 两者新增 `--coverage` / `--coverage-band` / `--data-status` / `--as-of`，close_actual / daily_score Artifact 不再恒为 `degraded`；缺字段时输出 `gate_inputs_missing` / `gate_note` 区分「真降级」与「没传字段」；
+  - `validate_record_date` 的阶段窗口改为**只约束当日写入**（与文档一致），补录历史交易日不再受当前钟点限制；
+  - `handoff_store` 触发器枚举补 `abandoned` / `stop_loss`（`reconcile_watchlist_triggers` 核销结果可写回）；所有 report_type 落盘强制交易日校验；daily 完整交接受 15:00 门禁约束（`status=partial` 盘中快照与 `--allow-backfill` 除外）；daily 写入强制 `review_delta`（读取路径保持宽松）；
+  - `event_router` 阶段窗口与 `trading_calendar.PHASE_WINDOWS` 同源（close_review 15:00–24:00，rotation 不做时段校验）。
+- **收盘复盘战报卡迁移到现行结构 (`scripts/report_card/`, `schemas/report-card-daily-v1.schema.json`)**：
+  - daily 卡由已废弃的「产业链共振」模型改为现行八段结构（首屏摘要卡 / 情绪与撕裂 / 仓位预算 / 主线 / 作战池 / 盘前衔接矩阵 / 数据审计）；
+  - 校验器复算情绪总分（分项合计 → 缩量封顶 → 撕裂扣分 → 撕裂封顶），「只展示撕裂提示而总分未扣分」直接拒绝；新增 veto↔单票额度、覆盖率↔数据状态、仓位↔现金安全垫等跨字段自洽校验；
+  - `render_report_tool` 对缺失 `report_data` 的 daily_score Artifact 给出可执行提示。
+- **文档与测试**：daily-review SKILL.md、tool-recipes、公共契约与 AGENTS.md 同步（`sync_prompts.py` / `sync_skill_contracts.py` / `install_skills.py` 全绿），新增日期门禁、必填回灌、梯队形状、时段窗口同源、门禁字段等回归用例，全量单测 466 项全绿。
+
 ## [v8.1.5] - 2026-12-02
 
 ### 🛡️ 核心风控门禁加固、概率/Brier 口径统一与三层 MCP 真实诊断

@@ -1,7 +1,7 @@
 # 📈 A股量化分析 AI 提示词与 Skill 体系库 (`stock-prompt`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v8.1.5-blue.svg" alt="Release v8.1.5" />
+  <img src="https://img.shields.io/badge/Release-v8.1.6-blue.svg" alt="Release v8.1.6" />
   <img src="https://img.shields.io/badge/Tests-CI%20Passing-brightgreen.svg" alt="Tests Passing" />
   <img src="https://img.shields.io/badge/Architecture-5%20Skills%20%2B%2021%20MCP%20Tools-orange.svg" alt="Architecture" />
   <img src="https://img.shields.io/badge/Zero--Config-Built--in%20MarketGraph%20MCP-success.svg" alt="Zero-Config MCP" />
@@ -12,6 +12,27 @@
 本项目是一套专为 **A 股市场** 打造的深度 AI 交易策略、板块分析与日内研判框架。结合大语言模型（如 DeepSeek, Gemini, ChatGPT, Claude）的推理能力与内置的 **MarketGraph MCP 结构化公开数据服务**，通过来源分级、缺失降级和判断审计降低行情字段编造风险，提供可验证、可证伪的研究支持。
 
 项目具备极强的**跨平台兼容性**，原生支持在 **Antigravity**、**Cursor**、**Windsurf**、**WorkBuddy**、**Dify/Coze**、**ChatGPT Custom GPTs**、**Claude Projects** 及各类 Web 网页版 AI 中即插即用。
+
+---
+
+## ⚡ v8.1.6 核心亮点
+
+> v8.1.6 聚焦 **daily-review（每日复盘）全链路审计**：堵住跨日拼接、补齐确定性口径、修好闭环门禁死代码，并把战报卡迁回现行报告结构。
+
+1. **🛑 收盘证据包禁止跨日拼接 (`get_close_review_context`)**
+   - 新增日期一致性门禁：`date_str` 与子块真实日期不一致或无法核验时按**缺失**处理，并写入 `missing` / `conflicts` / `date_consistency`；历史日期复盘不再把最新交易日的指数、广度与资金流拼进历史情绪与连板天梯。
+2. **📐 指数窗口与派生确定性块补齐**
+   - 指数窗口由 `count=2` 扩到 `25`，`atr14` / `ma5` / `ma20` 与真实 20 日高低恢复可用；`high_20d` / `low_20d` 显式披露实际窗口，不再冒名 20 日极值。
+   - 指数每日行补 OHLC，新增 `index_candle_audit`（假阳线与日内回落幅度）与 `divergence_inputs`（撕裂指数全部入参）；修复 `index_latest_date` 与二八冲突检测读取生产端不存在字段的两个死分支。
+3. **🧮 纯函数去除乐观默认值**
+   - 新增 `calculate_sentiment_subscores`（情绪五项分唯一映射）与 `calculate_fake_positive_candle`（假阳线确定性判定，占昨收百分比）。
+   - 撕裂指数三项入参、情绪总分的撕裂回灌参数、仓位预算的 `sentiment_total` / `market_regime` / `divergence_level` 全部改为必填，缺任一即 `N/A`；极端大面缺少流动性冻结证据时不再输出「安全区间」。
+   - `calculate_ladder_health` 直接兼容 MCP 梯队形状；`calculate_capital_continuity` 披露量能饱和。
+4. **🔒 台账、Artifact 与 Handoff 门禁修复**
+   - `eval result` / `eval record-daily` 的 15:00 时段门禁由死代码修正为 `close_review`；新增 `--coverage` / `--coverage-band` / `--data-status` / `--as-of`，close_actual / daily_score Artifact 不再恒为 `degraded`（缺字段时以 `gate_inputs_missing` 区分）。
+   - 触发器枚举补 `abandoned` / `stop_loss`；所有交接落盘强制交易日校验；daily 交接强制 `review_delta`；UI 事件路由与交易日历共用同一套阶段窗口。
+5. **🖼️ 收盘复盘战报卡迁回现行结构**
+   - daily 卡由已废弃的「产业链共振」模型改为现行八段结构，校验器复算情绪总分（分项合计 → 缩量封顶 → 撕裂扣分 → 撕裂封顶），「只展示撕裂提示而总分未扣分」会被直接拒绝。
 
 ---
 

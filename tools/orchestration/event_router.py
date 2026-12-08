@@ -51,40 +51,44 @@ EVENT_TO_SKILL = {
 
 INTRADAY_PHASES = ("preopen", "auction", "intraday", "close_review", "rotation")
 
+# 与 scripts/trading_calendar.PHASE_WINDOWS 保持同源（tests/test_ui_event_router.py 断言一致）。
+# 历史实现把 close_review 定为 15:00-18:00、18:00 后一律 rotation，与台账门禁（15:00-24:00）
+# 和 AGENTS.md 路由（15:00-21:00）三处不一致：19:30 复盘会被 UI 事件拒绝而台账放行。
+PHASE_WINDOWS = {
+    "preopen": (8 * 60 + 30, 9 * 60 + 25, "08:30-09:25"),
+    "auction": (9 * 60 + 25, 9 * 60 + 30, "09:25-09:30"),
+    "intraday": (9 * 60 + 30, 15 * 60, "09:30-15:00"),
+    "close_review": (15 * 60, 24 * 60, "15:00 及以后"),
+}
+
 
 def resolve_intraday_phase(timestamp: str) -> Dict[str, Any]:
     """将带时区或本地时间解析为可审计的五阶段节点，不负责自动执行交易。"""
     try:
         value = datetime.fromisoformat(str(timestamp).replace("Z", "+00:00"))
-    except (TypeError, ValueError):
+    except (ValueError, TypeError):
         return {"phase": "unknown", "status": "unavailable", "reason": "invalid_timestamp"}
     minutes = value.hour * 60 + value.minute
-    if 8 * 60 + 30 <= minutes < 9 * 60 + 25:
-        phase = "preopen"
-    elif 9 * 60 + 25 <= minutes < 9 * 60 + 30:
-        phase = "auction"
-    elif 9 * 60 + 30 <= minutes < 15 * 60:
-        phase = "intraday"
-    elif 15 * 60 <= minutes < 18 * 60:
-        phase = "close_review"
-    elif minutes >= 18 * 60 or minutes < 8 * 60 + 30:
-        phase = "rotation"
-    else:
-        phase = "unknown"
-    return {"phase": phase, "status": "complete", "timestamp": value.isoformat()}
+    for name, (start, end, _label) in PHASE_WINDOWS.items():
+        if start <= minutes < end:
+            return {"phase": name, "status": "complete", "timestamp": value.isoformat()}
+    # 08:30 之前没有可执行的分析阶段窗口，归入 rotation（与交易日历「rotation 不做时段校验」一致）。
+    return {"phase": "rotation", "status": "complete", "timestamp": value.isoformat()}
 
 
 def validate_phase_event(event: Dict[str, Any]) -> List[str]:
     """校验事件是否与其时间节点一致；未知/跨日研究事件允许宿主显式覆盖。
 
     确定性事件没有阶段映射，只做 Schema 校验，不施加时段约束。
+    `run_rotation` 与 `diagnose_stock` 同样不做时段约束：轮动与个股诊断可由用户在任何
+    时段显式发起（与交易日历「rotation 不做时段校验」一致）。
     """
     errors = validate_ui_event(event)
     if errors:
         return errors
     expected = {
         "start_preopen": "preopen", "update_auction": "auction",
-        "run_close_review": "close_review", "run_rotation": "rotation",
+        "run_close_review": "close_review",
     }.get(event.get("event"))
     if expected is None:
         return []

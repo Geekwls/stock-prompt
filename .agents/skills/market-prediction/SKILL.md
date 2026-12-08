@@ -128,6 +128,8 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
   "source_count": 0,
   "coverage": "0%",
   "scored_weight": "0%",
+  "data_status": "ok | partial | unavailable",
+  "coverage_band": "high | medium | low | insufficient",
   "confidence": "高 | 中 | 低 | 数据不足",
   "regime_namespace": "market-s0-s6",
   "market_regime": "S2",

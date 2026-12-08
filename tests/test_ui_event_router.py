@@ -5,7 +5,7 @@ import unittest
 import json
 from pathlib import Path
 from tools.orchestration import execute_ui_event, resolve_intraday_phase, route_ui_event, validate_phase_event, validate_ui_event
-from tools.orchestration.event_router import VALID_EVENTS
+from tools.orchestration.event_router import PHASE_WINDOWS, VALID_EVENTS
 
 
 class UIEventRouterTest(unittest.TestCase):
@@ -99,6 +99,30 @@ class UIEventRouterTest(unittest.TestCase):
         self.assertTrue(routed["valid"])
         self.assertEqual(routed["target_skill"], "market-prediction")
         self.assertIn("allow_phase_override", routed["parameters"]["context"])
+
+    def test_phase_windows_match_trading_calendar(self):
+        """UI 事件路由与台账门禁必须共用同一套阶段窗口，避免三处时段定义漂移。"""
+        import importlib.util
+        from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location(
+            "trading_calendar", Path(__file__).resolve().parents[1] / "scripts" / "trading_calendar.py"
+        )
+        calendar = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(calendar)
+        self.assertEqual(PHASE_WINDOWS, calendar.PHASE_WINDOWS)
+
+    def test_close_review_allowed_after_18_and_rotation_not_time_gated(self):
+        self.assertEqual(resolve_intraday_phase("2026-09-16T20:00:00+08:00")["phase"], "close_review")
+        self.assertEqual(validate_phase_event({
+            "event": "run_close_review", "timestamp": "2026-09-16T20:00:00+08:00", "payload": {},
+        }), [])
+        self.assertEqual(validate_phase_event({
+            "event": "run_rotation", "timestamp": "2026-09-16T20:00:00+08:00", "payload": {},
+        }), [])
+        self.assertTrue(validate_phase_event({
+            "event": "run_close_review", "timestamp": "2026-09-16T10:00:00+08:00", "payload": {},
+        }))
 
     def test_deterministic_events_have_no_phase_mapping(self):
         """确定性事件无阶段映射，不应被时段门禁拒绝。"""

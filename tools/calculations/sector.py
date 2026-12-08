@@ -1,5 +1,7 @@
 """板块资金延续、衰竭、轮动、排名和生命周期。"""
 
+import re
+
 from .common import clamp, require_range, result
 from .lifecycle import LIFECYCLE_STATES, normalize_lifecycle_state
 
@@ -69,7 +71,16 @@ def calculate_capital_continuity(amount_ratio=None, break_rate=None, trigger_cou
     else:
         score = 0.6 * volume + 0.4 * quality
     score = clamp(score + auction_adjustment, 0, 95 if auction_adjustment > 0 else 100)
-    return result(round(score, 4), "capital-continuity-v1", input_snapshot_id, missing, volume_score=volume, quality_score=quality)
+    # 量能项在 amount_ratio=1.0 处饱和：放量 16% 与放量 100% 同为 100 分。
+    # 不改变历史分值（避免破坏既有台账可比性），但显式披露饱和与原始量比，防止把
+    # 「量能满分」误读为「增量资金强劲」。
+    volume_saturated = amount_ratio is not None and float(amount_ratio) > 1.0
+    return result(round(score, 4), "capital-continuity-v1", input_snapshot_id, missing,
+                  volume_score=volume, quality_score=quality,
+                  amount_ratio_raw=None if amount_ratio is None else float(amount_ratio),
+                  volume_saturated=volume_saturated,
+                  volume_note=("量能项在 amount_ratio>1.0 时饱和为 100 分，放量幅度差异不体现在分值上；"
+                               "请结合 amount_ratio_raw 与成交额绝对值判断增量资金强度" if volume_saturated else None))
 
 
 def _ratio(value, name):
@@ -175,19 +186,70 @@ def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, c
                                    "请结合 eval_tracker 主线状态台账累积 >=30 日后复核，报告不得将其表述为已验证阈值。")
 
 
+_LADDER_HEIGHT_RE = re.compile(r"^\s*(\d+)\s*(?:连板|板)?\s*$")
+
+
+def _parse_ladder_level(raw_level):
+    """把层级键归一为正整数；接受 7 / "7" / "7 连板" / "7连板" / "7板"。"""
+    if isinstance(raw_level, bool):
+        raise ValueError("ladder_distribution 层级必须为正整数")
+    if isinstance(raw_level, int):
+        level = raw_level
+    elif isinstance(raw_level, float) and float(raw_level).is_integer():
+        level = int(raw_level)
+    elif isinstance(raw_level, str):
+        matched = _LADDER_HEIGHT_RE.match(raw_level)
+        if not matched:
+            raise ValueError("ladder_distribution 层级必须为正整数")
+        level = int(matched.group(1))
+    else:
+        raise ValueError("ladder_distribution 层级必须为正整数")
+    if level < 1:
+        raise ValueError("ladder_distribution 层级必须为正整数")
+    return level
+
+
+def _parse_ladder_count(raw_count):
+    if isinstance(raw_count, bool) or not isinstance(raw_count, (int, float)) or raw_count < 0 or int(raw_count) != raw_count:
+        raise ValueError("ladder_distribution 层级必须为正整数，数量必须为非负整数")
+    return int(raw_count)
+
+
+def normalize_ladder_distribution(ladder_distribution):
+    """把连板梯队分布归一为 `{层级(int): 家数(int)}`。
+
+    兼容三种形状，避免「MCP 输出 → 纯函数」断链：
+    - `{"7": 1, "6": 0}`（历史配方写法）；
+    - `{"7 连板": 1, "6连板": 0}`（测试桩 / 报告文案写法）；
+    - `[{"height": "4 连板", "count": 2}, ...]`（`get_limit_up_ladder` 与
+      `get_close_review_context` 的生产形状）。
+    """
+    if isinstance(ladder_distribution, dict):
+        if not ladder_distribution:
+            return {}
+        return {
+            _parse_ladder_level(raw_level): _parse_ladder_count(raw_count)
+            for raw_level, raw_count in ladder_distribution.items()
+        }
+    if isinstance(ladder_distribution, (list, tuple)):
+        if not ladder_distribution:
+            return {}
+        distribution = {}
+        for item in ladder_distribution:
+            if not isinstance(item, dict) or "height" not in item or "count" not in item:
+                raise ValueError("ladder_distribution 数组元素必须包含 height 与 count")
+            level = _parse_ladder_level(item["height"])
+            count = _parse_ladder_count(item["count"])
+            distribution[level] = distribution.get(level, 0) + count
+        return distribution
+    raise ValueError("ladder_distribution 必须是对象或数组")
+
+
 def calculate_ladder_health(ladder_distribution, input_snapshot_id=None):
     """计算连板梯队完整度、断层层数与孤桩龙头风险。"""
-    if not isinstance(ladder_distribution, dict) or not ladder_distribution:
+    if not isinstance(ladder_distribution, (dict, list, tuple)) or not ladder_distribution:
         return result("N/A", "ladder-health-v1", input_snapshot_id, ["ladder_distribution"], "unavailable")
-    distribution = {}
-    for raw_level, raw_count in ladder_distribution.items():
-        try:
-            level = int(raw_level)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("ladder_distribution 层级必须为正整数") from exc
-        if level < 1 or isinstance(raw_count, bool) or not isinstance(raw_count, (int, float)) or raw_count < 0 or int(raw_count) != raw_count:
-            raise ValueError("ladder_distribution 层级必须为正整数，数量必须为非负整数")
-        distribution[level] = int(raw_count)
+    distribution = normalize_ladder_distribution(ladder_distribution)
     occupied = sorted(level for level, count in distribution.items() if count > 0)
     if not occupied:
         return result("N/A", "ladder-health-v1", input_snapshot_id, ["occupied_ladder"], "unavailable")

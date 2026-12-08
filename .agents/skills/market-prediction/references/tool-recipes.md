@@ -46,8 +46,17 @@
 
 ```bash
 # 盘前推演记录（写入台账并自动双写 prediction Artifact）
-python scripts/stock_prompt.py eval record --date YYYY-MM-DD --market-phase preopen --regime S2     --p-up 36 --p-side 48 --p-down 16 --opportunity 54     --top-sector 农业种植 --top-sectors 农业种植,半导体,城市更新 --r1 3968 --s1 3912     --coverage-band high --volatility-band normal --data-status ok     --e1 中性 --e2 中性 --e3 偏多 --e4 中性
+python scripts/stock_prompt.py eval record --date YYYY-MM-DD --market-phase preopen --regime S2 \
+    --p-up 36 --p-side 48 --p-down 16 --opportunity 54 \
+    --top-sector 农业种植 --top-sectors 农业种植,半导体,城市更新 --r1 3968 --s1 3912 \
+    --coverage 85% --coverage-band high --data-status ok --as-of "YYYY-MM-DD 08:30 +08:00" \
+    --volatility-band normal --e1 中性 --e2 中性 --e3 偏多 --e4 中性
 
 # 9:25 竞价后验独立记录（写入台账并自动双写 auction Artifact，强制关联 parent）
-python scripts/stock_prompt.py eval record --date YYYY-MM-DD --market-phase auction --regime S2     --p-up 40 --p-side 45 --p-down 15 --top-sector 农业种植
+python scripts/stock_prompt.py eval record --date YYYY-MM-DD --market-phase auction --regime S2 \
+    --p-up 40 --p-side 45 --p-down 15 --top-sector 农业种植 \
+    --coverage 85% --coverage-band high --data-status ok --as-of "YYYY-MM-DD 09:25 +08:00"
 ```
+
+- **`--coverage` / `--as-of` 必传**：缺 `coverage` 时镜像出的 prediction / auction Artifact 会恒为 `coverage=N/A` + `status=degraded`，`probabilities` 与 `opportunity_score` 被全部抑制，`evaluate_prediction` / `view_calibration` 直接报「预测 Artifact 不含可评估概率」，Brier 闭环在 Artifact 路径上失效。
+- `--data-status` 只认 `ok / partial / unavailable`（`degraded` 会被归一为 `unavailable`）。

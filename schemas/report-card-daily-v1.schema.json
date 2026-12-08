@@ -1,26 +1,248 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Daily review report card input v1",
+  "title": "Daily review report card input v2",
   "type": "object",
-  "required": ["title", "date", "regime", "sentiment_score", "top_sector", "retention", "opportunity_score", "sentiment_breakdown", "regime_notes", "sectors_daily", "resonance_cards", "chain_lines", "stocks_pool", "opportunity_line", "strategy_line", "scenarios", "risk_line"],
+  "required": [
+    "title",
+    "date",
+    "time_basis",
+    "summary",
+    "regime",
+    "structure_position",
+    "confidence",
+    "coverage",
+    "data_status",
+    "risk_flags",
+    "sentiment_total",
+    "sentiment_raw_total",
+    "shrinking_cap_applied",
+    "sentiment_breakdown",
+    "divergence",
+    "extreme_loss",
+    "position_budget",
+    "mainline",
+    "next_day_watchlist",
+    "preopen_matrix",
+    "data_audit"
+  ],
   "properties": {
-    "title": {"type": "string"}, "date": {"type": "string"}, "regime": {"type": "string"},
-    "sentiment_score": {"type": "number"}, "retention": {"type": "number"}, "opportunity_score": {"type": "number", "minimum": 0, "maximum": 100},
-    "sentiment_breakdown": {"type": "array"}, "sectors_daily": {"type": "array"}, "stocks_pool": {"type": "array"},
-    "scenarios": {"type": "array"}, "risk_line": {"type": "string"},
-    "next_day_watchlist": {
+    "title": {
+      "type": "string"
+    },
+    "date": {
+      "type": "string"
+    },
+    "time_basis": {
+      "type": "string"
+    },
+    "summary": {
+      "type": "string"
+    },
+    "regime": {
+      "type": "string"
+    },
+    "structure_position": {
+      "type": "string"
+    },
+    "confidence": {
+      "enum": [
+        "高",
+        "中",
+        "低",
+        "数据不足"
+      ]
+    },
+    "coverage": {
+      "type": "string",
+      "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"
+    },
+    "data_status": {
+      "enum": [
+        "ok",
+        "partial",
+        "unavailable"
+      ],
+      "description": "与 tools.data_gate 同枚举；渲染层映射为 完整数据/部分数据/数据不足"
+    },
+    "risk_flags": {
       "type": "array",
       "items": {
+        "type": "string"
+      },
+      "minItems": 1
+    },
+    "sentiment_total": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100
+    },
+    "sentiment_breakdown": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "prefixItems": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "string"
+          },
+          {
+            "type": "number"
+          }
+        ],
+        "minItems": 3
+      }
+    },
+    "divergence": {
+      "type": "object",
+      "required": [
+        "type",
+        "penalty",
+        "cap_applied",
+        "note"
+      ],
+      "properties": {
+        "type": {
+          "type": "string"
+        },
+        "penalty": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 20
+        },
+        "cap_applied": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "extreme_loss": {
+      "type": "object",
+      "required": [
+        "level",
+        "short_term_veto",
+        "note"
+      ],
+      "properties": {
+        "level": {
+          "type": "string"
+        },
+        "short_term_veto": {
+          "type": "boolean"
+        },
+        "note": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "position_budget": {
+      "type": "object",
+      "required": [
+        "max_position_cap",
+        "cash_buffer_min",
+        "single_leader_cap",
+        "single_core_cap",
+        "guidance"
+      ],
+      "properties": {
+        "max_position_cap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "cash_buffer_min": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "single_leader_cap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "single_core_cap": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 100
+        },
+        "guidance": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": true
+    },
+    "mainline": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 6
+      }
+    },
+    "preopen_matrix": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 6
+      }
+    },
+    "data_audit": {
+      "type": "array",
+      "items": {
+        "type": "array",
+        "minItems": 4
+      }
+    },
+    "next_day_watchlist": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
         "type": "object",
-        "required": ["symbol", "entry_trigger", "defense_line", "invalidation_condition"],
+        "required": [
+          "symbol",
+          "entry_trigger",
+          "defense_line",
+          "invalidation_condition"
+        ],
         "properties": {
-          "symbol": {"type": "string"},
-          "entry_trigger": {"type": "string"},
-          "defense_line": {"type": "string"},
-          "invalidation_condition": {"type": "string"}
+          "symbol": {
+            "type": "string"
+          },
+          "role": {
+            "type": "string"
+          },
+          "sector": {
+            "type": "string"
+          },
+          "entry_trigger": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "defense_line": {
+            "type": "string"
+          },
+          "invalidation_condition": {
+            "type": "string"
+          }
         },
         "additionalProperties": true
       }
+    },
+    "sentiment_raw_total": {
+      "type": "number",
+      "minimum": 0,
+      "maximum": 100,
+      "description": "情绪五项分加权合计（未扣撕裂分）"
+    },
+    "shrinking_cap_applied": {
+      "type": "boolean",
+      "description": "缩量上涨 60 分封顶是否生效"
     }
   },
   "additionalProperties": true

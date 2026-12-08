@@ -4,7 +4,7 @@ import math
 
 from tools.probability_contract import SUM_TOLERANCE
 
-from .common import clamp, require_range, result
+from .common import clamp, coerce_percent, require_range, result
 
 
 REGIME_PRIORS = {
@@ -18,25 +18,110 @@ REGIME_PRIORS = {
 }
 
 
+SENTIMENT_WEIGHTS = {
+    "breadth_score": 0.25,
+    "limit_score": 0.20,
+    "ladder_score": 0.20,
+    "blown_score": 0.20,
+    "amount_score": 0.15,
+}
+
+# 情绪五项分映射表（唯一确定性口径，报告与台账不得自行发明分档）。
+SENTIMENT_SUBSCORE_MAPPING = {
+    "breadth_score": "红盘率 up_ratio(%) 直接映射：0→0，50→50，100→100",
+    "limit_score": "昨涨停溢价超额 premium(%)：50 + premium×10，-5%→0，0→50，+5%→100",
+    "ladder_score": "连板晋级率 promotion(%)：promotion/80×100，≥80% 满分",
+    "blown_score": "全市场炸板率 break_rate(%)：100 - break_rate×2，0%→100，≥50%→0",
+    "amount_score": "两市成交额较 5 日均量偏离 volume_dev(%)：50 + volume_dev×2.5，-20%→0，0→50，+20%→100",
+}
+
+
+def calculate_sentiment_subscores(
+        up_ratio=None, premium=None, promotion=None, break_rate=None, volume_dev=None,
+        input_snapshot_id=None):
+    """把五项原始指标映射为 0–100 情绪分项（`calculate_market_sentiment_score` 的唯一入口）。
+
+    历史实现只接收五个 0–100 分项，分项怎么算没有任何函数或文档，导致
+    `sentiment_total` 不可复现、`report-daily` 的分位校准失去意义。本函数把映射表
+    固化为确定性口径；缺失指标返回 None，由调用方决定是否继续（缺失会被
+    `calculate_market_sentiment_score` 计入 `scored_weight` 与 `missing`）。
+
+    分档为经验设定、未经历史样本校准，报告不得表述为已验证阈值。
+    """
+    missing = []
+    scores = {}
+
+    if up_ratio is None:
+        missing.append("up_ratio")
+        scores["breadth_score"] = None
+    else:
+        scores["breadth_score"] = clamp(coerce_percent("up_ratio", up_ratio))
+
+    if premium is None:
+        missing.append("premium")
+        scores["limit_score"] = None
+    else:
+        scores["limit_score"] = clamp(50.0 + coerce_percent("premium", premium, -100.0, 100.0) * 10.0)
+
+    if promotion is None:
+        missing.append("promotion")
+        scores["ladder_score"] = None
+    else:
+        scores["ladder_score"] = clamp(coerce_percent("promotion", promotion) / 80.0 * 100.0)
+
+    if break_rate is None:
+        missing.append("break_rate")
+        scores["blown_score"] = None
+    else:
+        scores["blown_score"] = clamp(100.0 - coerce_percent("break_rate", break_rate) * 2.0)
+
+    if volume_dev is None:
+        missing.append("volume_dev")
+        scores["amount_score"] = None
+    else:
+        scores["amount_score"] = clamp(50.0 + coerce_percent("volume_dev", volume_dev, -100.0, 100.0) * 2.5)
+
+    available = {name: value for name, value in scores.items() if value is not None}
+    scored_weight = round(sum(SENTIMENT_WEIGHTS[name] for name in available) * 100, 2)
+    value = {
+        name: (round(item, 4) if isinstance(item, float) else item)
+        for name, item in scores.items()
+    }
+    value["scored_weight"] = scored_weight
+    value["mapping"] = dict(SENTIMENT_SUBSCORE_MAPPING)
+    value["calibration_status"] = "uncalibrated"
+    if not available:
+        return result("N/A", "sentiment-subscores-v1", input_snapshot_id, missing, "unavailable")
+    return result(
+        value, "sentiment-subscores-v1", input_snapshot_id, missing,
+        scored_weight=scored_weight, calibration_status="uncalibrated",
+    )
+
+
 def calculate_market_sentiment_score(
         breadth_score=None, limit_score=None, ladder_score=None, blown_score=None,
         amount_score=None, shrinking_rise=False, amount_ratio=None,
         breadth_ratio=None, volume_dev=None, up_ratio=None, coverage=None, input_snapshot_id=None,
-        divergence_penalty=0.0, divergence_cap=False):
+        divergence_penalty=None, divergence_cap=None):
     """计算收盘五项情绪分，并对缩量上涨执行 60 分封顶。
 
-    二八撕裂接线：调用方应把 calculate_market_divergence_index 的
-    score_penalty / cap_applied 透传为 divergence_penalty / divergence_cap。
+    二八撕裂接线：`divergence_penalty` / `divergence_cap` 为**必填**，必须把
+    `calculate_market_divergence_index` 的 `score_penalty` / `cap_applied` 原样透传。
+    历史实现默认 0/False，漏传时静默输出未扣分的原始加权分（口径造假），现已移除：
+    缺任一项即返回 `N/A`。
+
     顺序固定为「缩量封顶 -> 扣分 -> 撕裂封顶」，确保最终分不超过 60。
+    `coverage` 接受数值或百分比字符串（如 "85%"），便于直接透传 Handoff/Artifact 字段。
     """
+    # 先做取值域校验（越界必须显式报错），再做必填校验。
     require_range("divergence_penalty", divergence_penalty, 0, 20)
-    weights = {
-        "breadth_score": 0.25,
-        "limit_score": 0.20,
-        "ladder_score": 0.20,
-        "blown_score": 0.20,
-        "amount_score": 0.15,
-    }
+    missing_divergence = [
+        name for name, value in (("divergence_penalty", divergence_penalty), ("divergence_cap", divergence_cap))
+        if value is None
+    ]
+    if missing_divergence:
+        return result("N/A", "market-sentiment-v1", input_snapshot_id, missing_divergence, "unavailable")
+    weights = dict(SENTIMENT_WEIGHTS)
     values = {
         "breadth_score": breadth_score,
         "limit_score": limit_score,
@@ -52,9 +137,9 @@ def calculate_market_sentiment_score(
         require_range(name, value)
     scored_weight = sum(weights[name] for name in available)
     effective_coverage = scored_weight * 100
+    coverage = coerce_percent("coverage", coverage)
     if coverage is not None:
-        require_range("coverage", coverage)
-        effective_coverage = min(effective_coverage, float(coverage))
+        effective_coverage = min(effective_coverage, coverage)
     if effective_coverage < 70:
         return result("N/A", "market-sentiment-v1", input_snapshot_id,
                       missing + ["coverage>=70"], "unavailable",
@@ -162,7 +247,7 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
         probabilities = {"up": p_up, "side": p_side, "down": p_down}
     if mode == "close" and probabilities is None:
         probabilities = sentiment_score
-    require_range("coverage", coverage)
+    coverage = coerce_percent("coverage", coverage)
     if coverage < 70:
         return result("N/A", f"opportunity-{mode}-v1", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
     if mode == "close":
@@ -370,7 +455,7 @@ def calculate_sentiment_opportunity_score(
     `nuclear_count=0`（无罚分）与 `emotion_cycle="ferment"`（+5 分），漏传时会在
     未核验核按钮家数与情绪周期的情况下静默抬高机会分；现已移除，缺任一即返回 `N/A`。
     """
-    require_range("coverage", coverage)
+    coverage = coerce_percent("coverage", coverage)
     if coverage < 70:
         return result("N/A", "opportunity-sentiment-v1", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
 
@@ -481,43 +566,118 @@ def assess_catalyst_exhaustion(
 calculate_catalyst_exhaustion = assess_catalyst_exhaustion
 
 
+def calculate_fake_positive_candle(
+        open_price=None, high=None, low=None, close=None, previous_close=None,
+        pullback_threshold_pct=1.5, body_threshold_pct=0.5, input_snapshot_id=None):
+    """确定性判定「假阳线诱多」与日内回落幅度（唯一口径，取代模型目测）。
+
+    口径：
+    - `is_fake_positive`：收盘高于昨收（收红）但低于开盘（实体为阴），即高开低走假阳线；
+    - `intraday_pullback_pct`：自日内高点回落幅度占昨收比例 = (high - close) / previous_close × 100；
+    - `is_fake_positive_trap`：假阳线且（回落幅度 ≥ `pullback_threshold_pct` 或实体跌幅 ≥ `body_threshold_pct`）。
+
+    `calculate_market_divergence_index` 的 `fake_positive_trap` / `intraday_pullback_pct`
+    必须来自本函数输出，不得由模型自行判断；历史入参 `high_low_spread` 的单位（点 vs %）
+    从未定义，现统一为「占昨收百分比」。
+    """
+    fields = {"open": open_price, "high": high, "low": low, "close": close, "previous_close": previous_close}
+    missing = [name for name, value in fields.items() if value is None]
+    if missing:
+        return result("N/A", "fake-positive-candle-v1", input_snapshot_id, missing, "unavailable")
+    try:
+        open_v, high_v, low_v, close_v, prev_v = (
+            float(fields[name]) for name in ("open", "high", "low", "close", "previous_close")
+        )
+    except (TypeError, ValueError):
+        return result("N/A", "fake-positive-candle-v1", input_snapshot_id, ["numeric_ohlc"], "unavailable")
+    if prev_v <= 0:
+        return result("N/A", "fake-positive-candle-v1", input_snapshot_id, ["previous_close>0"], "unavailable")
+    if high_v < low_v:
+        return result("N/A", "fake-positive-candle-v1", input_snapshot_id, ["high>=low"], "unavailable")
+
+    is_fake_positive = close_v > prev_v and close_v < open_v
+    intraday_pullback_pct = (high_v - close_v) / prev_v * 100.0
+    body_pct = (close_v - open_v) / prev_v * 100.0
+    high_low_spread_pct = (high_v - low_v) / prev_v * 100.0
+    is_trap = is_fake_positive and (
+        intraday_pullback_pct >= float(pullback_threshold_pct) or body_pct <= -float(body_threshold_pct)
+    )
+    value = {
+        "is_fake_positive": is_fake_positive,
+        "is_fake_positive_trap": is_trap,
+        "intraday_pullback_pct": round(intraday_pullback_pct, 4),
+        "body_pct": round(body_pct, 4),
+        "high_low_spread_pct": round(high_low_spread_pct, 4),
+        "thresholds": {
+            "pullback_threshold_pct": float(pullback_threshold_pct),
+            "body_threshold_pct": float(body_threshold_pct),
+        },
+        "basis": "占昨收百分比；is_fake_positive = close>previous_close 且 close<open",
+    }
+    return result(value, "fake-positive-candle-v1", input_snapshot_id)
+
+
 def calculate_market_divergence_index(
-    index_pct=0.0,
-    breadth_ratio=50.0,
-    median_pct=0.0,
-    high_low_spread=0.0,
-    is_fake_positive=False,
+    index_pct=None,
+    breadth_ratio=None,
+    median_pct=None,
+    high_low_spread=None,
+    intraday_pullback_pct=None,
+    is_fake_positive=None,
     input_snapshot_id=None,
     score_penalty=None,
     cap_applied=None,
+    fake_positive_trap=None,
 ):
     """
     量化全市场二八撕裂与假阳线诱多指数。
     - 严重二八撕裂 (extreme_polarization): 指数上涨 (index_pct >= 0.2) 但全市场红盘率极低 (breadth_ratio <= 35.0 或 median_pct <= -1.0)；
-    - 假阳线诱多 (fake_positive_trap): 指数收红但日内高开低走大阴线 (is_fake_positive=True 或 high_low_spread >= 1.5)；
+    - 假阳线诱多 (fake_positive_trap): 指数收红但日内高开低走大阴线（`fake_positive_trap` 为真，或 `intraday_pullback_pct` >= 1.5）；
     - 健康普涨 (healthy_broad_rise): 指数收红且红盘率 >= 60.0% 且中位数良好 (median_pct >= 0.5)；
     - 中性分化 (neutral): 常态震荡。
+
+    必填：`index_pct`、`breadth_ratio`、`median_pct`（缺任一即 `N/A`；历史版本默认
+    0/50/0，无参调用会静默产出「无撕裂」的假阴性）。假阳线证据（`fake_positive_trap`
+    或 `intraday_pullback_pct`）缺失时不得判定为无诱多：返回 `trap_unverified=true`、
+    `status=partial` 并在 `missing` 标注 `fake_positive_evidence`。
+
+    `intraday_pullback_pct` 与历史别名 `high_low_spread` 统一为「占昨收百分比」，
+    推荐由 `calculate_fake_positive_candle` 输出后透传。
 
     输出的 score_penalty / cap_applied（及同义的 divergence_penalty / divergence_cap）
     必须回灌 calculate_market_sentiment_score，不得只展示撕裂提示而保留未扣分的总分。
     """
+    required = {"index_pct": index_pct, "breadth_ratio": breadth_ratio, "median_pct": median_pct}
+    missing_required = [name for name, value in required.items() if value is None]
+    if missing_required:
+        return result("N/A", "market-divergence-v1", input_snapshot_id, missing_required, "unavailable")
     try:
-        idx_p = float(index_pct) if index_pct is not None else 0.0
-        brd_r = float(breadth_ratio) if breadth_ratio is not None else 50.0
-        med_p = float(median_pct) if median_pct is not None else 0.0
-        hl_spd = float(high_low_spread) if high_low_spread is not None else 0.0
-        fake_p = bool(is_fake_positive)
+        idx_p = float(index_pct)
+        brd_r = float(breadth_ratio)
+        med_p = float(median_pct)
     except (TypeError, ValueError):
         return result("N/A", "market-divergence-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
     require_range("breadth_ratio", brd_r, 0, 100)
+
+    trap_flag = fake_positive_trap if fake_positive_trap is not None else is_fake_positive
+    pullback = intraday_pullback_pct if intraday_pullback_pct is not None else high_low_spread
+    missing: list = []
+    trap_unverified = trap_flag is None and pullback is None
+    if trap_unverified:
+        missing.append("fake_positive_evidence")
+    if pullback is not None:
+        try:
+            pullback = float(pullback)
+        except (TypeError, ValueError):
+            return result("N/A", "market-divergence-v1", input_snapshot_id, ["numeric_pullback_pct"], "unavailable")
 
     polarization_base = clamp((idx_p - med_p) * 20.0, 0, 80)
     breadth_penalty = clamp((50.0 - brd_r) * 0.8, 0, 40) if brd_r < 50.0 else 0.0
     polarization_index = clamp(polarization_base + breadth_penalty, 0, 100)
 
     is_extreme = idx_p >= 0.2 and (brd_r <= 35.0 or med_p <= -1.0)
-    is_trap = idx_p > 0 and (fake_p or hl_spd >= 1.5)
+    is_trap = idx_p > 0 and (bool(trap_flag) or (pullback is not None and pullback >= 1.5))
 
     if is_extreme:
         div_type = "extreme_polarization"
@@ -556,14 +716,16 @@ def calculate_market_divergence_index(
         "divergence_penalty": penalty,
         "divergence_cap": cap_60,
         "tactical_guidance": advice,
+        "trap_unverified": trap_unverified,
         "metrics": {
             "index_pct": round(idx_p, 2),
             "breadth_ratio": round(brd_r, 2),
             "median_pct": round(med_p, 2),
-            "is_fake_positive": fake_p,
+            "fake_positive_trap": None if trap_flag is None else bool(trap_flag),
+            "intraday_pullback_pct": None if pullback is None else round(float(pullback), 4),
         },
     }
-    return result(value, "market-divergence-v1", input_snapshot_id)
+    return result(value, "market-divergence-v1", input_snapshot_id, missing, trap_unverified=trap_unverified)
 
 
 def filter_intraday_impulse(
@@ -679,27 +841,41 @@ def reconcile_watchlist_triggers(triggers, observations, input_snapshot_id=None)
 
 
 def calculate_tactical_position_budget(
-    sentiment_total=50.0,
-    market_regime="S2",
-    divergence_level="neutral",
-    extreme_loss_ratio=0.0,
+    sentiment_total=None,
+    market_regime=None,
+    divergence_level=None,
+    extreme_loss_ratio=None,
+    short_term_veto=None,
     input_snapshot_id=None,
 ):
     """
     计算次日实战推荐总仓位上限与单票风险配额。
-    - sentiment_total: 0-100 全市场情绪得分
-    - market_regime: S0-S6 市场环境
-    - divergence_level: healthy / neutral / extreme_polarization / fake_positive_trap；
-      severe_divergence 是 extreme_polarization 的历史别名，二者等价（仍被接受）。
-    - extreme_loss_ratio: 日内恶性亏钱个股占比(%)
-    """
-    try:
-        sent = float(sentiment_total) if sentiment_total is not None else 50.0
-        ext_loss = float(extreme_loss_ratio) if extreme_loss_ratio is not None else 0.0
-    except (TypeError, ValueError):
-        return result("N/A", "tactical-position-budget-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
+    - sentiment_total: 0-100 全市场情绪得分（必填）
+    - market_regime: S0-S6 市场环境（必填；非法值返回 `N/A`，历史实现回落 30% 等同于给未知环境发放仓位）
+    - divergence_level: healthy / neutral / extreme_polarization / fake_positive_trap（必填）；
+      severe_divergence 是 extreme_polarization 的历史别名，二者等价（仍被接受）
+    - extreme_loss_ratio: 日内恶性亏钱个股占比(%)，分母为全市场触板家数（涨停+炸板）；
+      缺失时不做扣减，但输出 `extreme_loss_unverified=true` 与 `status=partial`
+    - short_term_veto: `calculate_extreme_loss_effect` 的一票否决；为真时单票接力额度归零
 
-    regime = str(market_regime).upper()
+    `extreme_loss_ratio` 口径：`big_face_count / max(涨停家数 + 炸板家数, 1) × 100`。
+    """
+    missing = []
+    if sentiment_total is None:
+        missing.append("sentiment_total")
+    regime = str(market_regime).upper() if market_regime is not None else ""
+    if market_regime is None:
+        missing.append("market_regime")
+    if divergence_level is None:
+        missing.append("divergence_level")
+    if missing:
+        return result("N/A", "tactical-position-budget-v1", input_snapshot_id, missing, "unavailable")
+    try:
+        sent = float(sentiment_total)
+    except (TypeError, ValueError):
+        return result("N/A", "tactical-position-budget-v1", input_snapshot_id, ["numeric_sentiment_total"], "unavailable")
+    require_range("sentiment_total", sent)
+
     regime_base_map = {
         "S0": 10.0,   # 恐慌急跌底：空仓或轻仓左侧首仓试错
         "S1": 30.0,   # 止跌修复期：轻仓试错先锋龙头
@@ -709,7 +885,10 @@ def calculate_tactical_position_budget(
         "S5": 25.0,   # 高位滞涨出货：果断减仓防守
         "S6": 0.0,    # 无序单边阴跌退潮：绝对空仓
     }
-    base_cap = regime_base_map.get(regime, 30.0)
+    if regime not in regime_base_map:
+        return result("N/A", "tactical-position-budget-v1", input_snapshot_id,
+                      ["market_regime in S0-S6"], "unavailable")
+    base_cap = regime_base_map[regime]
 
     # 情绪分微调
     if sent < 45.0:
@@ -719,17 +898,37 @@ def calculate_tactical_position_budget(
 
     # 二八极端割裂与假阳线诱多封顶
     div_level = str(divergence_level).lower()
-    if div_level in ("severe_divergence", "extreme_polarization", "fake_positive_trap"):
+    divergence_capped = div_level in ("severe_divergence", "extreme_polarization", "fake_positive_trap")
+    if divergence_capped:
         base_cap = min(base_cap, 30.0)
 
     # 极端亏钱效应扣减（按严重度降序判定，避免高阈值分支被低阈值分支遮蔽）
-    if ext_loss >= 25.0:
-        base_cap = 0.0
-    elif ext_loss >= 15.0:
-        base_cap = min(base_cap, 20.0)
+    extreme_loss_unverified = extreme_loss_ratio is None
+    if extreme_loss_unverified:
+        missing.append("extreme_loss_ratio")
+    else:
+        try:
+            ext_loss = float(extreme_loss_ratio)
+        except (TypeError, ValueError):
+            return result("N/A", "tactical-position-budget-v1", input_snapshot_id,
+                          ["numeric_extreme_loss_ratio"], "unavailable")
+        if ext_loss >= 25.0:
+            base_cap = 0.0
+        elif ext_loss >= 15.0:
+            base_cap = min(base_cap, 20.0)
+
+    # 短线接力一票否决：禁止追涨任何连板，单票先锋额度归零并压缩总仓位
+    short_term_veto_unverified = short_term_veto is None
+    if short_term_veto_unverified:
+        missing.append("short_term_veto")
+    veto_applied = bool(short_term_veto)
+    if veto_applied:
+        base_cap = min(base_cap, 30.0)
 
     max_position_cap = max(0.0, min(80.0, base_cap))
     single_leader_cap = min(15.0, round(max_position_cap * 0.4, 1)) if max_position_cap > 0 else 0.0
+    if veto_applied:
+        single_leader_cap = 0.0
     single_core_cap = min(25.0, round(max_position_cap * 0.6, 1)) if max_position_cap > 0 else 0.0
     cash_buffer_min = round(100.0 - max_position_cap, 1)
 
@@ -746,18 +945,26 @@ def calculate_tactical_position_budget(
         "single_core_cap": single_core_cap,
         "cash_buffer_min": cash_buffer_min,
         "tactical_guidance": guidance,
-        "regime_base": regime_base_map.get(regime, 30.0),
-        "divergence_capped": div_level in ("severe_divergence", "extreme_polarization", "fake_positive_trap"),
+        "regime_base": regime_base_map[regime],
+        "divergence_capped": divergence_capped,
+        "short_term_veto_applied": veto_applied,
+        "relay_allowed": not veto_applied,
+        "extreme_loss_unverified": extreme_loss_unverified,
+        "short_term_veto_unverified": short_term_veto_unverified,
+        "extreme_loss_ratio_basis": "big_face_count / max(涨停家数 + 炸板家数, 1) × 100",
     }
-    return result(value, "tactical-position-budget-v1", input_snapshot_id)
+    return result(value, "tactical-position-budget-v1", input_snapshot_id, missing,
+                  divergence_capped=divergence_capped, short_term_veto_applied=veto_applied,
+                  extreme_loss_unverified=extreme_loss_unverified,
+                  short_term_veto_unverified=short_term_veto_unverified)
 
 
 def calculate_extreme_loss_effect(
-    limit_down_count=0,
-    limit_down_sealed_amount_yi=0.0,
-    nuclear_count=0,
-    big_face_count=0,
-    nuclear_sealed_max_yi=0.0,
+    limit_down_count=None,
+    limit_down_sealed_amount_yi=None,
+    nuclear_count=None,
+    big_face_count=None,
+    nuclear_sealed_max_yi=None,
     input_snapshot_id=None,
 ):
     """
@@ -767,24 +974,68 @@ def calculate_extreme_loss_effect(
     - nuclear_count: 一字跌停(核按钮)家数
     - big_face_count: 日内冲高回落大面个股数量(日内最高>=5%且收盘<=-3%)
     - nuclear_sealed_max_yi: 单只标的最大一字封单金额(亿元)
+
+    流动性冻结证据（`limit_down_sealed_amount_yi` / `nuclear_count` / `nuclear_sealed_max_yi`）
+    全部缺失时**不得**输出「安全区间」：直接返回 `N/A`。历史实现全部默认 0，无参调用即
+    静默产出 `loss_effect_level=low`（"极端亏钱效应处于安全区间"）的假安全结论。
     """
+    missing = [
+        name for name, value in (
+            ("limit_down_count", limit_down_count),
+            ("limit_down_sealed_amount_yi", limit_down_sealed_amount_yi),
+            ("nuclear_count", nuclear_count),
+            ("big_face_count", big_face_count),
+            ("nuclear_sealed_max_yi", nuclear_sealed_max_yi),
+        ) if value is None
+    ]
+    freeze_evidence_missing = all(
+        value is None for value in (limit_down_sealed_amount_yi, nuclear_count, nuclear_sealed_max_yi)
+    )
+    if freeze_evidence_missing:
+        return result("N/A", "extreme-loss-effect-v1", input_snapshot_id, missing, "unavailable")
+
+    def _num(value, name, cast=float):
+        if value is None:
+            return None
+        try:
+            return cast(value)
+        except (TypeError, ValueError):
+            raise ValueError(f"{name} 必须是数值")
+
     try:
-        ld_cnt = int(limit_down_count) if limit_down_count is not None else 0
-        ld_sealed = float(limit_down_sealed_amount_yi) if limit_down_sealed_amount_yi is not None else 0.0
-        nuc_cnt = int(nuclear_count) if nuclear_count is not None else 0
-        face_cnt = int(big_face_count) if big_face_count is not None else 0
-        nuc_max = float(nuclear_sealed_max_yi) if nuclear_sealed_max_yi is not None else 0.0
-    except (TypeError, ValueError):
+        ld_cnt = _num(limit_down_count, "limit_down_count", int)
+        ld_sealed = _num(limit_down_sealed_amount_yi, "limit_down_sealed_amount_yi")
+        nuc_cnt = _num(nuclear_count, "nuclear_count", int)
+        face_cnt = _num(big_face_count, "big_face_count", int)
+        nuc_max = _num(nuclear_sealed_max_yi, "nuclear_sealed_max_yi")
+    except ValueError:
         return result("N/A", "extreme-loss-effect-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
-    is_liquidity_frozen = (ld_sealed >= 30.0) or (nuc_cnt >= 3) or (nuc_max >= 8.0)
-    is_severe_loss = (face_cnt >= 15) or (ld_cnt >= 20) or is_liquidity_frozen
+    veto_basis = []
+    if ld_sealed is not None and ld_sealed >= 30.0:
+        veto_basis.append("limit_down_sealed_amount_yi>=30")
+    if nuc_cnt is not None and nuc_cnt >= 3:
+        veto_basis.append("nuclear_count>=3")
+    if nuc_max is not None and nuc_max >= 8.0:
+        veto_basis.append("nuclear_sealed_max_yi>=8")
+    is_liquidity_frozen = bool(veto_basis)
+    severe_basis = list(veto_basis)
+    if face_cnt is not None and face_cnt >= 15:
+        severe_basis.append("big_face_count>=15")
+    if ld_cnt is not None and ld_cnt >= 20:
+        severe_basis.append("limit_down_count>=20")
+    is_severe_loss = bool(severe_basis)
 
     if is_severe_loss:
         loss_level = "severe"
         short_term_veto = True
         prompt = "【高危预警：流动性踩踏】跌停巨额封死或大面个股集中爆发，高位获利盘不计成本出逃，触发短线接力一票否决，坚决严禁追涨任何连板个股！"
-    elif face_cnt >= 8 or ld_cnt >= 10 or ld_sealed >= 15.0 or nuc_cnt >= 1:
+    elif (
+        (face_cnt is not None and face_cnt >= 8)
+        or (ld_cnt is not None and ld_cnt >= 10)
+        or (ld_sealed is not None and ld_sealed >= 15.0)
+        or (nuc_cnt is not None and nuc_cnt >= 1)
+    ):
         loss_level = "medium"
         short_term_veto = False
         prompt = "【警惕分歧】局部亏钱效应显现，炸板大面增加，前排去弱留强，后排杂毛严禁盲目接力。"
@@ -797,14 +1048,17 @@ def calculate_extreme_loss_effect(
         "loss_effect_level": loss_level,
         "short_term_veto": short_term_veto,
         "is_liquidity_frozen": is_liquidity_frozen,
+        "veto_basis": veto_basis,
+        "evidence_complete": not missing,
         "metrics": {
             "limit_down_count": ld_cnt,
-            "limit_down_sealed_amount_yi": round(ld_sealed, 2),
+            "limit_down_sealed_amount_yi": None if ld_sealed is None else round(ld_sealed, 2),
             "nuclear_count": nuc_cnt,
             "big_face_count": face_cnt,
-            "nuclear_sealed_max_yi": round(nuc_max, 2),
+            "nuclear_sealed_max_yi": None if nuc_max is None else round(nuc_max, 2),
         },
         "risk_prompt": prompt,
     }
-    return result(value, "extreme-loss-effect-v1", input_snapshot_id)
+    return result(value, "extreme-loss-effect-v1", input_snapshot_id, missing,
+                  short_term_veto=short_term_veto, is_liquidity_frozen=is_liquidity_frozen)
 

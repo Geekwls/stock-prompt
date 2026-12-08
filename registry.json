@@ -2,16 +2,16 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "project": {
     "name": "a-stock-research",
-    "version": "8.1.5",
+    "version": "8.1.6",
     "description": "A-Share Quantitative & Wyckoff Research Protocol for Autonomous Agents (Agent Plugins 1.0)",
     "homepage": "https://github.com/Geekwls/stock-prompt"
   },
   "skills": [
     {
       "id": "daily-review",
-      "display_name": "A股每日主线与产业链共振复盘",
+      "display_name": "A股每日复盘与次日实战作战池",
       "source": ".agents/skills/daily-review",
-      "prompt_target": "prompts/daily-review/A股每日主线与产业链共振复盘.md",
+      "prompt_target": "prompts/daily-review/A股每日复盘与次日实战作战池.md",
       "bundled_scripts": [
         "stock_prompt.py",
         "generate_report_card.py",
@@ -110,7 +110,7 @@
   },
   "mcp": {
     "name": "marketgraph-data",
-    "version": "2.4.0",
+    "version": "2.5.0",
     "entrypoint": "mcp/marketgraph-mcp/server.py",
     "tools": [
       "get_stock_quote",

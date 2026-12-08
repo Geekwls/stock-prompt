@@ -3,6 +3,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from datetime import date
 from pathlib import Path
 
@@ -26,6 +27,15 @@ def payload(as_of="2026-09-04 15:00 +08:00", report_type="daily"):
         "watchlist": ["300308"],
         "risk_flags": [],
         "next_triggers": ["放量突破"],
+        # daily 写入路径强制要求 review_delta（连续复盘与判断审计）
+        "review_delta": {
+            "previous_snapshot_id": None,
+            "changed_facts": [],
+            "conclusion_delta": [],
+            "confirmed_hypotheses": [],
+            "invalidated_hypotheses": [],
+            "unchanged_but_important": [],
+        },
     }
     if report_type == "stock":
         result["subject"] = {"type": "stock", "id": "300308", "name": "中际旭创"}
@@ -110,11 +120,78 @@ class HandoffStoreTest(unittest.TestCase):
         item["next_triggers"][0]["status"] = "maybe"
         self.assertTrue(any("status" in error for error in STORE.validate_handoff(item)))
 
+    def test_reconciled_trigger_statuses_are_accepted(self):
+        """reconcile_watchlist_triggers 的核销输出必须能写回 Handoff。"""
+        item = payload()
+        item["next_triggers"] = [
+            {"id": "T1", "condition": "放量突破", "status": "abandoned"},
+            {"id": "T2", "condition": "分时均线承接", "status": "stop_loss"},
+        ]
+        self.assertEqual(STORE.validate_handoff(item), [])
+
+    def test_daily_write_requires_review_delta_but_read_stays_lenient(self):
+        item = payload()
+        item.pop("review_delta")
+        # 读取路径（validate_handoff 默认）保持宽松，历史文件仍可读
+        self.assertEqual(STORE.validate_handoff(item), [])
+        with self.assertRaisesRegex(ValueError, "review_delta"):
+            STORE.prepare_handoff(item, "8.1.6")
+
+    def test_daily_write_rejects_non_trading_day(self):
+        weekend = payload(as_of="2026-09-05 15:00 +08:00")  # 星期六
+        with self.assertRaisesRegex(ValueError, "不是 A 股交易日"):
+            STORE.prepare_handoff(weekend, "8.1.6")
+
     def test_optional_handoff_status_is_validated(self):
         item = payload() | {"status": "partial"}
         self.assertEqual(STORE.validate_handoff(item), [])
         item["status"] = "unknown"
         self.assertTrue(any("status" in error for error in STORE.validate_handoff(item)))
+
+    def test_daily_write_respects_close_review_window_for_same_day(self):
+        """当日完整收盘交接必须 ≥15:00；盘中快照（status=partial）不受限。"""
+        today = date.today()
+        if today.weekday() >= 5:
+            self.skipTest("周末不构造当日交易日用例")
+        item = payload(as_of=f"{today.isoformat()} 15:00 +08:00")
+
+        def fake_validator(date_str, phase, **kwargs):
+            if kwargs.get("allow_backfill"):
+                return True, ""
+            return False, "当前时刻 10:00 不在 close_review 阶段允许窗口"
+
+        with mock.patch("trading_calendar.validate_record_date", side_effect=fake_validator):
+            with self.assertRaisesRegex(ValueError, "时段门禁"):
+                STORE.prepare_handoff(item, "8.1.6")
+            partial = dict(item, status="partial")
+            prepared = STORE.prepare_handoff(partial, "8.1.6")
+            self.assertEqual(prepared["status"], "partial")
+            allowed = STORE.prepare_handoff(item, "8.1.6", allow_backfill=True)
+            self.assertEqual(allowed["report_type"], "daily")
+
+    def test_gate_fields_are_validated_on_write(self):
+        item = payload() | {"data_status": "ok", "coverage_band": "high"}
+        prepared = STORE.prepare_handoff(item, "8.1.6")
+        self.assertEqual(prepared["data_status"], "ok")
+        self.assertEqual(prepared["coverage_band"], "high")
+        with self.assertRaisesRegex(ValueError, "data_status"):
+            STORE.prepare_handoff(payload() | {"data_status": "degraded"}, "8.1.6")
+        with self.assertRaisesRegex(ValueError, "coverage_band"):
+            STORE.prepare_handoff(payload() | {"coverage_band": "great"}, "8.1.6")
+
+    def test_handoff_artifact_is_complete_with_gate_fields(self):
+        from tools.artifacts import adapters
+
+        item = payload() | {"data_status": "ok", "coverage_band": "high"}
+        rotation = dict(item, report_type="rotation", regime_namespace="rotation-state-1-4")
+        artifact = adapters.mirror_handoff(rotation)
+        self.assertEqual(artifact["status"], "complete")
+        self.assertEqual(artifact["data_status"], "ok")
+        self.assertNotIn("gate_inputs_missing", artifact)
+        bare = adapters.mirror_handoff(dict(item, report_type="rotation", regime_namespace="rotation-state-1-4",
+                                            data_status=None, coverage_band=None))
+        self.assertEqual(bare["status"], "degraded")
+        self.assertEqual(bare["gate_inputs_missing"], ["coverage_band", "data_status"])
 
     def test_latest_skips_corrupt_and_uses_weekday_window(self):
         with tempfile.TemporaryDirectory() as temporary:

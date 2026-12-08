@@ -1,10 +1,12 @@
 import unittest
 
 from tools.calculations.market import (
+    calculate_fake_positive_candle,
     calculate_market_divergence_index,
     calculate_market_sentiment_score,
     calculate_opportunity_score,
     calculate_price_range,
+    calculate_sentiment_subscores,
     calculate_tactical_position_budget,
 )
 from tools.calculations.metrics import calculate_calibration_curve
@@ -14,22 +16,47 @@ from tools.calculations.stock import calculate_price_position, calculate_relativ
 
 class CalculationAliasesTest(unittest.TestCase):
     def test_market_sentiment_weighting_missing_audit_and_cap(self):
-        self.assertEqual(calculate_market_sentiment_score(60, 70, 60, 65, 75)["value"], 65.25)
-        capped = calculate_market_sentiment_score(90, 90, 90, 90, 90, volume_dev=-5, up_ratio=60)
+        self.assertEqual(
+            calculate_market_sentiment_score(60, 70, 60, 65, 75, divergence_penalty=0.0, divergence_cap=False)["value"],
+            65.25,
+        )
+        capped = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90, volume_dev=-5, up_ratio=60,
+            divergence_penalty=0.0, divergence_cap=False,
+        )
         self.assertEqual(capped["value"], 60.0)
         self.assertTrue(capped["cap_applied"])
-        partial = calculate_market_sentiment_score(breadth_score=80, limit_score=60)
+        partial = calculate_market_sentiment_score(
+            breadth_score=80, limit_score=60, divergence_penalty=0.0, divergence_cap=False,
+        )
         self.assertEqual(partial["status"], "unavailable")
         self.assertEqual(partial["value"], "N/A")
         self.assertIn("amount_score", partial["missing"])
-        allowed = calculate_market_sentiment_score(80, 70, 60, 65, amount_score=None)
+        allowed = calculate_market_sentiment_score(
+            80, 70, 60, 65, amount_score=None, divergence_penalty=0.0, divergence_cap=False,
+        )
         self.assertEqual(allowed["status"], "partial")
 
+    def test_sentiment_requires_explicit_divergence_wiring(self):
+        """漏传撕裂回灌参数必须返回 N/A，不得静默输出未扣分的原始加权分。"""
+        for kwargs in ({}, {"divergence_penalty": 20.0}, {"divergence_cap": True}):
+            res = calculate_market_sentiment_score(90, 90, 90, 90, 90, **kwargs)
+            self.assertEqual(res["status"], "unavailable")
+            self.assertEqual(res["value"], "N/A")
+            self.assertTrue(any(name.startswith("divergence_") for name in res["missing"]))
+
+    def test_sentiment_accepts_percentage_string_coverage(self):
+        res = calculate_market_sentiment_score(
+            90, 90, 90, 90, 90, coverage="85%", divergence_penalty=0.0, divergence_cap=False,
+        )
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual(res["coverage"], 85.0)
+
     def test_sentiment_divergence_penalty_and_cap(self):
-        base = calculate_market_sentiment_score(90, 90, 90, 90, 90)
+        base = calculate_market_sentiment_score(90, 90, 90, 90, 90, divergence_penalty=0.0, divergence_cap=False)
         self.assertEqual(base["value"], 90.0)
         with_penalty = calculate_market_sentiment_score(
-            90, 90, 90, 90, 90, divergence_penalty=20
+            90, 90, 90, 90, 90, divergence_penalty=20, divergence_cap=False
         )
         self.assertEqual(with_penalty["value"], 70.0)
         self.assertEqual(with_penalty["divergence_penalty_applied"], 20.0)
@@ -52,7 +79,7 @@ class CalculationAliasesTest(unittest.TestCase):
     def test_end_to_end_divergence_wiring(self):
         """撕裂指数输出必须可直接透传情绪总分，且报告分 <=60。"""
         divergence = calculate_market_divergence_index(
-            index_pct=0.45, breadth_ratio=24.5, median_pct=-1.8,
+            index_pct=0.45, breadth_ratio=24.5, median_pct=-1.8, fake_positive_trap=False,
         )
         self.assertEqual(divergence["value"]["divergence_type"], "extreme_polarization")
         sentiment = calculate_market_sentiment_score(
@@ -68,7 +95,7 @@ class CalculationAliasesTest(unittest.TestCase):
         self.assertTrue(divergence["value"]["divergence_cap"])
         # 已校准值可由调用方覆盖。
         overridden = calculate_market_divergence_index(
-            index_pct=0.8, breadth_ratio=70, median_pct=1.2,
+            index_pct=0.8, breadth_ratio=70, median_pct=1.2, fake_positive_trap=False,
             score_penalty=12.0, cap_applied=True,
         )
         self.assertEqual(overridden["value"]["score_penalty"], 12.0)
@@ -82,6 +109,40 @@ class CalculationAliasesTest(unittest.TestCase):
                 sentiment_total=60, market_regime="S4", divergence_level="extreme_polarization"
             )["value"]["max_position_cap"],
         )
+
+    def test_divergence_requires_core_inputs_and_flags_unverified_trap(self):
+        self.assertEqual(calculate_market_divergence_index()["status"], "unavailable")
+        unverified = calculate_market_divergence_index(index_pct=0.4, breadth_ratio=45, median_pct=-0.3)
+        self.assertEqual(unverified["status"], "partial")
+        self.assertTrue(unverified["value"]["trap_unverified"])
+        self.assertIn("fake_positive_evidence", unverified["missing"])
+
+    def test_fake_positive_candle_is_deterministic(self):
+        trap = calculate_fake_positive_candle(
+            open_price=3950, high=3975, low=3930, close=3940, previous_close=3932,
+        )
+        self.assertTrue(trap["value"]["is_fake_positive"])
+        self.assertFalse(trap["value"]["is_fake_positive_trap"])  # 回落 0.89% < 1.5%，实体 -0.25% > -0.5%
+        deep = calculate_fake_positive_candle(
+            open_price=3990, high=3995, low=3920, close=3935, previous_close=3932,
+        )
+        self.assertTrue(deep["value"]["is_fake_positive_trap"])
+        self.assertEqual(calculate_fake_positive_candle()["status"], "unavailable")
+
+    def test_sentiment_subscores_mapping(self):
+        res = calculate_sentiment_subscores(
+            up_ratio=58, premium=2.4, promotion=55, break_rate=18, volume_dev=16,
+        )
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual(res["value"]["breadth_score"], 58.0)
+        self.assertEqual(res["value"]["limit_score"], 74.0)
+        self.assertEqual(res["value"]["ladder_score"], 68.75)
+        self.assertEqual(res["value"]["blown_score"], 64.0)
+        self.assertEqual(res["value"]["amount_score"], 90.0)
+        partial = calculate_sentiment_subscores(up_ratio=58)
+        self.assertEqual(partial["status"], "partial")
+        self.assertEqual(partial["value"]["scored_weight"], 25.0)
+        self.assertEqual(calculate_sentiment_subscores()["status"], "unavailable")
 
     def test_market_and_sector_aliases(self):
         opportunity = calculate_opportunity_score(p_up=36, p_side=48, p_down=16, space_up=.7, space_down=.72, mainline_quality=80, capital_continuity=75, crowding=35)

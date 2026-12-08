@@ -193,8 +193,10 @@ def validate_record_date(
                 f"的下一交易日应为 {expected}。禁止心算日历，请以 scripts/trading_calendar.py 输出为准"
             )
 
-    # 当前时刻阶段窗口：显式给出 current_time，或写入目标日就是当日时生效。
-    if (current_time is not None or day == now) and phase_name in PHASE_WINDOWS:
+    # 当前时刻阶段窗口：仅在「写入目标日就是当日」时生效（与本函数文档一致）。
+    # 历史实现只要传入 current_time 就对任意日期施加窗口，等于把「补录历史日期」也拦在门外；
+    # 补录历史日期的数据本已定格，不应受当前钟点约束。
+    if day == now and phase_name in PHASE_WINDOWS:
         start, end, label = PHASE_WINDOWS[phase_name]
         minutes = _clock_minutes(current_time)
         if minutes is not None and not (start <= minutes < end):

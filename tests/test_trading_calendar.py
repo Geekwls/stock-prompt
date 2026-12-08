@@ -173,6 +173,14 @@ class HandoffDateGateTest(unittest.TestCase):
             "watchlist": [],
             "risk_flags": [],
             "next_triggers": [],
+            "review_delta": {
+                "previous_snapshot_id": None,
+                "changed_facts": [],
+                "conclusion_delta": [],
+                "confirmed_hypotheses": [],
+                "invalidated_hypotheses": [],
+                "unchanged_but_important": [],
+            },
         }
         if trading_date:
             payload["trading_date"] = trading_date
@@ -196,8 +204,13 @@ class HandoffDateGateTest(unittest.TestCase):
         self.assertNotIn("trading_date_note", prepared)
 
     def test_non_prediction_types_keep_original_semantics(self):
-        prepared = STORE.prepare_handoff(self._payload("2026-11-15 20:00", report_type="daily"), model_version="8.1.1")
-        self.assertEqual(prepared["trading_date"], "2026-11-15")
+        prepared = STORE.prepare_handoff(self._payload("2026-11-16 20:00", report_type="daily"), model_version="8.1.1")
+        self.assertEqual(prepared["trading_date"], "2026-11-16")
+
+    def test_non_prediction_types_reject_non_trading_day(self):
+        """公共契约要求所有 report_type 的 trading_date 都是有效交易日。"""
+        with self.assertRaisesRegex(ValueError, "不是 A 股交易日"):
+            STORE.prepare_handoff(self._payload("2026-11-15 20:00", report_type="daily"), model_version="8.1.1")
 
 
 class CoverageYearGateTest(unittest.TestCase):
@@ -342,13 +355,26 @@ class TradingCalendarCliMetaTest(unittest.TestCase):
         self.assertTrue(allowed["is_trading_day"])
 
     def test_validate_record_cli_phase_window_flags(self):
+        same_day = {"STOCK_PROMPT_FAKE_TODAY": "2026-11-16"}
         base = ["validate-record", "--date", "2026-11-16", "--phase", "preopen"]
-        rejected = self._run(*base, "--current-time", "16:00")
+        rejected = self._run(*base, "--current-time", "16:00", **same_day)
         self.assertFalse(rejected["ok"])
         self.assertIn("allow_backfill", rejected["message"])
         self.assertIn("calendar_covered_years", rejected)
-        backfill = self._run(*base, "--current-time", "16:00", "--allow-backfill")
+        backfill = self._run(*base, "--current-time", "16:00", "--allow-backfill", **same_day)
         self.assertTrue(backfill["ok"])
+        # 时段窗口只约束当日写入：补录历史交易日不受当前钟点限制
+        historical = self._run(
+            "validate-record", "--date", "2026-11-13", "--phase", "close_review",
+            "--current-time", "10:00", **same_day,
+        )
+        self.assertTrue(historical["ok"])
+        # 当日 10:00 写收盘台账必须被拦截
+        intraday_close = self._run(
+            "validate-record", "--date", "2026-11-16", "--phase", "close_review",
+            "--current-time", "10:00", **same_day,
+        )
+        self.assertFalse(intraday_close["ok"])
         uncovered = self._run(
             "validate-record", "--date", "2028-01-04", "--phase", "rotation",
             "--current-time", "09:00", "--allow-uncovered",

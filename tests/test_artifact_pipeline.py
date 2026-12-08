@@ -204,6 +204,30 @@ class ArtifactPipelineE2E(unittest.TestCase):
         self.assertIsNone(payload["opportunity_score"])
         self.assertTrue(any("unavailable" in item for item in payload["missing"]))
 
+    def test_close_actual_and_daily_score_carry_gate_fields(self):
+        """收盘台账补齐门禁字段后 Artifact 不再恒为 degraded；缺字段时必须显式标注来源。"""
+        run(EVAL.cmd_result, **result_args(ledger=self.ledger))
+        artifact = ARTIFACTS.select_artifacts(artifact_type="close_actual")[0]
+        self.assertEqual(artifact["data_status"], "ok")
+        self.assertEqual(artifact["coverage"], "100%")
+        self.assertEqual(artifact["status"], "complete")
+        self.assertNotIn("gate_inputs_missing", artifact)
+
+        bare = adapters.mirror_result_record({
+            "date": "2026-09-08", "z_atr": 0.62, "actual_state": "side", "top_sectors": [],
+        })
+        self.assertEqual(bare["status"], "degraded")
+        self.assertEqual(bare["gate_inputs_missing"], ["coverage", "coverage_band", "data_status"])
+        self.assertIn("gate_note", bare)
+
+        daily = adapters.mirror_daily_record({
+            "date": "2026-09-08", "sentiment_total": 33.55, "coverage": "85%",
+            "coverage_band": "high", "data_status": "ok", "as_of": "2026-09-08 15:00 +08:00",
+        })
+        self.assertEqual(daily["status"], "complete")
+        # as_of 语义是数据时点，显式传入时优先于写入时刻
+        self.assertEqual(daily["as_of"], "2026-09-08 15:00 +08:00")
+
     def test_artifact_failure_does_not_block_analysis(self):
         """场景4：Artifact 双写失败时台账照常写入且仅告警。"""
         with patch.object(adapters, "mirror_and_store", side_effect=RuntimeError("disk full")):
@@ -214,9 +238,36 @@ class ArtifactPipelineE2E(unittest.TestCase):
         self.assertEqual(len(lines), 1)
         self.assertEqual(lines[0]["type"], "prediction")
 
+    def test_prediction_artifact_keeps_probabilities_when_coverage_provided(self):
+        """盘前/竞价记录补齐 --coverage / --as-of 后，概率与机会分不得再被抑制。"""
+        run(EVAL.cmd_record, **record_args(ledger=self.ledger, opportunity=76, as_of="2026-09-08 08:30 +08:00"))
+        prediction = ARTIFACTS.select_artifacts(artifact_type="prediction")[0]
+        self.assertEqual(prediction["status"], "complete")
+        self.assertEqual(prediction["coverage"], "100%")
+        self.assertEqual(prediction["as_of"], "2026-09-08 08:30 +08:00")
+        self.assertIsNotNone(prediction["probabilities"])
+        self.assertEqual(prediction["opportunity_score"], 76)
+        self.assertNotIn("gate_inputs_missing", prediction)
+
+        run(EVAL.cmd_record, **record_args(
+            ledger=self.ledger, market_phase="auction", p_up=70, p_side=20, p_down=10,
+            opportunity=None, as_of="2026-09-08 09:25 +08:00",
+        ))
+        auction = ARTIFACTS.select_artifacts(artifact_type="auction")[0]
+        self.assertEqual(auction["status"], "complete")
+        self.assertIsNotNone(auction["posterior_probabilities"])
+
+    def test_prediction_artifact_degrades_without_coverage(self):
+        """缺 --coverage 时必须降级并显式标注门禁字段缺失（而不是静默失败）。"""
+        run(EVAL.cmd_record, **record_args(ledger=self.ledger, coverage=None))
+        prediction = ARTIFACTS.select_artifacts(artifact_type="prediction")[0]
+        self.assertEqual(prediction["status"], "degraded")
+        self.assertIsNone(prediction["probabilities"])
+        self.assertIn("coverage", prediction["gate_inputs_missing"])
+
     def test_old_and_new_paths_agree_on_metrics(self):
         """场景5：覆盖率未知时精确值抑制；显式覆盖率下新旧路径指标一致。"""
-        run(EVAL.cmd_record, **record_args(ledger=self.ledger, opportunity=76))
+        run(EVAL.cmd_record, **record_args(ledger=self.ledger, opportunity=76, coverage=None))
         run(EVAL.cmd_result, **result_args(ledger=self.ledger))
         with open(self.ledger, encoding="utf-8") as stream:
             ledger_pred = json.loads(stream.readline())

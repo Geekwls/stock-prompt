@@ -43,8 +43,10 @@ class DailyReviewTacticsTest(unittest.TestCase):
         divergence = calculate_market_divergence_index(
             index_pct=0.4, breadth_ratio=25.0, median_pct=-2.0, high_low_spread=2.0,
         )
-        raw = calculate_market_sentiment_score(90, 90, 90, 90, 90)
+        raw = calculate_market_sentiment_score(90, 90, 90, 90, 90, divergence_penalty=0.0, divergence_cap=False)
         self.assertEqual(raw["value"], 90.0)
+        # 漏传回灌参数必须 N/A，杜绝「只展示撕裂提示而总分未扣分」
+        self.assertEqual(calculate_market_sentiment_score(90, 90, 90, 90, 90)["status"], "unavailable")
         wired = calculate_market_sentiment_score(
             90, 90, 90, 90, 90,
             divergence_penalty=divergence["value"]["score_penalty"],
@@ -57,6 +59,27 @@ class DailyReviewTacticsTest(unittest.TestCase):
             divergence_level=divergence["value"]["divergence_type"],
         )
         self.assertLessEqual(budget["value"]["max_position_cap"], 30.0)
+
+    def test_position_budget_requires_inputs_and_honours_veto(self):
+        self.assertEqual(calculate_tactical_position_budget()["status"], "unavailable")
+        self.assertEqual(
+            calculate_tactical_position_budget(
+                sentiment_total=55, market_regime="N/A", divergence_level="neutral",
+            )["status"],
+            "unavailable",
+        )
+        veto = calculate_tactical_position_budget(
+            sentiment_total=60, market_regime="S3", divergence_level="neutral", short_term_veto=True,
+        )
+        self.assertEqual(veto["value"]["single_leader_cap"], 0.0)
+        self.assertFalse(veto["value"]["relay_allowed"])
+        self.assertLessEqual(veto["value"]["max_position_cap"], 30.0)
+        unverified = calculate_tactical_position_budget(
+            sentiment_total=60, market_regime="S3", divergence_level="neutral",
+        )
+        self.assertEqual(unverified["status"], "partial")
+        self.assertTrue(unverified["value"]["extreme_loss_unverified"])
+        self.assertTrue(unverified["value"]["short_term_veto_unverified"])
 
     def test_filter_intraday_impulse_early_trap(self):
         # 跌破分时均线 -> 早盘诱多陷阱

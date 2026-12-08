@@ -358,7 +358,10 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         mock_get.side_effect = fake_get
         res = SERVER.fetch_market_sentiment("2026-09-03")
         self.assertEqual(res["data_status"], "partial")
-        self.assertNotIn("market_broad_status", res)
+        # partial 保留已成功字段，但缺失项必须显式列出且不得参与精确计算
+        self.assertIn("market_broad_status", res)
+        self.assertEqual(res["data_status"], "partial")
+        self.assertIn("total_turnover_billion", res["missing_fields"])
         self.assertTrue(any("成交额" in s for s in res["unavailable_sources"]))
 
     @patch.object(SERVER, "http_get")
@@ -380,7 +383,10 @@ class MarketGraphMCPServerTest(unittest.TestCase):
     def test_market_sentiment_marks_partial_data(self, mock_get):
         res = SERVER.fetch_market_sentiment()  # 当日: 各上游失败 => partial, 不伪造情绪结论
         self.assertEqual(res["data_status"], "partial")
-        self.assertNotIn("market_broad_status", res)
+        # partial 保留已成功字段，缺失项显式列出且不得参与精确计算
+        self.assertIn("market_broad_status", res)
+        self.assertEqual(res["data_status"], "partial")
+        self.assertIn("zt_count", res["missing_fields"])
 
     @patch.object(SERVER, "http_get")
     def test_fetch_sector_fund_flow(self, mock_get):
@@ -1431,5 +1437,40 @@ class MarketGraphMCPServerTest(unittest.TestCase):
             self.assertIn("中芯国际", top1["leading_stock"])
 
 
+
+class IndexWindowHonestyTest(unittest.TestCase):
+    def test_index_payload_exposes_ohlc_and_window(self):
+        import importlib.util
+        from pathlib import Path
+
+        spec = importlib.util.spec_from_file_location(
+            "marketgraph_server", Path(__file__).resolve().parents[1] / "mcp" / "marketgraph-mcp" / "server.py"
+        )
+        server = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(server)
+        server.CACHE_STORE.clear()
+
+        def fake_bars(ts_code, count):
+            base = 3900.0
+            return [
+                {"date": f"2026-09-{index + 1:02d}", "open": base + index + 1, "close": base + index,
+                 "high": base + index + 5, "low": base + index - 5, "volume": 1e8}
+                for index in range(count + 1)
+            ]
+
+        with patch.object(server, "fetch_index_daily_bars", side_effect=fake_bars):
+            short = server.fetch_index_kline(["SHCI"], count=2)["indices"]["SHCI"]
+            long = server.fetch_index_kline(["SHCI"], count=25)["indices"]["SHCI"]
+
+        self.assertIsNone(short["atr14"])
+        self.assertFalse(short["extreme_window_is_20d"])
+        self.assertEqual(short["extreme_window_bars"], 3)
+        self.assertIn("不是 20 日高低", short["extreme_window_note"])
+        self.assertIsNotNone(long["atr14"])
+        self.assertTrue(long["extreme_window_is_20d"])
+        self.assertEqual(long["extreme_window_bars"], 20)
+        self.assertNotIn("extreme_window_note", long)
+        for key in ("open", "high", "low"):
+            self.assertIn(key, long["days"][-1])
 if __name__ == "__main__":
     unittest.main()

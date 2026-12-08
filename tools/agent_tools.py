@@ -261,7 +261,12 @@ def render_report_tool(
             if report_type not in REPORT_TYPES:
                 return _error("PNG 渲染需要有效 report_type")
             if not isinstance(report_data, dict):
-                return _error("PNG 渲染需要完整 report_data；Artifact 可通过 report_data 字段携带")
+                hint = ""
+                if report_type == "daily":
+                    hint = ("；daily_score Artifact 不携带 report_data，请按 "
+                            ".agents/skills/daily-review/references/report-card-example.json "
+                            "组装 report_data 后再渲染 PNG，或改用 output_format=markdown")
+                return _error("PNG 渲染需要完整 report_data；Artifact 可通过 report_data 字段携带" + hint)
             validate_report_data, renderers = _report_runtime()
             validate_report_data(report_type, report_data)
             renderer = renderers[report_type]

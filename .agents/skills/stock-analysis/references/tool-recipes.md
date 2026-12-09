@@ -3,19 +3,18 @@
 ## 一、数据获取与个股诊断采集配方
 
 1. **优先调用 MCP `get_stock_diagnostic_context`**：
-   - 入参：`{"symbol": "600371", "sector": "农业种植", "benchmark": "SHCI", "archetype_hints": {"sector_role": "核心龙头", "limit_up_streak": 2}, "position_context": {"position_state": "watching", "holding_horizon": "short_swing", "risk_tolerance": "medium"}}`
+   - 入参：`{"symbol": "600371", "sector": "农业种植", "benchmark": "SHCI", "archetype_hints": {"sector_role": "核心龙头", "limit_up_streak": 2, "range_days": 60}, "position_context": {"position_state": "watching", "holding_horizon": "short_swing", "risk_tolerance": "medium"}}`
+   - `sector` 是 `full` 模式的必要条件（MCP 不自动解析所属行业）；缺失时返回 `full_mode_requires_sector=true` 且只能进 `reduced`。
    - 返回标准结构：
-     * `stock_kline`：前复权日K OHLCV、均线簇 (MA5/20/50/120/250)、ATR14、Bias、20日量比、120日量能分位与3年价格分位；
-     * `sector_kline` 与 `index_kline`：行业与宽基同期日K，用于对齐计算 5日/20日双基准超额收益 (RS)；
-     * `sector_fund_flow`：所属板块近 5 日主力资金净流入连续性；
-     * `longhubang`：标的最新龙虎榜席位明细与机构/游资结构；
+     * `kline_structure`：前复权日K OHLCV、均线簇、ATR14、Bias、量比/量能分位、`recent_30_bars` 与 `recent_60_bars`（60 根供独立判定交易区间）；
+     * `benchmark_kline` 与 `sector_kline`：宽基与行业同期日K，用于双基准 RS；
      * `data_mode`：`full / reduced / event` 能力边界；
-     * `archetype` 与 `selected_model`：生态主类型、竞争类型和模型模块；
-     * `wyckoff_applicability`：`applicable / partial / not_applicable`；
-     * `position_context`：空仓观察、被套风险削减、盈利保护或通用情景；
-     * `seat_evidence` 与 `chip_structure`：可核验席位分类和筹码数据缺失状态；
-     * `inherited_context`：前序已生成的 L1 市场环境与 L2 板块状态（附时点与来源）。
+     * `archetype` 与 `selected_model`：生态主类型、竞争类型和模型模块；`archetype_hints.sources` 披露 `caller` / `derived_*` 来源；
+     * `wyckoff_applicability`：未传 `range_days` 时恒为 `partial`，`wyckoff_range_days_source=not_provided`；
+     * `position_context`、`seat_evidence`、`chip_structure`、`date_consistency`；
+     * `longhubang`：标的最新龙虎榜席位明细与机构/游资结构（无上榜时为占位状态，不计入核心可用性）。
    - 降级规则：`reduced/event` 不生成综合量化分，但继续输出可验证事实、风险、条件情景和下一补数项。
+   - 文档不再承诺 `sector_fund_flow` / `inherited_context` 字段；前序 L1/L2 证据由 Router 交接摘要单独传入。
 
 2. **公司质量与重大风险补数**：
    - 定期报告、解禁流通公告（必须有流通日与占总股本比）、股权质押明细（质押占总股本比与占大股东比）、审计意见与商誉减值。
@@ -38,7 +37,7 @@
 | **双基准相对强度 (RS)** | `python scripts/calculate.py calculate_relative_strength --json '{"stock_pct_5d": 8.5, "sector_pct_5d": 2.1, "index_pct_5d": -0.8, "stock_pct_20d": 18.2, "sector_pct_20d": 6.0, "index_pct_20d": 1.2}'` | 个股、行业、指数的 5日与20日涨跌幅 |
 | **价格均线乖离与位置** | `python scripts/calculate.py calculate_price_position --json '{"price": 15.2, "ma20": 14.1, "ma50": 13.0, "atr14": 0.65, "structure_level": 14.3}'` | `price`, `ma20`, `ma50`, `atr14`, `structure_level` |
 | **阶梯动态移动止盈** | `python scripts/calculate.py calculate_dynamic_trailing_stop --json '{"entry_price": 20.0, "current_price": 24.5, "highest_price": 25.0, "ma5": 24.0, "ma10": 22.8}'` | 建仓成本、现价、高点与均线；输出保本止损与利润锁定移动价位 |
-| **战术硬门禁与补仓拦截** | `python scripts/calculate.py validate_stock_hard_gate --json '{"kline_count": 150, "adjusted": true, "benchmark_complete": true, "industry_complete": true, "position_state": "holding_loss", "trend_state": "break_ma20"}'` | 破位且浮亏时触发禁止加仓摊平拦截；退潮期或加速后排时触发开仓拦截 |
+| **战术硬门禁与补仓拦截** | `python scripts/calculate.py validate_stock_hard_gate --json '{"kline_count": 150, "adjusted": true, "benchmark_complete": true, "industry_complete": true, "is_st": false, "position_state": "holding_loss", "trend_state": "break_ma20"}'` | 破位且浮亏时触发禁止加仓摊平拦截；退潮/加速后排时触发开仓拦截；`is_st` 缺省记 `st_status=unverified`，`is_st=true` 才拦截 |
 
 ---
 

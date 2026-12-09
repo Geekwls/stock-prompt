@@ -1,7 +1,7 @@
 # 📈 A股量化分析 AI 提示词与 Skill 体系库 (`stock-prompt`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v8.1.8-blue.svg" alt="Release v8.1.8" />
+  <img src="https://img.shields.io/badge/Release-v8.1.11-blue.svg" alt="Release v8.1.11" />
   <img src="https://img.shields.io/badge/Tests-CI%20Passing-brightgreen.svg" alt="Tests Passing" />
   <img src="https://img.shields.io/badge/Architecture-5%20Skills%20%2B%2021%20MCP%20Tools-orange.svg" alt="Architecture" />
   <img src="https://img.shields.io/badge/Zero--Config-Built--in%20MarketGraph%20MCP-success.svg" alt="Zero-Config MCP" />
@@ -12,6 +12,61 @@
 本项目是一套专为 **A 股市场** 打造的深度 AI 交易策略、板块分析与日内研判框架。结合大语言模型（如 DeepSeek, Gemini, ChatGPT, Claude）的推理能力与内置的 **MarketGraph MCP 结构化公开数据服务**，通过来源分级、缺失降级和判断审计降低行情字段编造风险，提供可验证、可证伪的研究支持。
 
 项目具备极强的**跨平台兼容性**，原生支持在 **Antigravity**、**Cursor**、**Windsurf**、**WorkBuddy**、**Dify/Coze**、**ChatGPT Custom GPTs**、**Claude Projects** 及各类 Web 网页版 AI 中即插即用。
+
+---
+
+## ⚡ v8.1.11 核心亮点
+
+> v8.1.11 聚焦 **stock-analysis（个股诊断）**：硬门禁生命周期归一化、自动分型证据来源、威科夫适用性可审计与输入纪律。
+
+1. **🛡️ 战术硬门禁修复**
+   - `sector_lifecycle_state` 先经 `normalize_lifecycle_state`，`退潮/退潮期`、`加速/加速期` 均能正确拦截。
+   - 修复 `kline_count` 旧参数被 `not_st` 误杀；`is_st=true` 才拦截，缺省标 `st_status=unverified`。
+2. **🔍 自动分型与证据来源**
+   - `archetype_hints` 回显 `sources`（caller / derived_quote / derived_weekly / derived_ma_alignment / derived_longhubang_org_seats / derived_financial），caller 标签未经核验必须回指证据。
+   - 从日线均线、龙虎榜机构席位、财务摘要补充分型证据；仍无证据时明确 `archetype_evidence` 缺失。
+3. **📐 威科夫适用性**
+   - `kline_structure` 新增 `recent_60_bars`；未传 `range_days` 时 applicability 恒为 `partial` 且披露 `wyckoff_range_days_source`，不再让服务端标签冒充区间确认。
+4. **🧾 输入纪律与战报卡**
+   - 持仓成本必须 >0、持仓比例必须 >0；筹码指标 0–100；移动止盈必须提供现价。
+   - 个股战报卡新增 archetype↔model、logic_health/structure_timing 枚举、高风险→逻辑健康度上限、覆盖率→置信度、7 组覆盖率名称校验。
+
+---
+
+## ⚡ v8.1.10 核心亮点
+
+> v8.1.10 聚焦 **daily-review（当天强势板块）**：partial 资金流不再整块丢弃、封板质量分级门禁、补齐板块量价输入与战报卡主线表校验。
+
+1. **🔗 强势板块证据不再整块消失**
+   - 东财抖动走同花顺兜底时，`top_gainer_sectors` / `top_fund_flow_sectors` / `top_outflow_sectors` 保留用于定性分析，信封显式 `partial` 并披露 `sector_taxonomy`。
+2. **🛡️ 封板质量分级**
+   - 只有 `data_status=ok` 且 `seal_quality_q` 非空才进入机会分；`partial` / `no_q` 仅作审计。
+   - 涨幅榜前 2 的 Q 全部不可用时自动回退净流入榜前 2，并输出 `mainline_limit_quality_basis` / `coverage`。
+3. **📐 主线板块量价输入**
+   - 新增 `mainline_sector_kline` 与 `capital_continuity_inputs`：`amount_ratio_1d`、均线、净流入、`core_trend_hint` 直接供资金延续与中军/龙头背离使用，杜绝用净流入占比冒充成交额比。
+4. **🖼️ 战报卡主线表校验**
+   - `mainline` 表新增板块名、涨幅、涨停家数、净流入、Q 数值与生命周期枚举校验。
+
+---
+
+## ⚡ v8.1.9 核心亮点
+
+> v8.1.9 聚焦 **sector-rotation（5 日轮动）全链路**：中军/龙头背离与周期判定取消乐观默认值，资金流 partial 不再整块丢弃，覆盖率改为日权重 × 主线块覆盖。
+
+1. **🧮 缺参不再给轮动结论**
+   - `calculate_leader_core_divergence` 五项证据必填，未知枚举直接 `N/A`；不再空调用返回「中性/健康共振」。
+   - `resolve_rotation_timeframe` 三项必填，不再默认判「季度趋势大主线」。
+   - `calculate_sector_exhaustion` 要求六个原始指标齐全，缺失指标不再按 0 参与 SEI。
+   - `validate_sector_capacity` 成交额 ≤0 直接 `N/A`，不再 clamp 成 1 亿放大份额。
+2. **🔗 资金流 partial 保留 + 覆盖率按日加权**
+   - 东财抖动走同花顺兜底时，`sector_fund_flows` 保留用于定性分析（显式 `partial`），但只按 1 日历史计入覆盖。
+   - `coverage_audit` 新增 `days_observed` / `weighted_coverage_pct` / `mainline_coverage_pct` / `intraday_incomplete`；盘中调用强制 `partial` 且禁用量化分。
+3. **📐 轮动证据日期一致性**
+   - 指数/广度按最近已完成交易日锚定并剔除当日未完成 bar；资金流采集日不一致时写入 `conflicts`。
+4. **🖼️ 轮动战报卡门禁**
+   - 新增 `time_basis` / `coverage` / `data_status` / `confidence` / `sei_score` 必填；校验 5 日表日期序列、SEI 分项合计与 `sei_score`。
+5. **🩺 中文 Windows 诊断修复**
+   - 修复 MCP 握手/更新检查的 GBK 解码失败；doctor 在 Windows 按 ACL 口径报告状态目录权限。
 
 ---
 

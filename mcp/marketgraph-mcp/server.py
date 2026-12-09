@@ -883,12 +883,13 @@ def fetch_stock_kline(symbol: str, count: int = 750, compact: bool = True) -> Di
             "volume_percentile_120d": volume_percentile_120d,
             "weekly_timeframe": weekly_analysis,
             "wyckoff_multi_timeframe": wyckoff_signals,
-            "bars_summary": f"已检验 {valid_count} 根前复权日K线 (覆盖3年宏观时空，含MA120/MA250/MA500均线矩阵及周线共振)，可供数据模式裁定" + (" [精简视图：附最近30日K线]" if compact else " [完整视图：附全量K线]"),
+            "bars_summary": f"已检验 {valid_count} 根前复权日K线 (覆盖3年宏观时空，含MA120/MA250/MA500均线矩阵及周线共振)，可供数据模式裁定" + (" [精简视图：附最近30/60日K线]" if compact else " [完整视图：附全量K线]"),
         }
 
-        # Token 瘦身模式：精简模式下返回最近 30 根 K 线 (约6周，完整展现局部 TR 结构)
+        # Token 瘦身模式：精简模式附最近 30 根与 60 根 K 线（60 根供模型独立判定交易区间/威科夫适用性）
         if compact:
             res["recent_30_bars"] = bars[-min(30, valid_count):]
+            res["recent_60_bars"] = bars[-min(60, valid_count):]
         else:
             res["bars"] = bars
 
@@ -3182,8 +3183,8 @@ def _run_parallel_tasks(
     return results
 
 
-def _preopen_anchor_date(index_result: Any, now: Optional[datetime] = None) -> Optional[str]:
-    """盘前证据锚点：最近一根「已完成」日 K 的日期。
+def _last_completed_bar_date(index_result: Any, now: Optional[datetime] = None) -> Optional[str]:
+    """最近一根「已完成」日 K 的日期（盘前锚定 T-1，盘中锚定上一交易日）。
 
     盘前（08:30-09:25）必须使用 T-1 的情绪/天梯；若网关已带当日未完成 bar，
     回退一根；15:00 收盘后当日 bar 视为已完成。无法核验时返回 None，
@@ -3233,7 +3234,7 @@ def fetch_preopen_context(
     except Exception as exc:
         idx_failed = True
         missing.append(f"indices({exc})")
-    anchor = requested or _preopen_anchor_date(idx_res)
+    anchor = requested or _last_completed_bar_date(idx_res)
     if idx_res is not None and anchor:
         # 盘前不得把当日未完成 bar 当作 T-1 收盘：先剔除晚于锚点的 bar 再校验。
         idx_res = _restrict_index_result(idx_res, anchor)
@@ -3488,11 +3489,11 @@ def fetch_close_review_context(
     else:
         missing.append("breadth")
 
-    # 4. sector_fund_flow（网关无日期字段，只能视为「最新交易日快照」）
+    # 4. sector_fund_flow（网关无日期字段，只能视为「最新交易日快照」；partial 保留用于定性分析）
     fund_res, fund_exc = task_res.get("sector_fund_flow", (None, None))
     if fund_exc is not None:
         missing.append(f"sector_fund_flow({fund_exc})")
-    elif _core_result_ready(fund_res):
+    elif isinstance(fund_res, dict) and not fund_res.get("error") and normalize_data_status(fund_res.get("data_status")) in {"ok", "partial"}:
         if _accept("sector_fund_flow", None, latest_snapshot=True):
             payload["top_fund_flow_sectors"] = (
                 fund_res.get("top_inflow_sectors", []) or fund_res.get("rankings", [])
@@ -3500,6 +3501,9 @@ def fetch_close_review_context(
             payload["top_gainer_sectors"] = fund_res.get("top_gainer_sectors", [])
             payload["top_outflow_sectors"] = fund_res.get("top_outflow_sectors", [])
             payload["sector_taxonomy"] = fund_res.get("sector_taxonomy")
+            payload["sector_fund_flow_status"] = normalize_data_status(fund_res.get("data_status"))
+            if payload["sector_fund_flow_status"] != "ok":
+                missing.append("sector_fund_flow(partial)")
     else:
         missing.append("sector_fund_flow")
 
@@ -3523,35 +3527,178 @@ def fetch_close_review_context(
     else:
         missing.append("longhubang")
 
-    # 阶段2：领涨主线（涨幅榜优先，其次主力净流入榜）前 2 个板块的封板质量并发抓取
+    # 阶段2：领涨主线（涨幅榜优先，Q 不可用时回退主力净流入榜）前 2 个板块的封板质量并发抓取
     gainers = payload.get("top_gainer_sectors") or []
     inflow = payload.get("top_fund_flow_sectors") or []
-    quality_basis = "top_gainer_sectors" if gainers else "top_fund_flow_sectors"
-    source_rank = gainers or inflow
-    if source_rank:
-        sampled_names = []
-        for item in source_rank[:2]:
+
+    def _sector_names(items, limit=2):
+        names = []
+        for item in items:
+            if not isinstance(item, dict):
+                continue
             sec_name = item.get("sector_name") or item.get("name")
-            if sec_name:
-                sampled_names.append(sec_name)
-        if sampled_names:
-            quality_tasks = {
-                name: (lambda n=name: fetch_sector_limit_quality(n, date_str))
-                for name in sampled_names
+            if sec_name and sec_name not in names:
+                names.append(sec_name)
+            if len(names) >= limit:
+                break
+        return names
+
+    def _fetch_quality(names):
+        """返回 (ok_q, no_q, partial_q, failed)。
+
+        - ok_q：data_status=ok 且 seal_quality_q 非空，可用于机会分；
+        - no_q：data_status=ok 但触板<3 家导致 Q=null，只能作审计；
+        - partial_q：data_status=partial，禁止进入精确评分；
+        - failed：请求失败或日期不一致。
+        """
+        if not names:
+            return {}, {}, {}, []
+        quality_tasks = {name: (lambda n=name: fetch_sector_limit_quality(n, date_str)) for name in names}
+        quality_res = _run_parallel_tasks(quality_tasks, max_workers=2)
+        ok_q, no_q, partial_q, failed = {}, {}, {}, []
+        for name in names:
+            q, q_exc = quality_res.get(name, (None, None))
+            if q_exc is not None or not isinstance(q, dict) or q.get("error"):
+                failed.append({"sector": name, "reason": str(q_exc or (q or {}).get("error") or "unavailable")})
+                continue
+            if requested and normalize_date(q.get("date")) != requested:
+                failed.append({"sector": name, "reason": f"date_mismatch:{q.get('date')}"})
+                continue
+            status = normalize_data_status(q.get("data_status"))
+            if status != "ok":
+                partial_q[name] = q
+            elif q.get("seal_quality_q") is None:
+                no_q[name] = q
+            else:
+                ok_q[name] = q
+        return ok_q, no_q, partial_q, failed
+
+    primary_names = _sector_names(gainers)
+    secondary_names = [name for name in _sector_names(inflow) if name not in primary_names]
+    quality_basis = "top_gainer_sectors" if primary_names else "top_fund_flow_sectors"
+    attempted_names = list(primary_names)
+    usable_quality, no_q_quality, partial_quality, quality_failures = _fetch_quality(primary_names)
+    if not usable_quality and secondary_names:
+        # 涨幅榜前 2 全部 Q=null/失败时，回退净流入榜（SKILL 的「其次」）
+        attempted_names.extend(secondary_names)
+        secondary_ok, secondary_no_q, secondary_partial, secondary_failed = _fetch_quality(secondary_names)
+        usable_quality.update(secondary_ok)
+        no_q_quality.update(secondary_no_q)
+        partial_quality.update(secondary_partial)
+        quality_failures.extend(secondary_failed)
+        if secondary_ok:
+            quality_basis = "top_fund_flow_sectors"
+    if usable_quality:
+        payload["mainline_limit_quality"] = usable_quality
+        payload["mainline_limit_quality_basis"] = quality_basis
+        payload["mainline_limit_quality_status"] = "partial" if partial_quality else "ok"
+    else:
+        payload["mainline_limit_quality_status"] = "unavailable"
+        missing.append("mainline_limit_quality")
+    if no_q_quality:
+        payload["mainline_limit_quality_no_q"] = no_q_quality
+    if partial_quality:
+        payload["mainline_limit_quality_partial"] = partial_quality
+        missing.append("mainline_limit_quality(partial)")
+    if attempted_names:
+        payload["mainline_limit_quality_coverage"] = {
+            "sampled_sectors": attempted_names,
+            "usable_sectors": list(usable_quality),
+            "no_q_sectors": list(no_q_quality),
+            "partial_sectors": list(partial_quality),
+            "failed_sectors": quality_failures,
+            "coverage_pct": round(len(usable_quality) / len(attempted_names) * 100, 2),
+        }
+    if payload.get("sector_taxonomy") not in (None, "eastmoney_industry"):
+        conflicts.append(
+            f"sector_fund_flow 使用 {payload.get('sector_taxonomy')} 口径，"
+            "封板质量按东财行业板块名匹配，存在口径差异，不得把两者当作同一板块直接拼接"
+        )
+
+    # 阶段3：主线板块量价（amount_ratio_1d / 均线 / 净流入），为资金延续与 core_trend 提供确定性输入
+    def _flow_yi(value):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
+        match = re.search(r"[-+]?\d+(?:\.\d+)?", str(value or ""))
+        return float(match.group(0)) if match else None
+
+    flow_map = {}
+    for item in inflow + gainers:
+        if isinstance(item, dict) and item.get("name"):
+            flow_map[item["name"]] = _flow_yi(
+                item.get("net_inflow_billion") or item.get("net_inflow") or item.get("inflow")
+            )
+
+    mainline_names = list(dict.fromkeys(list(usable_quality) + list(partial_quality) + attempted_names))
+    mainline_kline = {}
+    kline_failed = []
+    if mainline_names:
+        kline_tasks = {
+            name: (lambda n=name: fetch_sector_kline(n, count=60)) for name in mainline_names
+        }
+        kline_res = _run_parallel_tasks(kline_tasks, max_workers=2)
+        for name in mainline_names:
+            k, k_exc = kline_res.get(name, (None, None))
+            if k_exc is not None or not isinstance(k, dict) or k.get("error"):
+                kline_failed.append(name)
+                continue
+            close = k.get("latest_close")
+            ma5, ma20 = k.get("ma5"), k.get("ma20")
+            if close is None or ma20 is None:
+                core_trend_hint = None
+            elif close < ma20:
+                core_trend_hint = "break_ma20"
+            elif ma5 is not None and close < ma5:
+                core_trend_hint = "break_ma5"
+            else:
+                core_trend_hint = "above_ma20"
+            mainline_kline[name] = {
+                "name": k.get("sector_name") or name,
+                "code": k.get("sector_code"),
+                "data_status": normalize_data_status(k.get("data_status")),
+                "latest_date": normalize_date(k.get("latest_date")),
+                "latest_close": close,
+                "amount_ratio_1d": k.get("amount_ratio_1d"),
+                "avg_amount_5d_billion": k.get("avg_amount_5d_billion"),
+                "ma5": ma5,
+                "ma20": ma20,
+                "ma60": k.get("ma60"),
+                "recent_5d_return": k.get("recent_5d_return"),
+                "net_inflow_billion": flow_map.get(name),
+                "core_trend_hint": core_trend_hint,
             }
-            quality_res = _run_parallel_tasks(quality_tasks, max_workers=2)
-            sampled_qualities = {}
-            for name in sampled_names:
-                q, q_exc = quality_res.get(name, (None, None))
-                if q_exc is not None or not isinstance(q, dict) or q.get("error"):
-                    continue
-                if requested and normalize_date(q.get("date")) != requested:
-                    missing.append(f"mainline_limit_quality:{name}(date_mismatch:{q.get('date')})")
-                    continue
-                sampled_qualities[name] = q
-            if sampled_qualities:
-                payload["mainline_limit_quality"] = sampled_qualities
-                payload["mainline_limit_quality_basis"] = quality_basis
+    if mainline_kline:
+        payload["mainline_sector_kline"] = {
+            "sectors": mainline_kline,
+            "failed_sectors": kline_failed,
+            "note": "amount_ratio_1d 为板块当日成交额/前一日成交额，直接供 calculate_capital_continuity；"
+                    "core_trend_hint 由收盘价与 ma5/ma20 推导，供 calculate_leader_core_divergence。",
+        }
+        continuity_inputs = {}
+        for name, kline in mainline_kline.items():
+            q = usable_quality.get(name) or partial_quality.get(name) or no_q_quality.get(name) or {}
+            if name in usable_quality:
+                quality_status = "ok"
+            elif name in partial_quality:
+                quality_status = "partial"
+            elif name in no_q_quality:
+                quality_status = "q_null"
+            else:
+                quality_status = "unavailable"
+            continuity_inputs[name] = {
+                "amount_ratio": kline.get("amount_ratio_1d"),
+                "break_rate": q.get("sector_break_rate"),
+                "trigger_count": q.get("touched_count"),
+                "quality_status": quality_status,
+                "core_trend_hint": kline.get("core_trend_hint"),
+                "core_net_flow": kline.get("net_inflow_billion"),
+            }
+        payload["capital_continuity_inputs"] = continuity_inputs
+        if (kline_failed or any(item.get("data_status") != "ok" for item in mainline_kline.values())) \
+                and "mainline_sector_kline(partial)" not in missing:
+            missing.append("mainline_sector_kline(partial)")
+    else:
+        missing.append("mainline_sector_kline")
 
     indices_data = payload.get("indices", {})
     sh_info = indices_data.get("SHCI", {}) or indices_data.get("sh000001", {})
@@ -3646,6 +3793,10 @@ def _describe_ma_alignment(kline_res: Dict[str, Any]) -> str:
     above_5 = ma5 is not None and close >= ma5
     above_20 = close >= ma20
     above_60 = ma60 is not None and close >= ma60
+    if ma60 is None:
+        if above_20:
+            return "above_ma20_only: 收盘价站上 20 日均线，60 日均线数据不足，长期趋势待核验"
+        return "below_ma20_only: 收盘价跌破 20 日均线（60 日均线数据不足，不得表述为跌破 60 日线）"
     if above_5 and above_20 and above_60:
         return "bullish_alignment: 收盘价站上 5/20/60 日均线，多周期趋势向上"
     if above_20 and above_60:
@@ -3664,49 +3815,72 @@ def fetch_rotation_context(
     """聚合 A 股 N 日板块轮动标准化证据包（并发多线程）。
 
     payload 固定包含 5 个板块：
-    - sector_fund_flows      行业主力净流入/净流出与涨幅榜（东财行业口径）
+    - sector_fund_flows      行业主力净流入/净流出与涨幅榜（东财/同花顺口径显式标注）
     - index_trend            核心宽基指数走势对比
     - breadth_trend          市场广度 / 红盘率序列
     - dominant_sectors_kline 核心主线板块 5/20/60 日区间涨幅与均线排列（逐板块聚合）
-    - coverage_audit         计划权重、分块覆盖与量化评分门槛判定
+    - coverage_audit         计划权重、日覆盖、分块覆盖与量化评分门槛判定
+
+    日期门禁（v8.1.9）：指数/广度按「最近已完成交易日」锚定，盘中调用会剔除当日
+    未完成 bar 并强制 partial；资金流保留 `partial` 兜底（同花顺口径）但只按 1 日
+    历史计入覆盖率，避免东财单源抖动时整块丢失。
     """
+    if not isinstance(days, int) or isinstance(days, bool) or not 2 <= days <= 10:
+        return {"error": "days 必须是 2 至 10 的整数", "data_status": "unavailable"}
+    if not isinstance(sector_count, int) or isinstance(sector_count, bool) or not 5 <= sector_count <= 30:
+        return {"error": "sector_count 必须是 5 至 30 的整数", "data_status": "unavailable"}
+
     missing: List[str] = []
     conflicts: List[str] = []
     payload: Dict[str, Any] = {}
-    data_date = None
+    # days>1 时上游资金流历史回补限制 count<=12；显式截断并披露，避免合法入参直接报错。
+    fund_count = min(sector_count, 12) if days > 1 else sector_count
 
     tasks = {
-        "sector_fund_flows": lambda: fetch_sector_fund_flow(count=sector_count, days=days),
-        "index_trend": lambda: fetch_index_kline(["SHCI", "CYB", "CSIALL"], count=days),
-        "breadth_trend": lambda: fetch_market_breadth(days=days),
+        "sector_fund_flows": lambda: fetch_sector_fund_flow(count=fund_count, days=days),
+        "index_trend": lambda: fetch_index_kline(["SHCI", "CYB", "CSIALL"], count=min(130, days + 2)),
+        "breadth_trend": lambda: fetch_market_breadth(days=min(10, days + 1)),
     }
     task_res = _run_parallel_tasks(tasks)
 
-    # 1. sector_fund_flows
-    fund_res, fund_exc = task_res.get("sector_fund_flows", (None, None))
-    if fund_exc is not None:
-        missing.append(f"sector_fund_flows({fund_exc})")
-    elif _core_result_ready(fund_res):
-        payload["sector_fund_flows"] = fund_res
-    else:
-        missing.append("sector_fund_flows")
-
-    # 2. index_trend
+    # 1. 指数先定锚点：盘中不得把当日未完成 bar 当作已完成交易日
     idx_res, idx_exc = task_res.get("index_trend", (None, None))
+    anchor = None
+    intraday_incomplete = False
     if idx_exc is not None:
         missing.append(f"index_trend({idx_exc})")
     elif _core_result_ready(idx_res):
+        latest_raw = index_latest_date(idx_res)
+        anchor = _last_completed_bar_date(idx_res)
+        intraday_incomplete = bool(anchor and latest_raw and anchor != latest_raw)
+        if anchor and latest_raw and latest_raw != anchor:
+            idx_res = _restrict_index_result(idx_res, anchor)
+        for _index_payload in (idx_res.get("indices") or {}).values():
+            if isinstance(_index_payload, dict):
+                # 参数多取 2 根：剔除当日未完成 bar 后仍保留完整的 N 日窗口
+                _index_payload["days"] = (_index_payload.get("days") or [])[-days:]
         payload["index_trend"] = idx_res.get("indices", {})
-        # 交易日期一律以指数K线的真实最新交易日为准；资金流信封只带采集 timestamp，不能当交易日。
-        data_date = data_date or index_latest_date(idx_res)
     else:
         missing.append("index_trend")
 
-    # 3. breadth_trend
+    # 2. sector_fund_flows：ok / partial 都可进入 payload（partial 会在信封与审计里降级）
+    fund_res, fund_exc = task_res.get("sector_fund_flows", (None, None))
+    if fund_exc is not None:
+        missing.append(f"sector_fund_flows({fund_exc})")
+    elif isinstance(fund_res, dict) and not fund_res.get("error") and normalize_data_status(fund_res.get("data_status")) in {"ok", "partial"}:
+        payload["sector_fund_flows"] = fund_res
+        if normalize_data_status(fund_res.get("data_status")) != "ok":
+            missing.append("sector_fund_flows(partial)")
+    else:
+        missing.append("sector_fund_flows")
+
+    # 3. breadth_trend（与锚点对齐）
     breadth_res, breadth_exc = task_res.get("breadth_trend", (None, None))
     if breadth_exc is not None:
         missing.append(f"breadth_trend({breadth_exc})")
     elif _core_result_ready(breadth_res):
+        if anchor:
+            breadth_res = _restrict_breadth_result(breadth_res, anchor)
         payload["breadth_trend"] = breadth_res
     else:
         missing.append("breadth_trend")
@@ -3728,7 +3902,7 @@ def fetch_rotation_context(
         }
         sec_kline_res = _run_parallel_tasks(sector_tasks, max_workers=5)
         for name in leader_names:
-            kline_res, k_exc = sec_kline_res.get(name, (None, None))
+            kline_res, k_exc = sec_kline_res.get((name), (None, None))
             if k_exc is not None or not _core_result_ready(kline_res):
                 dominant_failed.append(name)
                 continue
@@ -3748,48 +3922,142 @@ def fetch_rotation_context(
                 "avg_amount_5d_billion": kline_res.get("avg_amount_5d_billion"),
                 "ma_alignment": _describe_ma_alignment(kline_res),
             })
+    mainline_coverage = (len(dominant_sectors) / len(leader_names)) if leader_names else 0.0
     if dominant_sectors:
         payload["dominant_sectors_kline"] = {
             "sectors": dominant_sectors,
             "failed_sectors": dominant_failed,
+            "mainline_coverage_pct": round(mainline_coverage * 100, 2),
             "note": "均线排列由 ma5/ma10/ma20/ma60 与最新收盘价推导，用于判定多周期趋势级别；口径为东财行业板块指数。",
         }
     else:
         missing.append("dominant_sectors_kline")
 
-    # 覆盖率审计：计划权重 + 分块覆盖 + 量化评分门槛
+    # 覆盖率审计：日权重覆盖 + 分块覆盖 + 主线块覆盖 + 量化评分门槛
     planned_sections = ("sector_fund_flows", "index_trend", "breadth_trend", "dominant_sectors_kline")
     available_sections = [name for name in planned_sections if name in payload]
     section_coverage = len(available_sections) / len(planned_sections) * 100.0
-    # 量化门槛：分块覆盖率 >= 70% 且核心主线板块量价块（dominant_sectors_kline）在位。
-    # 缺少主线块时，即便其余三块齐全（75%）也不得输出精确量化分，避免在无主线证据下给出轮动评分。
-    mainline_ready = "dominant_sectors_kline" in payload
-    score_ready = section_coverage >= 70.0 and mainline_ready
+
+    sh_info = payload.get("index_trend", {}).get("SHCI") or {}
+    index_days = len(sh_info.get("days") or []) if isinstance(sh_info, dict) else 0
+    breadth_days = len((payload.get("breadth_trend") or {}).get("days_window") or [])
+    fund_days = 0
+    if "sector_fund_flows" in payload:
+        fund_days = 1
+        if not payload["sector_fund_flows"].get("history_unavailable"):
+            fund_days = int(payload["sector_fund_flows"].get("history_days") or 1)
+    observed_candidates = [count for count in (index_days, breadth_days, fund_days) if count > 0]
+    days_observed = min(observed_candidates) if observed_candidates else 0
+    weights = _rotation_weights(days)
+    min_days_required = min(3, days)
+    weighted_coverage = round(sum(weights[-days_observed:]) * 100, 2) if 0 < days_observed <= days else 0.0
+    mainline_ready = bool(dominant_sectors) and mainline_coverage >= 0.5
+    score_ready = (
+        days_observed >= min_days_required
+        and weighted_coverage >= 70.0
+        and mainline_ready
+        and not intraday_incomplete
+    )
     if score_ready:
-        gate_note = "分块覆盖率 >= 70% 且主线板块量价块在位，可输出 5 日量化分。"
+        gate_note = "日权重覆盖与主线块覆盖均达标，可输出 5 日量化分。"
+    elif intraday_incomplete:
+        gate_note = "盘中调用：5 日窗口包含未完成交易日，按契约禁止输出精确量化分，仅输出定性观察。"
+    elif days_observed < min_days_required:
+        gate_note = f"覆盖天数 {days_observed} < {min_days_required}，按契约禁止输出精确量化分。"
+    elif weighted_coverage < 70.0:
+        gate_note = f"日权重覆盖率 {weighted_coverage}% < 70%，按契约禁止输出精确量化分。"
     elif not mainline_ready:
-        gate_note = "缺少 dominant_sectors_kline 主线板块量价块，按公共契约禁止输出 5 日精确量化分，仅输出定性观察与待补清单。"
+        gate_note = "主线板块量价块覆盖不足（需至少 50% 领涨板块成功），禁止输出精确量化分。"
     else:
-        gate_note = "分块覆盖率 < 70%，按公共契约禁止输出 5 日精确量化分，仅输出定性观察与待补清单。"
+        gate_note = "分块覆盖率 < 70%，按契约禁止输出精确量化分。"
+
     payload["coverage_audit"] = {
         "planned_days": days,
-        "planned_weights": _rotation_weights(days),
+        "planned_weights": weights,
         "weight_order": f"T-{days - 1} 至 T（近期权重不低于远期，合计归一化为 1）",
         "sections_planned": list(planned_sections),
         "sections_available": available_sections,
         "section_coverage_pct": round(section_coverage, 2),
-        "mainline_block_present": mainline_ready,
+        "days_observed": days_observed,
+        "min_days_required": min_days_required,
+        "weighted_coverage_pct": weighted_coverage,
+        "component_days": {
+            "index_trend": index_days,
+            "breadth_trend": breadth_days,
+            "sector_fund_flows": fund_days,
+        },
+        "mainline_block_present": bool(dominant_sectors),
+        "mainline_coverage_pct": round(mainline_coverage * 100, 2),
+        "intraday_incomplete": intraday_incomplete,
+        "sector_count_effective": fund_count,
         "score_gate": "enabled" if score_ready else "disabled_qualitative_only",
         "gate_note": gate_note,
     }
+
+    if intraday_incomplete:
+        missing.append("completed_trading_day")
+        conflicts.append("盘中调用：5 日轮动证据包含当日未完成交易日，已按 partial 处理，15:00 后再做确定性复盘")
+
+    # 日期一致性：指数/广度为锚点日；资金流优先取真实数据日期，取不到则记未核验（不拿采集时间冒充交易日）
+    def _breadth_date(res: Any) -> Optional[str]:
+        if not isinstance(res, dict):
+            return None
+        snapshot = res.get("latest_exact_snapshot") or {}
+        if isinstance(snapshot, dict) and snapshot.get("date"):
+            return normalize_date(snapshot.get("date"))
+        window = res.get("days_window") or []
+        return normalize_date((window[-1] or {}).get("date")) if window else None
+
+    def _fund_date(res: Any) -> Optional[str]:
+        if not isinstance(res, dict):
+            return None
+        if res.get("date"):
+            return normalize_date(res.get("date"))
+        dates = []
+        for entry in (res.get("top_inflow_sectors") or []) + (res.get("top_outflow_sectors") or []):
+            if not isinstance(entry, dict):
+                continue
+            for row in entry.get("history") or []:
+                if isinstance(row, dict):
+                    dates.append(normalize_date(row.get("date")))
+        valid = [day for day in dates if day]
+        return max(valid) if valid else None
+
+    block_dates = {
+        "index_trend": index_latest_date(idx_res) if "index_trend" in payload else None,
+        "breadth_trend": _breadth_date(payload.get("breadth_trend")) if "breadth_trend" in payload else None,
+        "sector_fund_flows": _fund_date(payload.get("sector_fund_flows"))
+        if "sector_fund_flows" in payload else None,
+    }
+    date_consistency = {"requested_date": anchor, "blocks": {}}
+    known_mismatch = False
+    unknown_date = False
+    for block, actual in block_dates.items():
+        actual_norm = normalize_date(actual) if actual else None
+        date_consistency["blocks"][block] = actual_norm or "unverified"
+        if actual_norm is None:
+            unknown_date = True
+        elif anchor and actual_norm != anchor:
+            known_mismatch = True
+            conflicts.append(f"{block} 数据日期 {actual_norm} 与锚点 {anchor} 不一致；禁止跨日拼接计算")
+    if anchor is None:
+        date_consistency["consistent"] = None
+    elif intraday_incomplete or known_mismatch:
+        date_consistency["consistent"] = False
+    elif unknown_date:
+        date_consistency["consistent"] = None
+    else:
+        date_consistency["consistent"] = True
 
     # 核心真实数据块显式判定；coverage_audit 为派生审计块，不得抬高可用性。
     core_data_available = any(name in payload for name in planned_sections)
     if not core_data_available:
         missing.append("core_data_unavailable")
     return _make_context_envelope(
-        "Rotation", payload, missing, conflicts, data_date,
+        "Rotation", payload, missing, conflicts, anchor or "unverified",
         core_data_available=core_data_available,
+        requested_date=anchor,
+        date_consistency=date_consistency,
     )
 
 
@@ -3893,13 +4161,65 @@ def fetch_stock_diagnostic_context(
     quote = payload.get("quote", {})
     timeline = payload.get("timeline", {})
     hints = dict(archetype_hints or {})
+    hint_sources = {key: "caller" for key in hints}
     turnover = safe_float(str(quote.get("turnover_rate", "")).rstrip("%"), None)
     weekly = kline.get("weekly_timeframe", {}) if isinstance(kline, dict) else {}
     financial = (payload.get("company_quality", {}) or {}).get("financial_summary", {})
     earnings_growth = safe_float(str(financial.get("net_profit_yoy", "")).rstrip("%"), None)
-    hints.setdefault("turnover_rate", turnover)
-    hints.setdefault("trend_alignment", weekly.get("weekly_alignment"))
-    hints.setdefault("earnings_growth", earnings_growth)
+    if hints.get("turnover_rate") is None and turnover is not None:
+        hints["turnover_rate"] = turnover
+        hint_sources["turnover_rate"] = "derived_quote"
+    if hints.get("earnings_growth") is None and earnings_growth is not None:
+        hints["earnings_growth"] = earnings_growth
+        hint_sources["earnings_growth"] = "derived_financial"
+
+    # 周线趋势缺失或中性时，用日线均线排列做保守替代；不冒充周线结论。
+    if hints.get("trend_alignment") is None:
+        weekly_alignment = weekly.get("weekly_alignment") if isinstance(weekly, dict) else None
+        weekly_token = str(weekly_alignment or "").strip().lower()
+        if weekly_token in {"bullish", "bullish_uptrend", "多头", "多头排列"}:
+            hints["trend_alignment"] = "bullish"
+            hint_sources["trend_alignment"] = "derived_weekly"
+        elif weekly_token in {"bearish", "bearish_downtrend", "空头", "空头排列"}:
+            hints["trend_alignment"] = "bearish"
+            hint_sources["trend_alignment"] = "derived_weekly"
+        else:
+            close, ma20, ma50 = kline.get("latest_close"), kline.get("ma20"), kline.get("ma50")
+            if all(isinstance(value, (int, float)) for value in (close, ma20, ma50)):
+                if close > ma20 > ma50:
+                    hints["trend_alignment"] = "bullish"
+                    hint_sources["trend_alignment"] = "derived_ma_alignment"
+                elif close < ma20:
+                    hints["trend_alignment"] = "bearish"
+                    hint_sources["trend_alignment"] = "derived_ma_alignment"
+
+    # 机构净买入从龙虎榜公开席位推导（只认「机构专用」，不猜游资/量化）。
+    if hints.get("institutional_net_buy") is None:
+        lhb_payload = payload.get("longhubang") or {}
+        org_net = None
+        if isinstance(lhb_payload, dict):
+            for key in ("org_seat_net_details", "buy_seats", "seats"):
+                entries = lhb_payload.get(key)
+                if not isinstance(entries, list):
+                    continue
+                for entry in entries:
+                    if not isinstance(entry, dict):
+                        continue
+                    seat_name = str(entry.get("seat_name") or entry.get("name") or "")
+                    if "机构专用" in seat_name:
+                        value = safe_float(entry.get("net_buy"), None)
+                        if value is not None:
+                            org_net = (org_net or 0.0) + value
+        if org_net is not None:
+            hints["institutional_net_buy"] = org_net
+            hint_sources["institutional_net_buy"] = "derived_longhubang_org_seats"
+
+    if hints.get("operating_cashflow_positive") is None:
+        raw_cashflow = str(financial.get("operating_cashflow_per_share", "") or "").strip()
+        cashflow = safe_float(raw_cashflow.split()[0], None) if raw_cashflow else None
+        if cashflow is not None:
+            hints["operating_cashflow_positive"] = cashflow > 0
+            hint_sources["operating_cashflow_positive"] = "derived_cashflow_per_share"
 
     data_mode = resolve_stock_data_mode(
         bar_count=kline.get("valid_bars"),
@@ -3913,28 +4233,36 @@ def fetch_stock_diagnostic_context(
         turnover_available=turnover is not None,
     )
     payload["data_mode"] = data_mode
+    payload["full_mode_requires_sector"] = not bool(sector)
 
-    archetype = classify_stock_archetype(**{
-        key: hints.get(key) for key in (
-            "limit_up_streak", "recent_limit_up_count", "turnover_rate", "sector_role",
-            "trend_alignment", "institutional_net_buy", "earnings_growth", "dividend_yield",
-            "payout_stable", "operating_cashflow_positive", "event_driven", "resumed_recently", "days_listed",
-        )
-    })
+    archetype_keys = (
+        "limit_up_streak", "recent_limit_up_count", "turnover_rate", "sector_role",
+        "trend_alignment", "institutional_net_buy", "earnings_growth", "dividend_yield",
+        "payout_stable", "operating_cashflow_positive", "event_driven", "resumed_recently", "days_listed",
+    )
+    archetype = classify_stock_archetype(**{key: hints.get(key) for key in archetype_keys})
     payload["archetype"] = archetype
+    payload["archetype_hints"] = {
+        "values": {key: hints.get(key) for key in archetype_keys},
+        "sources": {key: hint_sources.get(key, "unavailable") for key in archetype_keys},
+        "note": "caller 提供的 hints 未经 MCP 独立核验；报告必须为分型证据回指可核验来源，derived_* 才视为网关证据",
+    }
     if archetype.get("value") != "N/A":
         payload["selected_model"] = select_stock_model(
             archetype["value"]["archetype"], data_mode["value"]["mode"]
         )
     else:
+        payload["archetype_hint_required"] = True
         missing.append("archetype_evidence")
 
+    range_days = hints.get("range_days")
     payload["wyckoff_applicability"] = assess_wyckoff_applicability(
-        data_mode["value"]["mode"], range_days=hints.get("range_days"),
+        data_mode["value"]["mode"], range_days=range_days,
         limit_up_streak=hints.get("limit_up_streak"),
         event_driven=bool(hints.get("event_driven", False)),
         one_word_limit_days=hints.get("one_word_limit_days"),
     )
+    payload["wyckoff_range_days_source"] = "caller" if range_days is not None else "not_provided"
     allowed_position_fields = {
         "position_state", "cost_price", "position_ratio", "holding_horizon", "risk_tolerance"
     }
@@ -3955,6 +4283,22 @@ def fetch_stock_diagnostic_context(
     payload["chip_structure"] = {
         "status": "unavailable",
         "reason": "当前公开 MCP 未提供可审计筹码峰/获利盘分布；不得估算或用换手率替代",
+    }
+
+    # 日期一致性：quote 是盘中快照，kline/benchmark/sector 是日K最新交易日；
+    # 不强制相等（盘中 quote 天然领先），但必须并列披露，禁止把不同截止日数据直接拼接计算。
+    quote_date = normalize_date((payload.get("quote") or {}).get("as_of"))
+    kline_date = normalize_date((payload.get("kline_structure") or {}).get("latest_date"))
+    benchmark_date = index_latest_date({"indices": payload.get("benchmark_kline") or {}})
+    sector_date = normalize_date((payload.get("sector_kline") or {}).get("latest_date"))
+    payload["date_consistency"] = {
+        "blocks": {
+            "quote": quote_date or "unverified",
+            "kline_structure": kline_date or "unverified",
+            "benchmark_kline": benchmark_date or "unverified",
+            "sector_kline": sector_date or "unverified",
+        },
+        "note": "quote 为盘中/收盘快照日，日K块为最新交易日；盘中 quote 领先日K 属正常，但跨截止日不得直接拼接计算",
     }
 
     # 核心真实数据块是否至少有一块可用。longhubang 恒有占位 dict（status=none/unavailable），
@@ -3979,7 +4323,7 @@ def fetch_stock_diagnostic_context(
 # -----------------------------------------------------------------------------
 SERVER_INFO = {
     "name": "marketgraph-data",
-    "version": "2.5.1",
+    "version": "2.5.4",
 }
 
 def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:

@@ -60,7 +60,14 @@ def render_sector_rotation_card(data=None, output_path="sector_rotation_card.png
     draw.text((60, 36), data.get("title", "A股近 5 日板块轮动与节奏深度复盘"), fill=TEXT_MAIN, font=font_title)
     draw_pill(draw, f"分析区间: {data.get('date_range', '8月24日(T-4) ~ 8月28日(T日)')}", (W - 350, 40), bg_color="#f8fafc" if is_light else "#1e293b", text_color=TEXT_MUTED, font=font_micro)
     draw_pill(draw, "中期轮动推演", (W - 470, 40), bg_color="#f0f9ff" if is_light else "#082f49", text_color=PRIMARY, font=font_micro)
-    draw.line([(60, 85), (W - 60, 85)], fill=BORDER_DIVIDER, width=1)
+    draw.text(
+        (60, 92),
+        f"时间基准：{data.get('time_basis', 'N/A')} ｜ 覆盖率 {data.get('coverage', 'N/A')} "
+        f"｜ 数据状态 {data.get('data_status', 'N/A')} ｜ 置信度 {data.get('confidence', 'N/A')} "
+        f"｜ SEI {data.get('sei_score', 'N/A')}/100",
+        fill=TEXT_MUTED, font=font_micro,
+    )
+    draw.line([(60, 112), (W - 60, 112)], fill=BORDER_DIVIDER, width=1)
 
     # 2. 5大核心速览
     summary_raw = data.get("summary", [
@@ -84,7 +91,7 @@ def render_sector_rotation_card(data=None, output_path="sector_rotation_card.png
 
     top_metrics = [(l, v, _summary_color(l, v)) for l, v in summary_raw]
 
-    draw_metric_cards(draw, top_metrics, W, 105, BG_SECTION, BORDER_LIGHT, TEXT_MUTED, font_micro)
+    draw_metric_cards(draw, top_metrics, W, 120, BG_SECTION, BORDER_LIGHT, TEXT_MUTED, font_micro)
 
     curr_y = 220
 

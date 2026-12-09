@@ -194,13 +194,19 @@ Scored Weight = 实际参与评分的原始权重
      * `full_mode`（$\ge 120$ 根复权K线且双基准齐备）：全面开放双基准 RS、长周期位置与模型内评分；
      * `reduced_mode`（20–119 根复权K线）：只评估短周期均线与量价，禁止长期 RS 与跨周期综合分；
      * `event_mode`（次新、重组复牌或突发事件）：摆脱日K依赖，聚焦事件可信度、实际流通盘、换手率与可交易性。次新股不再被硬门槛直接放弃。
+   - **`full` 模式要求调用方提供 `sector`**：MCP 不自动解析所属行业；未提供时 `industry_complete=false`，只能进入 `reduced`。`get_stock_diagnostic_context` 会返回 `full_mode_requires_sector=true` 提示补采。
    - 调用 `select_stock_model` 匹配专属模型；不同生态模型分数禁止横向比较。
+   - **`archetype_hints` 的来源必须可审计**：context 会回显 `archetype_hints.sources`（`caller` / `derived_quote` / `derived_weekly` / `derived_ma_alignment` / `derived_longhubang_org_seats` / `derived_financial` 等）。`caller` 项未经 MCP 独立核验，报告必须回指证据；不能凭印象传 `sector_role=核心龙头` 等标签。
 3. **第三层：公共底座与专属结构解释**：
    - 公共底座一票否决：市场环境大势、板块地位、催化可信度、流动性约束与公司重大硬风险（退市、非标审计、造假、违规质押、大额减持）；
    - 结构解释器按需激活：先调用 `assess_wyckoff_applicability`。仅在存在充分交易区间时使用威科夫；情绪连板优先看身位梯队、封板换手、炸板承接与竞价量比，威科夫 N/A 不扣分。
+   - **威科夫适用性不能由服务端标签替代**：`get_stock_diagnostic_context` 的 `wyckoff_applicability` 在未传 `range_days` 时恒为 `partial`（`wyckoff_range_days_source=not_provided`）。必须基于 `kline_structure.recent_60_bars` 自行判定交易区间天数，再把 `range_days` 传入重算；不得把 `trading_range_60d` 直接当作已确认区间。
 4. **第四层：用户状态与条件化方案**：
    - 调用 `validate_position_context` 识别用户立场（`watching` / `holding_loss` / `holding_profit` / `unknown`），针对性输出执行方案。未提供成本和仓位时只给条件情景，不擅自给个性化买卖指令。
    - **空头破位禁止逆势加仓摊平（爆仓之源一票否决）**：标的处于空头破位趋势（跌破 20 日线或处于下跌阶段）且用户处于浮亏状态时，`validate_stock_hard_gate` 强制拦截加仓动作，只允许执行反弹减仓或止损。
+   - **战术硬门禁口径**：`sector_lifecycle_state` 会先经 `normalize_lifecycle_state` 归一化，`退潮/退潮期/retreat` 与 `加速/加速期/acceleration` 均可正确拦截；使用 `kline_count` 旧参数时无需强制传 `is_st`，`is_st=true` 才会拦截，未提供时 `st_status=unverified` 须在报告披露。
+   - **持仓与筹码输入纪律**：`cost_price` 必须为正数，持仓状态下 `position_ratio` 必须大于 0；筹码指标（获利盘/集中度/上方密度）必须在 0–100，否则返回 `N/A`，不得把 150% 当作有效筹码数据。
+   - **移动止盈**：`calculate_dynamic_trailing_stop` 必须同时提供正数 `current_price`；`highest_price` 缺失时以现价代替，不得用 0 生成“最高价 0、回撤 -100%”的完整保护位。
    - **阶梯式动态移动止盈保护 (`calculate_dynamic_trailing_stop`)**：用户持仓浮盈时，强制启用移动止盈阶梯（浮盈 $\ge 8\%$ 移动至保本线上方；浮盈 $\ge 20\%$ 锚定 10 日线锁定大胜果），坚决贯彻“利润绝不可转为亏损”的第一铁律。
 
 ---

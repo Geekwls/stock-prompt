@@ -1,6 +1,7 @@
 """个股分型、数据模式、结构适用性、相对强度、位置与赔率。"""
 
 from .common import result
+from .lifecycle import normalize_lifecycle_state
 
 
 ARCHETYPES = ("sentiment_leader", "institutional_trend", "dividend_value", "event_special")
@@ -49,7 +50,12 @@ def resolve_stock_data_mode(
         quote_available=None, timeline_available=None, turnover_available=None,
         input_snapshot_id=None):
     """将个股数据能力分为 full / reduced / event，不再用 120 根 K 线一刀切。"""
-    bars = int(bar_count or 0)
+    try:
+        bars = int(bar_count or 0)
+    except (TypeError, ValueError):
+        return result("N/A", "stock-data-mode-v1", input_snapshot_id, ["bar_count"], "unavailable")
+    if bars < 0:
+        return result("N/A", "stock-data-mode-v1", input_snapshot_id, ["bar_count>=0"], "unavailable")
     event_hint = bool(event_driven or resumed_recently or (days_listed is not None and days_listed < 120))
     if is_suspended is True:
         return result(
@@ -114,6 +120,32 @@ def classify_stock_archetype(
         dividend_yield=None, payout_stable=None, operating_cashflow_positive=None,
         event_driven=False, resumed_recently=False, days_listed=None, input_snapshot_id=None):
     """基于显式证据选择诊断模型；证据不足时返回 N/A，不猜测股票物种。"""
+    invalid = []
+    numeric_ranges = {
+        "limit_up_streak": (0, 1000),
+        "recent_limit_up_count": (0, 1000),
+        "days_listed": (0, 100000),
+        "turnover_rate": (0, 100),
+        "dividend_yield": (0, 100),
+    }
+    for name, (lower, upper) in numeric_ranges.items():
+        value = locals().get(name)
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not lower <= value <= upper:
+            invalid.append(name)
+    for name in ("institutional_net_buy", "earnings_growth"):
+        value = locals().get(name)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, (int, float))):
+            invalid.append(name)
+    for name in ("payout_stable", "operating_cashflow_positive", "event_driven", "resumed_recently"):
+        value = locals().get(name)
+        if value is not None and not isinstance(value, bool):
+            invalid.append(name)
+    if invalid:
+        return result("N/A", "stock-archetype-v1", input_snapshot_id,
+                      sorted(set(f"invalid_{name}" for name in invalid)), "unavailable")
+
     scores = {name: 0.0 for name in ARCHETYPES}
     evidence = {name: [] for name in ARCHETYPES}
 
@@ -232,8 +264,24 @@ def validate_position_context(
     """校验用户状态输入，决定输出观察/解套/保护哪类条件方案。"""
     if position_state not in POSITION_STATES:
         raise ValueError("position_state 必须是 watching / holding_profit / holding_loss / unknown")
-    if position_ratio is not None and not 0 <= float(position_ratio) <= 100:
-        raise ValueError("position_ratio 必须位于 0–100")
+    if cost_price is not None:
+        try:
+            cost_value = float(cost_price)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("cost_price 必须是正数") from exc
+        if cost_value <= 0:
+            raise ValueError("cost_price 必须是正数")
+        cost_price = cost_value
+    if position_ratio is not None:
+        try:
+            ratio_value = float(position_ratio)
+        except (TypeError, ValueError) as exc:
+            raise ValueError("position_ratio 必须位于 0–100") from exc
+        if not 0 <= ratio_value <= 100:
+            raise ValueError("position_ratio 必须位于 0–100")
+        if position_state in {"holding_profit", "holding_loss"} and ratio_value <= 0:
+            raise ValueError("持仓状态下 position_ratio 必须大于 0")
+        position_ratio = ratio_value
     if holding_horizon is not None and holding_horizon not in {"intraday", "short_swing", "trend"}:
         raise ValueError("holding_horizon 必须是 intraday / short_swing / trend")
     if risk_tolerance is not None and risk_tolerance not in {"low", "medium", "high"}:
@@ -300,6 +348,16 @@ def calculate_chip_structure(
         "as_of": as_of,
         "interpretation": "requires_model_with_source_methodology",
     }
+    invalid = []
+    for name in ("profit_ratio", "concentration_90", "overhead_density"):
+        value = values[name]
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+            invalid.append(name)
+    if invalid:
+        return result("N/A", "chip-structure-v1", input_snapshot_id,
+                      sorted(f"{name}_0_100" for name in invalid), "unavailable")
     if all(value is None for value in (profit_ratio, concentration_90, overhead_density)):
         missing.append("chip_metrics")
     return result(values if "chip_metrics" not in missing else "N/A", "chip-structure-v1", input_snapshot_id,
@@ -326,21 +384,28 @@ def validate_stock_hard_gate(bar_count=None, adjusted=None, benchmark_complete=N
         input_snapshot_id=input_snapshot_id,
     )
     missing = list(mode.get("missing", []))
-    if shortcut_mode and is_st is not False:
+    st_status = "unverified"
+    if shortcut_mode and is_st is not None:
+        st_status = "st" if is_st is True else "not_st"
+    if is_st is True:
         missing.append("not_st")
 
-    sec_state = str(sector_lifecycle_state or "").lower()
+    raw_sec_state = str(sector_lifecycle_state or "").strip().lower()
+    canonical_sec = normalize_lifecycle_state(sector_lifecycle_state)
+    sec_state = canonical_sec or raw_sec_state
     role = str(stock_role or "follower").lower()
     pos_state = str(position_state or "").lower()
     tr_state = str(trend_state or "").lower()
     tactical_blocked = False
     tactical_warning = None
+    is_retreat = sec_state == "退潮" or raw_sec_state in ("retreat", "state_4", "ice_point")
+    is_acceleration = sec_state == "加速" or raw_sec_state == "acceleration"
 
-    if sec_state in ("退潮期", "retreat", "state_4", "ice_point"):
+    if is_retreat:
         tactical_blocked = True
         tactical_warning = "所属板块处于退潮衰竭期，全天开仓归零，严禁逆势买入开新仓"
         missing.append("sector_not_in_retreat")
-    elif sec_state in ("加速期", "acceleration") and role in ("follower", "跟风", "后排", "杂毛"):
+    elif is_acceleration and role in ("follower", "跟风", "后排", "杂毛"):
         tactical_blocked = True
         tactical_warning = "所属板块处于高潮加速期，严禁追高开仓后排跟风杂毛，谨防次日核按钮接盘"
         missing.append("not_acceleration_follower")
@@ -352,15 +417,16 @@ def validate_stock_hard_gate(bar_count=None, adjusted=None, benchmark_complete=N
     passed = mode["value"]["mode"] == "full" and not missing and not tactical_blocked
     entry_allowed = bool(passed and not tactical_blocked)
     blocked_reason = (
-        "sector_retreat" if sec_state in ("退潮期", "retreat", "state_4", "ice_point") else
-        "acceleration_follower" if (sec_state in ("加速期", "acceleration") and role in ("follower", "跟风", "后排", "杂毛")) else
+        "sector_retreat" if is_retreat else
+        "acceleration_follower" if (is_acceleration and role in ("follower", "跟风", "后排", "杂毛")) else
         "averaging_down_in_downtrend" if tactical_blocked else None
     )
-    return result(passed, "stock-hard-gate-v2", input_snapshot_id, missing,
+    return result(passed, "stock-hard-gate-v3", input_snapshot_id, missing,
                   "complete" if passed else "failed", data_mode=mode["value"]["mode"],
                   tactical_gate_blocked=tactical_blocked, tactical_warning=tactical_warning,
                   entry_allowed=entry_allowed, position_cap=0 if tactical_blocked else None,
-                  blocked_reason=blocked_reason)
+                  blocked_reason=blocked_reason, st_status=st_status,
+                  sector_lifecycle_canonical=canonical_sec)
 
 
 def _window_return(series, window):
@@ -432,6 +498,12 @@ def calculate_price_position(price=None, ma20=None, ma50=None, atr14=None, struc
         price = close
     if price is None:
         return result("N/A", "price-position-v1", input_snapshot_id, ["price"], "unavailable")
+    try:
+        price = float(price)
+    except (TypeError, ValueError):
+        return result("N/A", "price-position-v1", input_snapshot_id, ["price"], "unavailable")
+    if price <= 0:
+        return result("N/A", "price-position-v1", input_snapshot_id, ["price>0"], "unavailable")
     missing = []
     if ma20 is None or ma20 <= 0:
         missing.append("ma20")
@@ -471,14 +543,25 @@ def calculate_risk_reward(entry=None, stop=None, targets=None, friction=0.0, inp
         targets = [target_conservative]
     if entry is None or stop is None or not targets:
         return result("N/A", "risk-reward-v1", input_snapshot_id, ["entry_stop_targets"], "unavailable")
+    if not isinstance(targets, (list, tuple)):
+        return result("N/A", "risk-reward-v1", input_snapshot_id, ["targets"], "unavailable")
     if friction < 0:
         raise ValueError("friction 不得为负数")
-    risk = float(entry) - float(stop) + float(friction)
-    valid_targets = [float(target) for target in targets if target is not None and float(target) > float(entry)]
+    try:
+        entry = float(entry)
+        stop = float(stop)
+        friction = float(friction)
+        target_values = [float(target) for target in targets if target is not None]
+    except (TypeError, ValueError):
+        return result("N/A", "risk-reward-v1", input_snapshot_id, ["numeric_prices"], "unavailable")
+    if entry <= 0 or stop <= 0:
+        return result("N/A", "risk-reward-v1", input_snapshot_id, ["entry_stop>0"], "unavailable")
+    risk = entry - stop + friction
+    valid_targets = [target for target in target_values if target > entry]
     if risk <= 0 or not valid_targets:
         return result("N/A", "risk-reward-v1", input_snapshot_id, ["positive_risk_and_target"], "unavailable")
     conservative = min(valid_targets)
-    reward = conservative - float(entry) - float(friction)
+    reward = conservative - entry - friction
     if reward <= 0:
         return result("N/A", "risk-reward-v1", input_snapshot_id, ["positive_net_reward"], "unavailable")
     return result(round(reward / risk, 6), "risk-reward-v1", input_snapshot_id, entry=entry, stop=stop, conservative_target=conservative, risk=round(risk, 6), reward=round(reward, 6))
@@ -501,13 +584,20 @@ def calculate_dynamic_trailing_stop(
     """
     try:
         entry = float(entry_price) if entry_price is not None else 0.0
-        curr = float(current_price) if current_price is not None else 0.0
-        high = max(float(highest_price) if highest_price is not None else 0.0, curr)
+        curr = float(current_price) if current_price is not None else None
+        high = float(highest_price) if highest_price is not None else None
     except (TypeError, ValueError):
         return result("N/A", "dynamic-trailing-stop-v1", input_snapshot_id, ["numeric_prices"], "unavailable")
 
     if entry <= 0:
         return result("N/A", "dynamic-trailing-stop-v1", input_snapshot_id, ["entry_price>0"], "unavailable")
+    if curr is None or curr <= 0:
+        return result("N/A", "dynamic-trailing-stop-v1", input_snapshot_id, ["current_price>0"], "unavailable")
+    if high is None:
+        high = curr
+    if high <= 0:
+        return result("N/A", "dynamic-trailing-stop-v1", input_snapshot_id, ["highest_price>0"], "unavailable")
+    high = max(high, curr)
 
     m5 = float(ma5) if ma5 is not None else 0.0
     m10 = float(ma10) if ma10 is not None else 0.0

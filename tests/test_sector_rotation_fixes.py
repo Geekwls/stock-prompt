@@ -168,7 +168,7 @@ class CapitalSeesawEvidenceTest(unittest.TestCase):
         )
         self.assertEqual(res["value"]["evidence_status"], "verified")
         self.assertEqual(res["value"]["counterpart_evidence"]["net_flow_yi"], 32.0)
-        self.assertEqual(res["formula_version"], "capital-seesaw-matrix-v2")
+        self.assertEqual(res["formula_version"], "capital-seesaw-matrix-v3")
 
     def test_unmatched_mainline_has_empty_keywords(self):
         res = map_capital_seesaw_matrix(current_mainline="未知题材", current_lifecycle="retreat")

@@ -12,12 +12,15 @@
 
 1. **优先调用 MCP `get_close_review_context`**：
    - 入参：`{"date_str": "YYYYMMDD", "top_sectors_count": 5}`（复盘最近已收盘交易日时可省略 `date_str`）；
-   - 返回标准结构：`indices`（收盘、涨跌幅与 **OHLC**，窗口 `count=25`，含 `atr14` / `ma5` / `ma20` 与真实 20 日高低）、`sentiment`（两市量能与真实炸板率，并附 `extreme_loss_inputs`）、`breadth`（精确红盘率分布与中位数）、`top_fund_flow_sectors` / `top_gainer_sectors` / `top_outflow_sectors`、`limit_up_ladder`、`longhubang`、`mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`）；
+   - 返回标准结构：`indices`（收盘、涨跌幅与 **OHLC**，窗口 `count=25`，含 `atr14` / `ma5` / `ma20` 与真实 20 日高低）、`sentiment`（两市量能与真实炸板率，并附 `extreme_loss_inputs`）、`breadth`（精确红盘率分布与中位数）、`top_fund_flow_sectors` / `top_gainer_sectors` / `top_outflow_sectors`、`limit_up_ladder`、`longhubang`、`mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`）、`mainline_sector_kline` / `capital_continuity_inputs`；
+   - **partial 资金流**：东财抖动走同花顺兜底时 `sector_fund_flow_status=partial`，榜单仍保留用于定性分析，但不得作为精确评分输入；`sector_taxonomy` 会显式标注口径；
+   - **封板质量门禁**：`mainline_limit_quality_status=ok` 且 `seal_quality_q` 非空才可用于机会分；`mainline_limit_quality_partial` / `mainline_limit_quality_no_q` 只作审计；`mainline_limit_quality_coverage` 披露采样/可用/失败；
    - 派生确定性块：`index_candle_audit.SHCI`（假阳线与日内回落幅度）与 `divergence_inputs`（撕裂指数全部入参），直接透传纯函数，不要重新心算。
    - **日期一致性门禁**：`date_str` 只对情绪 / 天梯 / 龙虎榜 / 板块封板质量生效；指数、广度、资金流网关无历史日期参数。请求日期与子块真实日期不一致或无法核验时，该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`。复盘更早历史日期时二八撕裂与资金延续审计不可执行，必须降级为定性结论。
 2. **多日资金延续性核验**：
-   - 调用 MCP `get_sector_fund_flow(count=10, days=2)` 获取主线板块主力资金连续性；
-   - 注意 `days>1` 时任一板块历史失败即整体 `data_status=partial`，按公共契约**不得参与精确计算**：此时退化为 `days=1` 的定性描述，或直接标注资金延续不可用；
+   - 优先消费 `capital_continuity_inputs`：`amount_ratio` 取 `mainline_sector_kline.amount_ratio_1d`，`break_rate` 取板块炸板率，`trigger_count` 取 `touched_count`；**不得用净流入占比冒充成交额比**；
+   - 需要跨日核验时调用 MCP `get_sector_fund_flow(count=10, days=2)`；`days>1` 时任一板块历史失败即整体 `data_status=partial`，按公共契约不得参与精确计算，此时退化为 `days=1` 的定性描述，或直接标注资金延续不可用；
+   - `calculate_capital_continuity` 返回 `usable_for_opportunity=false` 时，不得把该分值送入收盘机会分；
    - 输出结构化《次日实战候选作战池》。
 
 ---
@@ -34,7 +37,7 @@
 | **次日全局仓位预算** | `python scripts/calculate.py calculate_tactical_position_budget --json '{"sentiment_total": 33.55, "market_regime": "S5", "divergence_level": "extreme_polarization", "short_term_veto": false, "extreme_loss_ratio": null}'` | `sentiment_total` / `market_regime`（S0–S6）/ `divergence_level` **必填**；`short_term_veto` 为真时单票先锋额度归零且总仓位 ≤30%；`extreme_loss_ratio` 口径 `big_face_count / max(涨停+炸板, 1) × 100`，缺失时输出 `extreme_loss_unverified=true` |
 | **连板梯队健康度** | `python scripts/calculate.py calculate_ladder_health --json '{"ladder_distribution": [{"height": "4 连板", "count": 1}, {"height": "1 连板", "count": 15}]}'` | 直接透传 MCP `limit_up_ladder.ladder_distribution`（列表或 `{层级: 家数}` 均可）；最高板 ≥4 且断层 ≥2 触发孤桩龙头预警 |
 | **收盘机会分（台账 `--opportunity`）** | `python scripts/calculate.py calculate_opportunity_score --json '{"mode": "close", "sentiment_score": 33.55, "mainline_quality": 78, "capital_continuity": 70, "divergence_penalty": 20, "coverage": "85%"}'` | `mainline_quality` = 主线 `seal_quality_q`（触板 <3 家为 `null` 时不得用全市场炸板率替代） |
-| **资金延续评分** | `python scripts/calculate.py calculate_capital_continuity --json '{"amount_ratio": 0.85, "break_rate": 0.0909, "trigger_count": 5}'` | `amount_ratio`, `break_rate`（板块炸板率，0–1 或 `%`）, `trigger_count`；`amount_ratio>1` 时输出 `volume_saturated=true`，放量幅度差异不体现在分值上 |
+| **资金延续评分** | `python scripts/calculate.py calculate_capital_continuity --json '{"amount_ratio": 0.85, "break_rate": 0.0909, "trigger_count": 5}'` | 直接取 `capital_continuity_inputs` 的 `amount_ratio` / `break_rate` / `trigger_count`；`amount_ratio` 必须是板块成交额比（`amount_ratio_1d`），**不得用净流入占比**；`amount_ratio>1` 时 `volume_saturated=true`；`usable_for_opportunity=false` 时不得送入机会分 |
 | **存量吸血极化度** | `python scripts/calculate.py calculate_sector_cannibalization --json '{"leader_sector_turnover_share": 12.5, "market_amount_ratio": 0.95, "outflow_sectors_loss_rate": 2.1}'` | 领涨占比、两市成交额比、流出板块跌幅；输出 siphon_index 与受损板块 |
 | **盘中分时脉冲真伪拦截** | `python scripts/calculate.py filter_intraday_impulse --json '{"current_time": "09:50", "sector_gain": 3.1, "is_above_vwap": false, "pullback_broken": true}'` | `current_time`, `sector_gain`, `is_above_vwap`, `pullback_broken`；10:00 分水岭拦截诱多陷阱 |
 | **实际 Z_ATR 状态** | `python scripts/calculate.py calculate_atr_state --json '{"close": 3940, "previous_close": 3932, "atr14": 35}'` | `close`, `previous_close`, `atr14`（取证据包 `indices.SHCI.atr14`，窗口已扩到 25 根） |

@@ -3,6 +3,7 @@
 
 import importlib.util
 import unittest
+from datetime import datetime
 from pathlib import Path
 from unittest.mock import patch
 
@@ -150,20 +151,30 @@ class MCPContextToolsTest(unittest.TestCase):
         mock_quality = {
             "source": "P3_Eastmoney_Sector_Limit_Quality", "data_status": "ok",
             "date": quality_date, "seal_quality_q": 78.0, "touched_count": 9,
+            "sector_break_rate": "9.09%",
         }
-        return mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality
+        mock_sector_kline = {
+            "source": "P3_Eastmoney_Sector_KLine", "data_status": "ok",
+            "sector_name": "农业种植", "sector_code": "BK0425",
+            "latest_date": quality_date, "latest_close": 1030.0,
+            "amount_ratio_1d": 1.08, "avg_amount_5d_billion": 480.0,
+            "ma5": 1010.0, "ma20": 960.0, "ma60": 900.0, "recent_5d_return": "+6.20%",
+        }
+        return (mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb,
+                mock_quality, mock_sector_kline)
 
     def test_close_review_context_aggregation_and_conflict(self):
         """收盘证据包聚合、派生确定性块与同口径二八撕裂冲突判定。"""
         mocks = self._close_review_mocks()
-        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality = mocks
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
         with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx) as idx_call, \
              patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
              patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
              patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
              patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
-             patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality):
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
 
             res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
 
@@ -189,18 +200,96 @@ class MCPContextToolsTest(unittest.TestCase):
             self.assertIn("农业种植", res["payload"]["mainline_limit_quality"])
             self.assertIn("top_outflow_sectors", res["payload"])
             self.assertIn("extreme_loss_inputs", res["payload"]["sentiment"])
+            # 主线板块量价与资金延续输入必须由证据包直接给出
+            self.assertIn("mainline_sector_kline", res["payload"])
+            continuity = res["payload"]["capital_continuity_inputs"]["农业种植"]
+            self.assertEqual(continuity["amount_ratio"], 1.08)
+            self.assertEqual(continuity["break_rate"], "9.09%")
+            self.assertEqual(continuity["trigger_count"], 9)
+            self.assertEqual(continuity["quality_status"], "ok")
+            self.assertEqual(continuity["core_trend_hint"], "above_ma20")
+
+    def test_close_review_partial_fund_flow_is_retained(self):
+        """东财抖动走同花顺兜底时，强势板块榜单保留但显式 partial。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
+        partial_fund = dict(
+            mock_fund, data_status="partial", sector_taxonomy="ths_industry",
+            unavailable_sources=["eastmoney_main_net_flow(RemoteDisconnected)"],
+        )
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=partial_fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
+            res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
+
+        self.assertEqual(res["data_status"], "partial")
+        self.assertIn("top_gainer_sectors", res["payload"])
+        self.assertEqual(res["payload"]["sector_fund_flow_status"], "partial")
+        self.assertTrue(any(item.startswith("sector_fund_flow(partial)") for item in res["missing"]))
+        self.assertTrue(any("口径差异" in item for item in res["conflicts"]))
+
+    def test_close_review_partial_quality_not_used_for_scoring(self):
+        """封板质量 partial 只保留审计，不得进入可评分 Q。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
+        partial_quality = dict(mock_quality, data_status="partial", seal_quality_q=0.0)
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=partial_quality), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
+            res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
+
+        self.assertNotIn("mainline_limit_quality", res["payload"])
+        self.assertIn("mainline_limit_quality_partial", res["payload"])
+        self.assertEqual(res["payload"]["mainline_limit_quality_status"], "unavailable")
+        self.assertIn("mainline_limit_quality", res["missing"])
+        self.assertIn("mainline_limit_quality(partial)", res["missing"])
+
+    def test_close_review_quality_falls_back_to_inflow(self):
+        """涨幅榜前 2 的 Q 全部失败时，回退主力净流入榜。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
+        def fake_quality(sector, date_str=None):
+            if sector == "农业种植":
+                raise RuntimeError("eastmoney blocked")
+            return dict(mock_quality, sector=sector)
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
+             patch.object(SERVER, "fetch_sector_limit_quality", side_effect=fake_quality), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
+            res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
+
+        self.assertEqual(res["payload"]["mainline_limit_quality_basis"], "top_fund_flow_sectors")
+        self.assertIn("半导体", res["payload"]["mainline_limit_quality"])
+        coverage = res["payload"]["mainline_limit_quality_coverage"]
+        self.assertEqual(coverage["usable_sectors"], ["半导体"])
+        self.assertEqual(coverage["failed_sectors"][0]["sector"], "农业种植")
 
     def test_close_review_context_blocks_cross_date_stitching(self):
         """请求历史日期时，日期不一致或无法核验的子块必须按缺失处理。"""
         mocks = self._close_review_mocks()
-        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality = mocks
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
         with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
              patch.object(SERVER, "fetch_market_sentiment", return_value=dict(mock_sent, date="20260909")), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
              patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
              patch.object(SERVER, "fetch_limit_up_ladder", return_value=dict(mock_ladder, date="20260909")), \
              patch.object(SERVER, "fetch_longhubang_detail", return_value=dict(mock_lhb, date="2026-09-09")), \
-             patch.object(SERVER, "fetch_sector_limit_quality", return_value=dict(mock_quality, date="20260909")):
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=dict(mock_quality, date="20260909")), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
 
             res = SERVER.fetch_close_review_context(date_str="2026-09-09", top_sectors_count=3)
 
@@ -233,6 +322,7 @@ class MCPContextToolsTest(unittest.TestCase):
         """测试 get_rotation_context 聚合资金、指数、广度趋势与主线板块量价（5 区块契约）。"""
         mock_fund = {
             "source": "P3_Eastmoney_Sector_Fund_Flow", "data_status": "ok", "date": "2026-09-10",
+            "timestamp": "2026-09-10 15:00:00", "history_days": 5,
             "top_inflow_sectors": [
                 {"rank": 1, "name": "半导体", "code": "BK1036", "change_pct": "+2.1%"},
                 {"rank": 2, "name": "通信设备", "code": "BK0448", "change_pct": "+1.6%"},
@@ -240,7 +330,14 @@ class MCPContextToolsTest(unittest.TestCase):
         }
         mock_idx = {
             "source": "P3_Tencent_Index_KLine", "data_status": "ok", "latest_date": "2026-09-10",
-            "indices": {"SHCI": {"name": "上证指数", "change_pct": "+0.5%"}},
+            "indices": {"SHCI": {
+                "name": "上证指数", "change_pct": "+0.5%",
+                "days": [
+                    {"date": f"2026-09-{day:02d}", "open": 3900.0 + day, "close": 3905.0 + day,
+                     "high": 3910.0 + day, "low": 3895.0 + day, "change_pct": "+0.50%"}
+                    for day in range(6, 11)
+                ],
+            }},
         }
         mock_breadth = {
             "source": "P3_Public_Financial_Gateways", "data_status": "ok",
@@ -248,7 +345,9 @@ class MCPContextToolsTest(unittest.TestCase):
                 "date": "2026-09-10", "up_count": 2980, "down_count": 2040,
                 "flat_count": 80, "total_stocks": 5100, "red_rate": "58.43%",
             },
-            "days_window": [{"date": "2026-09-10", "red_rate": "58.43%"}],
+            "days_window": [
+                {"date": f"2026-09-{day:02d}", "red_rate": "58.43%"} for day in range(6, 11)
+            ],
         }
         mock_sector_kline = {
             "source": "P3_Eastmoney_Sector_KLine", "data_status": "ok", "sector_name": "半导体",
@@ -317,6 +416,88 @@ class MCPContextToolsTest(unittest.TestCase):
             self.assertFalse(audit["mainline_block_present"])
             self.assertEqual(audit["score_gate"], "disabled_qualitative_only")
             self.assertIn("dominant_sectors_kline", res["missing"])
+
+    def test_rotation_context_intraday_excludes_unfinished_day(self):
+        """盘中调用必须剔除当日未完成 bar、锚定上一交易日并强制 partial。"""
+        dates = ["2026-09-03", "2026-09-04", "2026-09-07", "2026-09-08",
+                 "2026-09-09", "2026-09-10", "2026-09-11"]
+        mock_idx = {
+            "source": "P3_Tencent_Index_KLine", "data_status": "ok",
+            "indices": {"SHCI": {
+                "name": "上证指数",
+                "days": [
+                    {"date": day, "open": 3900.0 + i, "close": 3905.0 + i, "high": 3910.0 + i,
+                     "low": 3895.0 + i, "change_pct": "+0.50%"}
+                    for i, day in enumerate(dates)
+                ],
+            }},
+        }
+        mock_breadth = {
+            "data_status": "ok",
+            "latest_exact_snapshot": {"date": "2026-09-11", "red_rate": "50.00%"},
+            "days_window": [{"date": day, "red_rate": "50.00%"} for day in dates],
+        }
+        mock_fund = {
+            "data_status": "ok", "timestamp": "2026-09-11 12:00:00", "history_days": 5,
+            "top_inflow_sectors": [{"name": "半导体", "code": "BK1036"}],
+        }
+        mock_sector = {
+            "data_status": "ok", "sector_name": "半导体", "sector_code": "BK1036",
+            "valid_bars": 120, "latest_close": 1030.0, "ma5": 1010.0, "ma20": 960.0, "ma60": 900.0,
+        }
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector), \
+             patch.object(SERVER, "_now_cn", return_value=datetime(2026, 9, 11, 12, 0)):
+            res = SERVER.fetch_rotation_context(days=5, sector_count=10)
+
+        self.assertEqual(res["data_date"], "2026-09-10")
+        self.assertEqual(res["requested_date"], "2026-09-10")
+        self.assertEqual(res["data_status"], "partial")
+        audit = res["payload"]["coverage_audit"]
+        self.assertTrue(audit["intraday_incomplete"])
+        self.assertEqual(audit["score_gate"], "disabled_qualitative_only")
+        self.assertEqual(audit["component_days"]["index_trend"], 5)
+        self.assertIn("completed_trading_day", res["missing"])
+        self.assertFalse(res["date_consistency"]["consistent"])
+
+    def test_rotation_context_two_day_history_blocks_gate(self):
+        """只有 2 天历史时，即使板块齐全也不得开量化分闸。"""
+        mock_idx = {
+            "data_status": "ok",
+            "indices": {"SHCI": {
+                "name": "上证指数",
+                "days": [
+                    {"date": day, "open": 3900.0, "close": 3905.0, "high": 3910.0, "low": 3895.0,
+                     "change_pct": "+0.50%"}
+                    for day in ("2026-09-09", "2026-09-10")
+                ],
+            }},
+        }
+        mock_breadth = {
+            "data_status": "ok",
+            "latest_exact_snapshot": {"date": "2026-09-10", "red_rate": "50.00%"},
+            "days_window": [{"date": "2026-09-09"}, {"date": "2026-09-10"}],
+        }
+        mock_fund = {
+            "data_status": "ok", "timestamp": "2026-09-10 15:00:00", "history_days": 2,
+            "top_inflow_sectors": [{"name": "半导体", "code": "BK1036"}],
+        }
+        mock_sector = {
+            "data_status": "ok", "sector_name": "半导体", "sector_code": "BK1036",
+            "valid_bars": 120, "latest_close": 1030.0, "ma5": 1010.0, "ma20": 960.0, "ma60": 900.0,
+        }
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector):
+            res = SERVER.fetch_rotation_context(days=5, sector_count=10)
+
+        audit = res["payload"]["coverage_audit"]
+        self.assertEqual(audit["days_observed"], 2)
+        self.assertEqual(audit["weighted_coverage_pct"], 70.0)
+        self.assertEqual(audit["score_gate"], "disabled_qualitative_only")
 
     def test_stock_diagnostic_context_aggregation(self):
         """测试 get_stock_diagnostic_context 聚合个股八层诊断所需数据。"""
@@ -408,8 +589,8 @@ class MCPContextToolsTest(unittest.TestCase):
             self.assertNotIn(derived_key, res["payload"])
         self.assertIn("sentiment", res["missing"])
 
-    def test_close_review_all_partial_returns_unavailable(self):
-        """收盘复盘所有核心子源为 partial 时，派生块不得把状态抬高为 partial。"""
+    def test_close_review_all_partial_keeps_only_partial_fund(self):
+        """所有子源 partial 时：仅 partial 资金流保留用于定性，其余核心块仍按缺失处理。"""
         partial = {"data_status": "partial", "derived": "派生字段恒存在"}
         with patch.object(SERVER, "fetch_index_kline", return_value=partial), \
              patch.object(SERVER, "fetch_market_sentiment", return_value=partial), \
@@ -420,13 +601,15 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_sector_limit_quality", return_value=partial):
             res = SERVER.fetch_close_review_context()
 
-        self.assertEqual(res["data_status"], "unavailable")
-        self.assertIs(res["core_data_available"], False)
-        self.assertEqual(res["payload"], {})
-        self.assertIn("core_data_unavailable", res["missing"])
+        self.assertEqual(res["data_status"], "partial")
+        self.assertIs(res["core_data_available"], True)
+        self.assertIn("top_fund_flow_sectors", res["payload"])
+        self.assertTrue(any(item.startswith("sector_fund_flow(partial)") for item in res["missing"]))
+        for key in ("indices", "sentiment", "breadth", "limit_up_ladder", "longhubang"):
+            self.assertNotIn(key, res["payload"])
 
     def test_rotation_partial_subsource_not_in_precise_payload(self):
-        """板块轮动中 partial 资金流不得进入 payload，也不得触发量化分。"""
+        """partial 资金流保留用于定性分析，但必须显式降级且不得触发量化分。"""
         mock_idx = {
             "data_status": "ok",
             "indices": {"SHCI": {"date": "2026-09-10", "close": 3950.0}},
@@ -439,8 +622,9 @@ class MCPContextToolsTest(unittest.TestCase):
             res = SERVER.fetch_rotation_context()
 
         self.assertIs(res["core_data_available"], True)
-        self.assertNotIn("sector_fund_flows", res["payload"])
-        self.assertIn("sector_fund_flows", res["missing"])
+        self.assertIn("sector_fund_flows", res["payload"])
+        self.assertEqual(res["payload"]["sector_fund_flows"]["data_status"], "partial")
+        self.assertTrue(any(m.startswith("sector_fund_flows(partial)") for m in res["missing"]))
         self.assertEqual(res["payload"]["coverage_audit"]["score_gate"], "disabled_qualitative_only")
 
     def test_envelope_core_data_available_forces_unavailable(self):

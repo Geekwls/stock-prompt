@@ -197,7 +197,11 @@ Scored Weight = 实际参与评分的原始权重
    - `index_candle_audit.SHCI`：由 `calculate_fake_positive_candle` 算出的假阳线与日内回落幅度；
    - `divergence_inputs`：`calculate_market_divergence_index` 的全部入参（`index_pct` / `breadth_ratio` / `median_pct` / `fake_positive_trap` / `intraday_pullback_pct`）；
    - `sentiment.extreme_loss_inputs`：跌停家数、跌停封单总额、单只最大封单与核按钮近似家数；
-   - `top_gainer_sectors` / `top_outflow_sectors` / `mainline_limit_quality_basis`：领涨榜、流出榜与封板质量取样口径。
+   - `top_gainer_sectors` / `top_outflow_sectors` / `mainline_limit_quality_basis`：领涨榜、流出榜与封板质量取样口径；
+   - `sector_fund_flow_status` / `sector_taxonomy`：资金流状态与口径；`partial`（同花顺兜底）仍保留榜单用于定性，但不得作为精确评分输入；
+   - `mainline_limit_quality_status` / `mainline_limit_quality_coverage`：只有 `status=ok` 且 `seal_quality_q` 非空才可进入收盘机会分；`partial` / `no_q` 只作审计；
+   - `mainline_sector_kline` / `capital_continuity_inputs`：主线板块 `amount_ratio_1d`、均线、净流入与 `core_trend_hint`，直接供资金延续与中军/龙头背离使用，**不得用净流入占比冒充 amount_ratio**。
+6. **强势板块口径**：`top_gainer_sectors`（涨幅）与 `top_fund_flow_sectors`（主力净流入）并列披露，报告必须注明本次“最强板块”采用哪个口径；封板质量优先涨幅榜前 2，Q 全部不可用时回退净流入榜前 2，并在 `mainline_limit_quality_basis` 与 `mainline_limit_quality_coverage` 中披露。
 
 ---
 
@@ -232,8 +236,9 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
 ### 3. 主线生命周期与连板梯队断层预警
 - 调用 `calculate_ladder_health`，最高板 $\ge 4$ 且断层 $\ge 2$ 层时强制输出 `isolated_leader_risk: 孤桩龙头` 风险旗标。
 - 该函数已兼容 MCP 的 `ladder_distribution` 生产形状（`[{"height": "4 连板", "count": 2}, ...]`），可直接把证据包 `limit_up_ladder.ladder_distribution` 透传，不必手工转成 `{层级: 家数}`。
-- 主线封板质量取 `mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`：优先涨幅榜前 2，其次主力净流入榜前 2）；触板 <3 家时 `seal_quality_q` 为 `null`，不得借用全市场炸板率。
-- **收盘机会分（台账 `--opportunity`）**：`calculate_opportunity_score(mode="close", sentiment_score=<回灌后总分>, mainline_quality=<seal_quality_q>, capital_continuity=<资金延续>, divergence_penalty=<撕裂扣分>)`；`mainline_quality` 缺失时不得用全市场炸板率替代。
+- 主线封板质量取 `mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`：优先涨幅榜前 2，Q 全部不可用时回退主力净流入榜前 2）；只有 `mainline_limit_quality_status=ok` 且 `seal_quality_q` 非空才可用于机会分，`partial` / `no_q` 只作审计；触板 <3 家时 Q 为 `null`，不得借用全市场炸板率。
+- **收盘机会分（台账 `--opportunity`）**：`calculate_opportunity_score(mode="close", sentiment_score=<回灌后总分>, mainline_quality=<seal_quality_q>, capital_continuity=<资金延续>, divergence_penalty=<撕裂扣分>)`；`mainline_quality` 缺失或仅 partial 时不得用全市场炸板率替代，直接按 `N/A` 处理。
+- **资金延续输入必须来自 `capital_continuity_inputs`**：`amount_ratio` 取 `mainline_sector_kline.amount_ratio_1d`（板块当日成交额/前一日成交额），`break_rate` 取板块炸板率，`trigger_count` 取 `touched_count`；`calculate_capital_continuity` 返回 `usable_for_opportunity=false`（partial）时，不得把该分值送入机会分。
 
 ---
 

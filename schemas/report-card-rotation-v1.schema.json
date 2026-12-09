@@ -2,11 +2,26 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Sector rotation report card input v1",
   "type": "object",
-  "required": ["title", "date_range", "summary", "volume_5d", "fund_flow", "institution_lines", "hotmoney_lines", "sei_breakdown", "chain_lines", "sentiment_5d", "zhongjun_anchor", "longtou_anchor", "watchlist"],
+  "required": ["title", "date_range", "time_basis", "summary", "coverage", "data_status", "confidence", "sei_score", "volume_5d", "fund_flow", "institution_lines", "hotmoney_lines", "sei_breakdown", "chain_lines", "sentiment_5d", "zhongjun_anchor", "longtou_anchor", "watchlist"],
   "properties": {
-    "title": {"type": "string"}, "date_range": {"type": "string"}, "summary": {"type": "array"},
-    "volume_5d": {"type": "array"}, "fund_flow": {"type": "array"}, "sei_breakdown": {"type": "array"},
-    "sentiment_5d": {"type": "array"}, "watchlist": {"type": "array"}
+    "title": {"type": "string"},
+    "date_range": {"type": "string", "minLength": 1},
+    "time_basis": {"type": "string", "minLength": 1},
+    "summary": {"type": "array", "minItems": 5, "maxItems": 5},
+    "coverage": {"type": "string", "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"},
+    "data_status": {"enum": ["ok", "partial", "unavailable"]},
+    "confidence": {"enum": ["高", "中", "低", "数据不足"]},
+    "sei_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "volume_5d": {"type": "array", "minItems": 5, "maxItems": 5},
+    "fund_flow": {"type": "array"},
+    "institution_lines": {"type": "array"},
+    "hotmoney_lines": {"type": "array"},
+    "sei_breakdown": {"type": "array", "minItems": 3, "maxItems": 3},
+    "chain_lines": {"type": "array"},
+    "sentiment_5d": {"type": "array", "minItems": 5, "maxItems": 5},
+    "zhongjun_anchor": {"type": "string"},
+    "longtou_anchor": {"type": "string"},
+    "watchlist": {"type": "array", "minItems": 1}
   },
   "additionalProperties": true
 }

@@ -32,11 +32,16 @@ def valid_stock_data():
         "hard_gate_status": "事件模式",
         "technical_layers_scored": False,
         "composite_score_status": "not_applicable",
+        "logic_health": "稳定",
         "structure_timing": "暂不评级",
         "confidence_level": "数据不足",
         "coverage_breakdown": [
-            [f"group-{index}", f"{plan}%", f"{got}%", "F01", "无"]
-            for index, (plan, got) in enumerate(zip(planned, obtained))
+            [group, f"{plan}%", f"{got}%", "F01", "无"]
+            for group, (plan, got) in zip(
+                ("复权行情与成交", "市场与行业基准", "板块归属与横截面", "公告与催化",
+                 "财务质量与估值", "治理与重大风险", "目标位与流动性"),
+                zip(planned, obtained),
+            )
         ],
         "audit_status": "未经审计",
         "pledge_details": [["占总股本", "13.5%"], ["占控股股东持股", "84.1%"]],
@@ -73,6 +78,31 @@ class StockReportValidationTest(unittest.TestCase):
         data = valid_stock_data()
         data["audit_status"] = "未发现非标"
         with self.assertRaisesRegex(ValueError, "audit_status"):
+            REPORT.validate_report_data("stock", data)
+
+    def test_archetype_and_model_must_match(self):
+        data = valid_stock_data()
+        data["model_selected"] = "sentiment-v1"
+        with self.assertRaisesRegex(ValueError, "model_selected"):
+            REPORT.validate_report_data("stock", data)
+
+    def test_high_company_risk_cannot_claim_strong_logic(self):
+        data = valid_stock_data()
+        data["logic_health"] = "强化"
+        with self.assertRaisesRegex(ValueError, "逻辑健康度"):
+            REPORT.validate_report_data("stock", data)
+
+    def test_low_coverage_cannot_claim_high_confidence(self):
+        data = valid_stock_data()
+        data["coverage"] = "60%"
+        data["confidence_level"] = "高"
+        with self.assertRaisesRegex(ValueError, "confidence_level"):
+            REPORT.validate_report_data("stock", data)
+
+    def test_event_mode_cannot_claim_applicable_wyckoff(self):
+        data = valid_stock_data()
+        data["wyckoff_applicability"] = "applicable"
+        with self.assertRaisesRegex(ValueError, "event 模式"):
             REPORT.validate_report_data("stock", data)
 
 
@@ -135,7 +165,56 @@ class AllTypesValidationTest(unittest.TestCase):
                     "position": "中性观察",
                     "probabilities": {"up": 34, "side": 33, "down": 33},
                 })
+            if report_type == "rotation":
+                dates = [f"9月{day}日" for day in range(1, 6)]
+                data.update({
+                    "date_range": "9月1日(T-4) ~ 9月5日(T日)",
+                    "time_basis": "2026-09-05 星期六 ｜ 目标交易日 2026-09-04 星期五",
+                    "coverage": "80%",
+                    "data_status": "ok",
+                    "confidence": "高",
+                    "sei_score": 60,
+                    "summary": [["a", "b"] for _ in range(5)],
+                    "volume_5d": [["T", dates[i], "x", "x", "x"] for i in range(5)],
+                    "sentiment_5d": [["T", dates[i], "x", "x", "x", "x", "x"] for i in range(5)],
+                    "sei_breakdown": [["a", "20"], ["b", "20"], ["c", "20"]],
+                    "watchlist": [["x"]],
+                })
             REPORT.validate_report_data(report_type, data)
+
+    def test_daily_rejects_invalid_mainline_rows(self):
+        data = valid_daily_data()
+        data["mainline"][0][4] = "很好"
+        with self.assertRaisesRegex(ValueError, "封板质量"):
+            REPORT.validate_report_data("daily", data)
+
+        data = valid_daily_data()
+        data["mainline"][0][5] = "主升期"
+        with self.assertRaisesRegex(ValueError, "生命周期"):
+            REPORT.validate_report_data("daily", data)
+
+    def test_rotation_rejects_inconsistent_dates_or_sei(self):
+        base = {field: "x" for field in REPORT.REQUIRED_FIELDS["rotation"]}
+        dates = [f"9月{day}日" for day in range(1, 6)]
+        base.update({
+            "date_range": "9月1日(T-4) ~ 9月5日(T日)",
+            "time_basis": "2026-09-05 星期六 ｜ 目标交易日 2026-09-04 星期五",
+            "coverage": "80%",
+            "data_status": "ok",
+            "confidence": "高",
+            "sei_score": 60,
+            "summary": [["a", "b"] for _ in range(5)],
+            "volume_5d": [["T", dates[i], "x", "x", "x"] for i in range(5)],
+            "sentiment_5d": [["T", dates[i], "x", "x", "x", "x", "x"] for i in range(5)],
+            "sei_breakdown": [["a", "20"], ["b", "20"], ["c", "20"]],
+            "watchlist": [["x"]],
+        })
+        bad_dates = {**base, "sentiment_5d": [["T", dates[(i + 1) % 5], "x", "x", "x", "x", "x"] for i in range(5)]}
+        with self.assertRaisesRegex(ValueError, "日期序列不一致"):
+            REPORT.validate_report_data("rotation", bad_dates)
+        bad_sei = {**base, "sei_score": 80}
+        with self.assertRaisesRegex(ValueError, "sei_score"):
+            REPORT.validate_report_data("rotation", bad_sei)
 
     def test_prediction_rejects_invalid_probability_distribution(self):
         data = {field: "x" for field in REPORT.REQUIRED_FIELDS["prediction"]}

@@ -78,6 +78,7 @@ def calculate_capital_continuity(amount_ratio=None, break_rate=None, trigger_cou
     return result(round(score, 4), "capital-continuity-v1", input_snapshot_id, missing,
                   volume_score=volume, quality_score=quality,
                   amount_ratio_raw=None if amount_ratio is None else float(amount_ratio),
+                  usable_for_opportunity=not missing,
                   volume_saturated=volume_saturated,
                   volume_note=("量能项在 amount_ratio>1.0 时饱和为 100 分，放量幅度差异不体现在分值上；"
                                "请结合 amount_ratio_raw 与成交额绝对值判断增量资金强度" if volume_saturated else None))
@@ -134,47 +135,84 @@ def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, c
         price_volume_divergence = price_divergence
     if capital_spillover is None:
         capital_spillover = capital_overflow
+
+    raw_inputs = {
+        "new_high_shrink_days": new_high_shrink_days,
+        "divergence_ratio": divergence_ratio,
+        "relay_failed_ratio": relay_failed_ratio,
+        "break_rate": break_rate,
+        "sector_turnover_share": sector_turnover_share,
+        "low_position_spillover": low_position_spillover,
+    }
     derived = {}
-    if price_volume_divergence is None and (auto_derive or new_high_shrink_days is not None or divergence_ratio is not None):
-        if new_high_shrink_days is not None:
-            if isinstance(new_high_shrink_days, bool) or not isinstance(new_high_shrink_days, (int, float)) or new_high_shrink_days < 0:
-                raise ValueError("new_high_shrink_days 必须为非负数")
-            shrink_score = clamp(float(new_high_shrink_days) / 5.0 * 20.0, 0, 20)
+    missing = []
+
+    # 先对「已提供的比例类原始指标」做一次口径校验：即使整组证据不齐，
+    # 裸数值 1 / 1.0 的 100 倍歧义也必须在进入缺失判定前熔断。
+    for _name in ("divergence_ratio", "relay_failed_ratio", "break_rate",
+                  "sector_turnover_share", "low_position_spillover"):
+        if raw_inputs[_name] is not None:
+            raw_inputs[_name] = _ratio(raw_inputs[_name], _name)
+    _shrink = raw_inputs["new_high_shrink_days"]
+    if _shrink is not None and (
+        isinstance(_shrink, bool) or not isinstance(_shrink, (int, float)) or _shrink < 0
+    ):
+        raise ValueError("new_high_shrink_days 必须为非负数")
+
+    # 客观推导必须「组内证据齐全」：缺一个就把缺项写进 missing，
+    # 不得把缺失指标当作 0 参与打分（历史实现会把 0 直接加进 SEI）。
+    if price_volume_divergence is None:
+        keys = ("new_high_shrink_days", "divergence_ratio")
+        absent = [name for name in keys if raw_inputs[name] is None]
+        if len(absent) == len(keys):
+            missing.append("price_volume_divergence")
+        elif absent:
+            missing.extend(absent)
         else:
-            shrink_score = None
-        ratio = _ratio(divergence_ratio, "divergence_ratio")
-        divergence_score = ratio * 20.0 if ratio is not None else None
-        if shrink_score is not None or divergence_score is not None:
-            price_volume_divergence = (shrink_score or 0) + (divergence_score or 0)
+            shrink_days = raw_inputs["new_high_shrink_days"]
+            shrink_score = clamp(float(shrink_days) / 5.0 * 20.0, 0, 20)
+            ratio = raw_inputs["divergence_ratio"]
+            price_volume_divergence = shrink_score + ratio * 20.0
             derived["price_volume_divergence"] = round(price_volume_divergence, 4)
-    if relay_risk is None and (auto_derive or relay_failed_ratio is not None or break_rate is not None):
-        failed = _ratio(relay_failed_ratio, "relay_failed_ratio")
-        broken = _ratio(break_rate, "break_rate")
-        if failed is not None or broken is not None:
-            relay_risk = (failed or 0) * 15.0 + (broken or 0) * 15.0
+
+    if relay_risk is None:
+        keys = ("relay_failed_ratio", "break_rate")
+        absent = [name for name in keys if raw_inputs[name] is None]
+        if len(absent) == len(keys):
+            missing.append("relay_risk")
+        elif absent:
+            missing.extend(absent)
+        else:
+            failed = raw_inputs["relay_failed_ratio"]
+            broken = raw_inputs["break_rate"]
+            relay_risk = failed * 15.0 + broken * 15.0
             derived["relay_risk"] = round(relay_risk, 4)
-    if capital_spillover is None and (auto_derive or sector_turnover_share is not None or low_position_spillover is not None):
-        turnover = _ratio(sector_turnover_share, "sector_turnover_share")
-        low_position = _ratio(low_position_spillover, "low_position_spillover")
-        if turnover is not None or low_position is not None:
-            congestion_score = clamp((turnover or 0) / 0.12 * 20.0, 0, 20)
-            diffusion_risk = (1 - low_position) * 10.0 if low_position is not None else 0
+
+    if capital_spillover is None:
+        keys = ("sector_turnover_share", "low_position_spillover")
+        absent = [name for name in keys if raw_inputs[name] is None]
+        if len(absent) == len(keys):
+            missing.append("capital_spillover")
+        elif absent:
+            missing.extend(absent)
+        else:
+            turnover = raw_inputs["sector_turnover_share"]
+            low_position = raw_inputs["low_position_spillover"]
+            congestion_score = clamp(turnover / 0.12 * 20.0, 0, 20)
+            diffusion_risk = (1 - low_position) * 10.0
             capital_spillover = congestion_score + diffusion_risk
             derived["capital_spillover"] = round(capital_spillover, 4)
-    values = {
-        "price_volume_divergence": price_volume_divergence,
-        "relay_risk": relay_risk,
-        "capital_spillover": capital_spillover,
-    }
-    missing = [name for name, value in values.items() if value is None]
+
     if missing:
-        return result("N/A", "sector-exhaustion-v1", input_snapshot_id, missing, "unavailable")
+        return result("N/A", "sector-exhaustion-v3", input_snapshot_id,
+                      sorted(set(missing)), "unavailable")
+
     require_range("price_volume_divergence", price_volume_divergence, 0, 40)
     require_range("relay_risk", relay_risk, 0, 30)
     require_range("capital_spillover", capital_spillover, 0, 30)
     score = price_volume_divergence + relay_risk + capital_spillover
     state = "healthy" if score <= 30 else "divergence" if score <= 60 else "exhausted" if score <= 80 else "retreat"
-    return result(round(score, 4), "sector-exhaustion-v2" if derived else "sector-exhaustion-v1", input_snapshot_id, state=state,
+    return result(round(score, 4), "sector-exhaustion-v3" if derived else "sector-exhaustion-v1", input_snapshot_id, state=state,
                   derivation="objective" if derived else "direct", derived_components=derived,
                   components={
                       "price_volume_divergence": round(price_volume_divergence, 4),
@@ -356,8 +394,8 @@ def calculate_sector_cannibalization(leader_sector_turnover_share=None, market_a
                   affected_sectors=affected, redirected_flow_ratio=redirected)
 
 
-def calculate_rotation_state(core_share=None, positive_days=None, limit_up_count=None, defensive_flow=False,
-                             high_level_selloff=False, low_position_inflow=None, input_snapshot_id=None):
+def calculate_rotation_state(core_share=None, positive_days=None, limit_up_count=None, defensive_flow=None,
+                             high_level_selloff=None, low_position_inflow=None, input_snapshot_id=None):
     """按 4 状态转移规则判定资金轮动状态。
 
     - state_1 主线主升：核心板块成交占比 >= 8% 且连续 >= 3 日阳线；
@@ -381,12 +419,16 @@ def calculate_rotation_state(core_share=None, positive_days=None, limit_up_count
     else:
         return result("N/A", "rotation-state-rules-v2", input_snapshot_id, ["decisive_rotation_evidence"], "unavailable")
     high_to_low_status = None
+    unresolved = []
     if state == "state_2":
         if low_position_inflow is None:
             high_to_low_status = "unverified"
         else:
             high_to_low_status = "confirmed" if bool(low_position_inflow) else "failed"
-    return result(state, "rotation-state-rules-v2", input_snapshot_id, matched_rule=rule,
+        # 只观察到高位杀跌、没有核验资金是否转向防御：state_2/state_3 未分流，按部分证据披露。
+        if defensive_flow is None:
+            unresolved.append("defensive_flow")
+    return result(state, "rotation-state-rules-v2", input_snapshot_id, unresolved, matched_rule=rule,
                   high_to_low_status=high_to_low_status)
 
 
@@ -512,12 +554,16 @@ def assess_rotation_effectiveness(
     return result(value, "rotation-effectiveness-v2", input_snapshot_id)
 
 
+CORE_TREND_STATES = {"above_ma5", "above_ma20", "break_ma5", "break_ma20", "mixed"}
+LEADER_STATES = {"limit_up", "limit_down", "collapsed", "failed", "neutral"}
+
+
 def calculate_leader_core_divergence(
-    core_trend="above_ma20",
-    core_net_flow=0.0,
-    leader_state="limit_up",
-    leader_height=3,
-    inner_up_ratio=50.0,
+    core_trend=None,
+    core_net_flow=None,
+    leader_state=None,
+    leader_height=None,
+    inner_up_ratio=None,
     input_snapshot_id=None,
 ):
     """
@@ -525,15 +571,37 @@ def calculate_leader_core_divergence(
     - 中军背离出货 (core_desertion): 中军跌破均线 (break_ma5 / break_ma20) 且资金流出，而龙头依旧涨停硬顶 -> 警示主力造势诱多出货；
     - 龙头溃退反弹 (leader_collapse): 龙头已跌停 A 杀，后排或杂毛小票冲高 -> 警示假补涨掩护出逃；
     - 健康共振 (healthy_resonance): 中军均线上方且资金流入，龙头连板开拓高度，内部上涨占比 > 60%。
+
+    五项证据（`core_trend` / `core_net_flow` / `leader_state` / `leader_height` /
+    `inner_up_ratio`）均为必填。历史版本用 above_ma20 / 0 / limit_up / 3 / 50
+    作为默认值，空调用会静默给出「中性」甚至「健康共振、支持加仓」的结论；
+    现缺任一即 `N/A`，未知枚举同样拒绝，不再用默认证据推断。
     """
-    c_trend = str(core_trend).lower()
-    l_state = str(leader_state).lower()
+    required = {
+        "core_trend": core_trend,
+        "core_net_flow": core_net_flow,
+        "leader_state": leader_state,
+        "leader_height": leader_height,
+        "inner_up_ratio": inner_up_ratio,
+    }
+    missing = [name for name, value in required.items() if value is None]
+    if missing:
+        return result("N/A", "leader-core-divergence-v2", input_snapshot_id, missing, "unavailable")
+
+    c_trend = str(core_trend).strip().lower()
+    l_state = str(leader_state).strip().lower()
+    if c_trend not in CORE_TREND_STATES:
+        return result("N/A", "leader-core-divergence-v2", input_snapshot_id, ["core_trend"], "unavailable")
+    if l_state not in LEADER_STATES:
+        return result("N/A", "leader-core-divergence-v2", input_snapshot_id, ["leader_state"], "unavailable")
     try:
-        c_flow = float(core_net_flow) if core_net_flow is not None else 0.0
-        l_height = int(leader_height) if leader_height is not None else 1
-        up_ratio = float(inner_up_ratio) if inner_up_ratio is not None else 50.0
+        c_flow = float(core_net_flow)
+        l_height = int(leader_height)
+        up_ratio = float(inner_up_ratio)
     except (TypeError, ValueError):
-        return result("N/A", "leader-core-divergence-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
+        return result("N/A", "leader-core-divergence-v2", input_snapshot_id, ["numeric_parameters"], "unavailable")
+    if l_height < 0:
+        return result("N/A", "leader-core-divergence-v2", input_snapshot_id, ["leader_height>=0"], "unavailable")
 
     require_range("inner_up_ratio", up_ratio, 0, 100)
 
@@ -569,13 +637,13 @@ def calculate_leader_core_divergence(
             "inner_up_ratio": round(up_ratio, 2),
         },
     }
-    return result(value, "leader-core-divergence-v1", input_snapshot_id)
+    return result(value, "leader-core-divergence-v2", input_snapshot_id)
 
 
 def resolve_rotation_timeframe(
-    catalyst_scope="macro_trend",
-    duration_days=5,
-    trend_ma20_slope="up",
+    catalyst_scope=None,
+    duration_days=None,
+    trend_ma20_slope=None,
     input_snapshot_id=None,
 ):
     """
@@ -583,13 +651,25 @@ def resolve_rotation_timeframe(
     - 超短脉冲 (short_term, 1–3日)：突发短命消息，次日开盘 9:35 决断，破开盘价坚决离场；
     - 题材波段 (swing_rotation, 5–10日)：行业政策或周期性催化，依托 5 日/10 日均线滚动操作；
     - 季度趋势主线 (major_trend, 20–60日)：产业革命与宏观大逻辑，缩量回踩 20 日线属黄金加仓点，不以单周资金流出误判为衰竭。
+
+    三项证据必填：历史版本默认 `macro_trend / 5 / up`，空调用会直接判「季度趋势
+    大主线」，等于在没有任何催化与趋势证据时给出长线加仓结论；现缺任一即 `N/A`。
     """
-    scope = str(catalyst_scope).lower()
-    slope = str(trend_ma20_slope).lower()
-    try:
-        days = int(duration_days) if duration_days is not None else 5
-    except (TypeError, ValueError):
-        return result("N/A", "rotation-timeframe-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
+    required = {
+        "catalyst_scope": catalyst_scope,
+        "duration_days": duration_days,
+        "trend_ma20_slope": trend_ma20_slope,
+    }
+    missing = [name for name, value in required.items() if value is None or value == ""]
+    if missing:
+        return result("N/A", "rotation-timeframe-v2", input_snapshot_id, missing, "unavailable")
+    scope = str(catalyst_scope).strip().lower()
+    slope = str(trend_ma20_slope).strip().lower()
+    if slope not in {"up", "flat", "down"}:
+        return result("N/A", "rotation-timeframe-v2", input_snapshot_id, ["trend_ma20_slope"], "unavailable")
+    if isinstance(duration_days, bool) or not isinstance(duration_days, int) or not 1 <= duration_days <= 250:
+        return result("N/A", "rotation-timeframe-v2", input_snapshot_id, ["duration_days"], "unavailable")
+    days = duration_days
 
     if scope in ("macro_trend", "industry_revolution", "major") and (days >= 15 or slope == "up"):
         cycle_lvl = "major_trend"
@@ -610,7 +690,7 @@ def resolve_rotation_timeframe(
         "duration_days": days,
         "appropriate_defense_line": defense,
     }
-    return result(value, "rotation-timeframe-v1", input_snapshot_id)
+    return result(value, "rotation-timeframe-v2", input_snapshot_id)
 
 
 REFERENCE_MARKET_AMOUNT_YI = 10000.0
@@ -641,12 +721,17 @@ def validate_sector_capacity(
     raw = {"sector_amount_yi": sector_amount_yi, "market_total_amount_yi": market_total_amount_yi}
     missing = [name for name, value in raw.items() if value is None]
     if missing:
-        return result("N/A", "sector-capacity-v2", input_snapshot_id, missing, "unavailable")
+        return result("N/A", "sector-capacity-v3", input_snapshot_id, missing, "unavailable")
     try:
         sec_amt = float(sector_amount_yi)
-        mkt_amt = max(float(market_total_amount_yi), 1.0)
+        mkt_amt = float(market_total_amount_yi)
     except (TypeError, ValueError):
-        return result("N/A", "sector-capacity-v2", input_snapshot_id, ["numeric_parameters"], "unavailable")
+        return result("N/A", "sector-capacity-v3", input_snapshot_id, ["numeric_parameters"], "unavailable")
+    if sec_amt <= 0:
+        return result("N/A", "sector-capacity-v3", input_snapshot_id, ["sector_amount_yi>0"], "unavailable")
+    if mkt_amt <= 0:
+        # 未知/0 成交额不得 clamp 成 1 亿：会把任何板块放大成超高份额并误判为标准主线。
+        return result("N/A", "sector-capacity-v3", input_snapshot_id, ["market_total_amount_yi>0"], "unavailable")
 
     if market_amount_baseline_yi is None:
         threshold_scale = 1.0
@@ -655,9 +740,9 @@ def validate_sector_capacity(
         try:
             baseline = float(market_amount_baseline_yi)
         except (TypeError, ValueError):
-            return result("N/A", "sector-capacity-v2", input_snapshot_id, ["market_amount_baseline_yi"], "unavailable")
+            return result("N/A", "sector-capacity-v3", input_snapshot_id, ["market_amount_baseline_yi"], "unavailable")
         if baseline <= 0:
-            return result("N/A", "sector-capacity-v2", input_snapshot_id, ["market_amount_baseline_yi"], "unavailable")
+            return result("N/A", "sector-capacity-v3", input_snapshot_id, ["market_amount_baseline_yi"], "unavailable")
         threshold_scale = baseline / REFERENCE_MARKET_AMOUNT_YI
         threshold_basis = f"normalized_to_baseline_{round(baseline, 2)}yi"
 
@@ -695,12 +780,12 @@ def validate_sector_capacity(
         "amount_mega_by_absolute": amount_mega,
         "threshold_basis": threshold_basis,
     }
-    return result(value, "sector-capacity-v2", input_snapshot_id)
+    return result(value, "sector-capacity-v3", input_snapshot_id)
 
 
 def map_capital_seesaw_matrix(
-    current_mainline="",
-    current_lifecycle="divergence",
+    current_mainline=None,
+    current_lifecycle=None,
     counterpart_change_pct=None,
     counterpart_net_flow_yi=None,
     input_snapshot_id=None,
@@ -714,7 +799,18 @@ def map_capital_seesaw_matrix(
     （`counterpart_change_pct` / `counterpart_net_flow_yi`）时，才标记
     `evidence_status=verified` 并附实测证据；否则标记 `unverified_rule_only`。
     `matched_keywords` 用于披露本次命中的关键词，便于审计映射是否合理。
+
+    `current_mainline` 与 `current_lifecycle` 必填：空主线曾直接套用「红利防御」
+    通用模板并输出「切忌死守退潮高位股」的战术指令，等于无输入也给出结论。
     """
+    missing = []
+    if current_mainline is None or not str(current_mainline).strip():
+        missing.append("current_mainline")
+    if current_lifecycle is None or not str(current_lifecycle).strip():
+        missing.append("current_lifecycle")
+    if missing:
+        return result("N/A", "capital-seesaw-matrix-v3", input_snapshot_id, missing, "unavailable")
+
     mainline_str = str(current_mainline).lower()
     lifecycle = normalize_lifecycle_state(current_lifecycle) or str(current_lifecycle).lower()
 
@@ -823,7 +919,7 @@ def map_capital_seesaw_matrix(
             else "尚未核验对手板块当日表现，本结论仅为规则推演，报告不得表述为已发生事实。"
         ),
     }
-    return result(value, "capital-seesaw-matrix-v2", input_snapshot_id)
+    return result(value, "capital-seesaw-matrix-v3", input_snapshot_id)
 
 
 def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id=None):
@@ -845,9 +941,9 @@ def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id
     - entrants_vs_first_day / exits_vs_first_day: 相对首个观测日的新进入 / 掉出名单。
     """
     if not isinstance(daily_rankings, (list, tuple)):
-        return result("N/A", "rotation-migration-v1", input_snapshot_id, ["daily_rankings"], "unavailable")
+        return result("N/A", "rotation-migration-v2", input_snapshot_id, ["daily_rankings"], "unavailable")
     if isinstance(top_n, bool) or not isinstance(top_n, int) or top_n < 1:
-        return result("N/A", "rotation-migration-v1", input_snapshot_id, ["top_n"], "unavailable")
+        return result("N/A", "rotation-migration-v2", input_snapshot_id, ["top_n"], "unavailable")
 
     normalized = []
     for index, day in enumerate(daily_rankings):
@@ -859,26 +955,27 @@ def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id
         names = []
         for item in day:
             if isinstance(item, str):
-                names.append(item)
+                names.append(item.strip())
             elif isinstance(item, dict):
                 name = item.get("name") or item.get("id")
                 if name is None:
                     raise ValueError(f"daily_rankings[{index}] 对象元素必须包含 name 或 id")
-                names.append(str(name))
+                names.append(str(name).strip())
             else:
                 raise ValueError(f"daily_rankings[{index}] 元素必须为字符串或对象")
         normalized.append(names)
 
     observed_days = [day for day in normalized if day]
     if len(observed_days) < 3:
-        return result("N/A", "rotation-migration-v1", input_snapshot_id,
+        return result("N/A", "rotation-migration-v2", input_snapshot_id,
                       ["observed_days>=3"], "unavailable",
                       days_observed=len(observed_days))
 
     migration_matrix = {}
+    window_days = len(normalized)
     for day_index, names in enumerate(normalized):
         for position, name in enumerate(names, start=1):
-            migration_matrix.setdefault(name, [None] * len(normalized))[day_index] = position
+            migration_matrix.setdefault(name, [None] * window_days)[day_index] = position
 
     top_n_sets = [set(day[:top_n]) for day in normalized if day]
     first_entry = top_n_sets[0]
@@ -887,14 +984,21 @@ def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id
     persistence_ratio = {}
     for name, ranks in migration_matrix.items():
         in_top = sum(1 for rank in ranks if rank is not None and rank <= top_n)
-        persistence_ratio[name] = round(in_top / len(observed_days), 4)
+        # 分母用完整窗口（含缺失日），缺失日视为「未进入前列」，
+        # 避免 5 日窗口缺 2 天时 3/3 被误算成 100% 持续流入。
+        persistence_ratio[name] = round(in_top / window_days, 4)
 
     sustained_sectors = sorted(
         (name for name, ratio in persistence_ratio.items() if ratio >= 0.6),
         key=lambda name: (-persistence_ratio[name], name),
     )
+    # 单日爆量：最新一日新进 top_n，且整个窗口只出现过一次（任意窗口长度都可判定）。
     one_day_spike_sectors = sorted(
-        (name for name, ratio in persistence_ratio.items() if ratio <= 0.2 and name in last_entry),
+        (
+            name for name, ranks in migration_matrix.items()
+            if name in last_entry
+            and sum(1 for rank in ranks if rank is not None and rank <= top_n) == 1
+        ),
         key=lambda name: (persistence_ratio[name], name),
     )
 
@@ -908,7 +1012,7 @@ def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id
         "entrants_vs_first_day": sorted(last_entry - first_entry),
         "exits_vs_first_day": sorted(first_entry - last_entry),
     }
-    return result(value, "rotation-migration-v1", input_snapshot_id)
+    return result(value, "rotation-migration-v2", input_snapshot_id)
 
 
 # 半开区间：lower < SEI <= upper，首档额外包含 0。

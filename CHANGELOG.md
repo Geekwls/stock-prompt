@@ -1,5 +1,73 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.11] - 2026-12-09
+
+### 🔍 stock-analysis 全链路审计：硬门禁、自动分型与输入纪律
+
+- **战术硬门禁 (`tools/calculations/stock.py`)**：
+  - `validate_stock_hard_gate` v3：`sector_lifecycle_state` 先经 `normalize_lifecycle_state`，`退潮/退潮期/retreat` 与 `加速/加速期/acceleration` 均可正确拦截；`blocked_reason` 与 `sector_lifecycle_canonical` 同步输出；
+  - 修复 `kline_count` 旧参数因 `shortcut_mode` 强制 `not_st` 导致满数据股票也被判失败：仅 `is_st=true` 拦截，缺省记 `st_status=unverified`。
+- **自动分型与证据 (`mcp/marketgraph-mcp/server.py`)**：
+  - `archetype_hints` 回显 `sources`（caller / derived_quote / derived_weekly / derived_ma_alignment / derived_longhubang_org_seats / derived_financial / derived_cashflow_per_share），caller 标签明确未经 MCP 核验；
+  - 从日线均线排列、龙虎榜「机构专用」净买入、财务摘要与每股经营现金流补充分型证据；仍无证据时输出 `archetype_hint_required` 与 `archetype_evidence` 缺失；
+  - `kline_structure` 精简视图新增 `recent_60_bars`（60 根 OHLCV），供模型独立判定交易区间；
+  - 威科夫未收到 `range_days` 时保持 `partial` 并披露 `wyckoff_range_days_source=not_provided`，不得用 `trading_range_60d` 标签冒充已确认区间；
+  - 新增 `date_consistency`（quote / kline / benchmark / sector 截止日）与 `full_mode_requires_sector` 提示。
+- **输入纪律 (`tools/calculations/stock.py`)**：
+  - `validate_position_context`：成本价必须 >0，持仓状态下仓位比例必须 >0；
+  - `calculate_chip_structure`：获利盘/集中度/上方密度必须在 0–100；
+  - `calculate_dynamic_trailing_stop`：必须提供正数 `current_price`，`highest_price` 缺省用现价，不再生成“最高价 0、回撤 -100%”的保护位；
+  - `classify_stock_archetype`：数值字段类型/范围校验，非法输入返回 `invalid_*` 而非 `TypeError`；
+  - `calculate_price_position` / `calculate_risk_reward`：价格、成本、失效位必须为正数，目标位必须为数组。
+- **战报卡 (`scripts/report_card/validation.py`)**：
+  - 新增 `archetype ↔ model_selected` 一致性、`logic_health` / `structure_timing` 枚举、`company_risk_status=高/极高` 的逻辑健康度上限、`coverage 70–84%` 的置信度上限、`coverage<70%` 必须数据不足、`event` 模式不得 applicable、7 组覆盖率名称校验。
+- **文档**：SKILL/tool-recipes/archetype-models 修正函数名、payload 字段名、`sector` 对 full 模式必填、`range_days` 来源与 `is_st` 用法。
+- **测试**：新增 `test_stock_analysis_strictness.py` 与个股卡一致性用例；全量单测通过。
+
+## [v8.1.10] - 2026-12-09
+
+### 🌇 daily-review 强势板块链路：partial 保留、封板质量分级与量价输入补齐
+
+- **收盘证据包 (`mcp/marketgraph-mcp/server.py`)**：
+  - `sector_fund_flow` 的 `partial`（同花顺兜底）保留 `top_gainer_sectors` / `top_fund_flow_sectors` / `top_outflow_sectors` 用于定性分析，新增 `sector_fund_flow_status` 与 `sector_taxonomy`；不再整块丢弃，历史日期仍受日期门禁约束；
+  - `mainline_limit_quality` 分级：只有 `data_status=ok` 且 `seal_quality_q` 非空才作为可评分 Q；`partial` 进入 `mainline_limit_quality_partial`，`no_q`（触板<3 家）进入 `mainline_limit_quality_no_q`，并输出 `mainline_limit_quality_status` / `coverage`；
+  - 涨幅榜前 2 的 Q 全部不可用时回退净流入榜前 2，`mainline_limit_quality_basis` 记录最终口径；
+  - 新增 `mainline_sector_kline`（`amount_ratio_1d` / `avg_amount_5d_billion` / `ma5/20/60` / `net_inflow_billion` / `core_trend_hint`）与 `capital_continuity_inputs`，为资金延续与中军/龙头背离提供确定性输入；
+  - `sector_taxonomy` 非东财口径时写入口径差异冲突，禁止把同花顺板块名与东财封板质量直接拼接。
+- **计算层 (`tools/calculations/sector.py`)**：
+  - `calculate_capital_continuity` 新增 `usable_for_opportunity`：缺 `amount_ratio` 或板块炸板率样本 <3 时标记 false，明确不得送入收盘机会分。
+- **Skill / 配方 / 战报卡**：
+  - daily-review SKILL 与 tool-recipes 补 partial 资金流、Q 分级、`capital_continuity_inputs` 与“不得用净流入占比冒充 amount_ratio”规则；
+  - 日线战报卡 `mainline` 表新增六列语义校验：板块名、涨幅百分比、涨停家数、净流入、Q 数值（或 N/A）、生命周期枚举。
+- **测试**：新增 partial 资金流保留、partial/no_q Q 隔离、涨幅榜→净流入榜回退、板块量价输入与主线表校验用例；全量单测通过。
+
+## [v8.1.9] - 2026-12-09
+
+### 🔄 sector-rotation 严格化：缺参 N/A、partial 资金流保留与日权重覆盖率
+
+- **计算层去除乐观默认值 (`tools/calculations/sector.py`)**：
+  - `calculate_leader_core_divergence` v2：`core_trend` / `core_net_flow` / `leader_state` / `leader_height` / `inner_up_ratio` 五项必填，未知枚举拒绝；空调用不再返回「中性/健康共振」；
+  - `resolve_rotation_timeframe` v2：三项必填，不再默认判「季度趋势大主线」；
+  - `calculate_sector_exhaustion` v3：客观推导要求六个原始指标齐全，缺任一即 `N/A`，不再把缺失指标按 0 计入；
+  - `validate_sector_capacity` v3：板块/两市成交额 ≤0 返回 `N/A`，移除 `max(...,1.0)` 分母放大；
+  - `map_capital_seesaw_matrix` v3：`current_mainline` / `current_lifecycle` 必填，空主线不再套通用模板给指令；
+  - `calculate_rotation_state`：`defensive_flow` 缺省时 state_2 返回 `partial` + `missing`，不冒充已分流；
+  - `calculate_rotation_migration` v2：持续度分母改为完整窗口（缺失日按未进入前列），单日爆量在 3 日窗口也可判定；
+  - 板块名统一 strip，避免同名板块因空格分裂。
+- **轮动证据包 (`mcp/marketgraph-mcp/server.py`)**：
+  - 指数/广度按「最近已完成交易日」锚定，盘中剔除当日未完成 bar，并输出 `requested_date` / `date_consistency`；盘中调用强制 `partial` 且量化分闸关闭；
+  - `sector_fund_flows` 的 `partial`（同花顺兜底）保留用于定性分析，但按 1 日历史计入覆盖；`days>1` 时 `sector_count` 自动截断至上游上限 12 并披露；
+  - `coverage_audit` 由分块计数升级为 **日权重覆盖**：`days_observed` / `weighted_coverage_pct`（T-4..T 计划权重）/ `mainline_coverage_pct`（≥50%）/ `intraday_incomplete`；门槛同时要求 `days_observed >= min(3, days)`；
+  - 主线块覆盖不足 50% 或盘中未完成时禁止精确量化分；`_describe_ma_alignment` 不再在缺 ma60 时误报「跌破 60 日线」。
+- **Skill 与战报卡**：
+  - SKILL 首屏补「时间基准」与 `summary_card`，覆盖率段落改为日权重 + 主线块覆盖口径，明确 partial 资金流可用于定性；
+  - 轮动战报卡新增 `time_basis` / `coverage` / `data_status` / `confidence` / `sei_score` 必填，并校验 5 日表日期序列、SEI 三项合计与 `sei_score`；
+  - 修正示例中 `sentiment_5d` T-1 日期错写（9月3日→9月2日）与情绪分 30/31 不一致；交接配方补 `data_status` / `coverage_band`。
+- **诊断与安装健壮性**：
+  - `mcp_registration.handshake_probe` 与 `update_manager` 子进程输出改为 UTF-8 解码，修复中文 Windows 下 GBK 解码导致握手/更新检查误判；
+  - `doctor.py` 在 Windows 按 ACL 口径报告状态目录权限，不再因目录恒报 `0o777` 误报「需收紧」；安装器盘前窗口文案同步 08:30–09:25。
+- **测试**：新增 `test_sector_rotation_strictness.py` 与轮动上下文日期/覆盖/partial 用例，战报卡日期与 SEI 自洽用例；全量单测通过。
+
 ## [v8.1.8] - 2026-12-09
 
 ### 🌅 market-prediction 全链路修复：T-1 锚定、缺参 N/A 与盘前卡门禁

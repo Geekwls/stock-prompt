@@ -11,7 +11,7 @@
 | `dividend_value` | 股息率、分红稳定性、自由现金流、估值与利率敏感度 | `dividend-value-v1` | 用短线连板身位替代现金流和分红审计 |
 | `event_special` | 次新、重组、复牌、控制权变化或重大事件 | `event-special-v1` | 强造长期 RS、完整威科夫阶段或长期综合分 |
 
-执行 `calculate_stock_archetype` 后必须输出：`archetype`、`confidence`、`alternatives`、`evidence` 与 `model_selected`。置信度低或第一、第二类型接近时，保留竞争类型并分别列出下一确认条件，不得强行归类。
+执行 `classify_stock_archetype` 后必须输出：`archetype`、`confidence`、`alternatives`、`evidence` 与 `model_selected`。置信度低或第一、第二类型接近时，保留竞争类型并分别列出下一确认条件，不得强行归类。
 
 量化高参与和高流动性属于横跨多个生态的交易特征标签，不单独作为股票物种。除非公开来源明确证明，不得把普通营业部名称标记为“量化席位”“顶流游资”或“锁仓席位”。
 
@@ -34,7 +34,7 @@
 - `partial`：只描述量价特征和竞争解释，不确认完整阶段，不参与评分。
 - `not_applicable`：连续涨停、一字板价格发现不足、突发事件或 event 模式；不输出 Spring/SOS/LPS 阶段，也不因 N/A 扣分。
 
-威科夫永远不是所有股票的强制主模型。
+`range_days` 必须由模型基于 `kline_structure.recent_60_bars` 判定后显式传入；服务端未收到 `range_days` 时只返回 `partial`，不得把 `trading_range_60d` 标签直接当作已确认交易区间。威科夫永远不是所有股票的强制主模型。
 
 ## 四、持仓状态分流
 

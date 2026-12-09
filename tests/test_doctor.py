@@ -20,7 +20,8 @@ class DoctorTest(unittest.TestCase):
         self.assertTrue(status["version_parity"]["ok"])
         self.assertEqual(status["skills"]["ready"], status["skills"]["total"])
         self.assertEqual(status["mcp"]["tool_count"], 21)
-        self.assertEqual(status["mcp"]["state"], "unverified")
+        # CI 无宿主 MCP 配置时为 not_configured；本地已注册但未握手时为 unverified。
+        self.assertIn(status["mcp"]["state"], {"unverified", "not_configured"})
         for key in ("config", "handshake", "session", "reason", "recommendations", "live_tool_count"):
             self.assertIn(key, status["mcp"])
         self.assertIn("last_trading_day", status["calendar"])

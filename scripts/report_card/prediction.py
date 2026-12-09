@@ -63,8 +63,17 @@ def render_report_card(data=None, output_path="report_card.png", theme="light"):
     # 1. 标题与状态栏
     draw.text((60, 36), title_text, fill=TEXT_MAIN, font=font_title)
     draw_pill(draw, f"DATE: {date_str}", (W - 200, 40), bg_color="#f8fafc" if is_light else "#1e293b", text_color=TEXT_MUTED, font=font_micro)
-    draw_pill(draw, "盘前推演 (08:30-09:15)", (W - 400, 40), bg_color="#eff6ff" if is_light else "#0f2347", text_color=PRIMARY, font=font_micro)
-    draw.line([(60, 85), (W - 60, 85)], fill=BORDER_DIVIDER, width=1)
+    draw_pill(draw, "盘前推演 (08:30–09:25)", (W - 400, 40), bg_color="#eff6ff" if is_light else "#0f2347", text_color=PRIMARY, font=font_micro)
+    draw.text(
+        (60, 92),
+        f"时间基准：{data.get('time_basis', 'N/A')} ｜ 覆盖率 {data.get('coverage', 'N/A')} "
+        f"｜ 数据状态 {data.get('data_status', 'N/A')} ｜ 置信度 {data.get('confidence', 'N/A')} "
+        f"｜ 三态概率 {(data.get('probabilities') or {}).get('up', 'N/A')}/"
+        f"{(data.get('probabilities') or {}).get('side', 'N/A')}/"
+        f"{(data.get('probabilities') or {}).get('down', 'N/A')}",
+        fill=TEXT_MUTED, font=font_micro,
+    )
+    draw.line([(60, 112), (W - 60, 112)], fill=BORDER_DIVIDER, width=1)
 
     # 2. 5大核心速览卡片（扁平无边框极简风）
     top_metrics = [
@@ -75,7 +84,7 @@ def render_report_card(data=None, output_path="report_card.png", theme="light"):
         ("第一核心主线", data.get("top_sector", "半导体/算力 [强化期]"), PRIMARY),
     ]
 
-    draw_metric_cards(draw, top_metrics, W, 105, BG_SECTION, BORDER_LIGHT, TEXT_MUTED, font_micro)
+    draw_metric_cards(draw, top_metrics, W, 120, BG_SECTION, BORDER_LIGHT, TEXT_MUTED, font_micro)
 
     curr_y = 220
 

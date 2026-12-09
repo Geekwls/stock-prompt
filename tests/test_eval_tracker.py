@@ -687,12 +687,12 @@ class BackfillGateTest(unittest.TestCase):
         for command in ("record", "result", "record-daily"):
             output = subprocess.run(
                 [sys.executable, str(MODULE_PATH), command, "--help"],
-                capture_output=True, text=True, check=True,
+                capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
             ).stdout
             self.assertIn("--backfill", output)
         output = subprocess.run(
             [sys.executable, str(MODULE_PATH), "record-daily", "--help"],
-            capture_output=True, text=True, check=True,
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
         ).stdout
         self.assertIn("--market-divergence-type", output)
         self.assertIn("extreme_polarization", output)

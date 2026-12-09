@@ -21,6 +21,13 @@ class AgentOutputContractTest(unittest.TestCase):
         self.assertIn("summary_card", text)
         self.assertIn("coverage < 70%", text)
 
+    def test_market_prediction_declares_time_basis(self):
+        """盘前推演首屏必须输出时间基准行（与公共契约一致）。"""
+        text = (ROOT / ".agents" / "skills" / "market-prediction" / "SKILL.md").read_text(encoding="utf-8")
+        self.assertIn("时间基准", text)
+        self.assertIn("summary_card", text)
+        self.assertIn("08:30–09:25", text)
+
 
 if __name__ == "__main__":
     unittest.main()

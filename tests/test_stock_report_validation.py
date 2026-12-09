@@ -124,7 +124,48 @@ class AllTypesValidationTest(unittest.TestCase):
                 REPORT.validate_report_data("daily", valid_daily_data())
                 continue
             data = {field: "x" for field in REPORT.REQUIRED_FIELDS[report_type]}
+            if report_type == "prediction":
+                data.update({
+                    "time_basis": "2026-09-04 星期五 ｜ 目标交易日 2026-09-04 星期五",
+                    "sentiment_score": 50,
+                    "opportunity_score": 50,
+                    "coverage": "80%",
+                    "data_status": "ok",
+                    "confidence": "高",
+                    "position": "中性观察",
+                    "probabilities": {"up": 34, "side": 33, "down": 33},
+                })
             REPORT.validate_report_data(report_type, data)
+
+    def test_prediction_rejects_invalid_probability_distribution(self):
+        data = {field: "x" for field in REPORT.REQUIRED_FIELDS["prediction"]}
+        data.update({
+            "time_basis": "2026-09-04 星期五 ｜ 目标交易日 2026-09-04 星期五",
+            "sentiment_score": 50,
+            "opportunity_score": 50,
+            "coverage": "80%",
+            "data_status": "ok",
+            "confidence": "高",
+            "position": "中性观察",
+            "probabilities": {"up": 60, "side": 50, "down": 10},
+        })
+        with self.assertRaisesRegex(ValueError, "三态概率合计"):
+            REPORT.validate_report_data("prediction", data)
+
+    def test_prediction_low_coverage_cannot_claim_complete_data(self):
+        data = {field: "x" for field in REPORT.REQUIRED_FIELDS["prediction"]}
+        data.update({
+            "time_basis": "2026-09-04 星期五 ｜ 目标交易日 2026-09-04 星期五",
+            "sentiment_score": 50,
+            "opportunity_score": 50,
+            "coverage": "65%",
+            "data_status": "ok",
+            "confidence": "高",
+            "position": "中性观察",
+            "probabilities": {"up": 34, "side": 33, "down": 33},
+        })
+        with self.assertRaisesRegex(ValueError, "data_status"):
+            REPORT.validate_report_data("prediction", data)
 
     def test_daily_rejects_unwired_sentiment_total(self):
         """只展示撕裂提示而总分仍用未扣分原始分，必须被拒绝。"""

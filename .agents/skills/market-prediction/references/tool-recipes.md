@@ -4,9 +4,10 @@
 
 ### 1. 盘前 8:30–9:15 证据簇采集顺序
 1. **优先调用 MCP `get_preopen_context`**：
-   - 入参：`{"indices": ["SHCI", "SZCI", "CYB", "CSIALL"], "sectors": ["候选主线A", "候选主线B"]}`
-   - 返回标准结构：`indices`（含 ATR14 与 MA5/20/60）、`sentiment`（两市量能/炸板率）、`ladder_summary`（连板天梯）、`breadth`（红盘率）；
-   - 检查 `data_status`：`ok` 或 `partial` 时正常提取，缺失项以 `missing` 审计；未注册 MCP 时平滑降级为网络搜索。
+   - 入参：`{"indices": ["SHCI", "SZCI", "CYB", "CSIALL"], "sectors": ["候选主线A", "候选主线B"], "date_str": "YYYYMMDD"}`；
+   - `date_str` 是**证据基准日（T-1）**，不是目标交易日；省略时服务端自动取「最近已完成交易日」，锚点无法核验时情绪/天梯按缺失处理，绝不回退为今天；
+   - 返回标准结构：`indices`（含 ATR14 与 MA5/20/60）、`sentiment`（两市量能/炸板率）、`ladder_summary`（连板天梯，含 `date`）、`breadth`（红盘率）；信封附 `requested_date` 与 `date_consistency`；
+   - 检查 `data_status`：`ok` 或 `partial` 时正常提取，缺失项以 `missing` 审计；`date_consistency.blocks` 中任一块日期不一致都不得再参与精确计算；未注册 MCP 时平滑降级为网络搜索。
 2. **隔夜外盘与宏观流动性补数（网络搜索）**：
    - 检索截至 8:30 的美股三指、费城半导体 SOX、中概金龙、亚太日韩股市开盘、离岸人民币 USDCNH 与富时 A50 期指。
 3. **隔夜重磅利好反身性审计**：
@@ -29,10 +30,10 @@
 | **ATR 三态归类** | `python scripts/calculate.py calculate_atr_state --json '{"close": 3940, "previous_close": 3932, "atr14": 35}'` | `close`, `previous_close`, `atr14` |
 | **贝叶斯后验概率** | `python scripts/calculate.py calculate_bayesian_posterior --json '{"prior": {"up": 0.3, "side": 0.5, "down": 0.2}, "likelihoods": [{"up": 1.25, "side": 1.0, "down": 0.8}]}'` | `prior`, `likelihoods` |
 | **空间点位与盈亏比** | `python scripts/calculate.py calculate_price_range --json '{"price": 3940, "atr14": 35, "high": 3955, "low": 3930, "previous_close": 3932, "intraday_atr14": 12}'` | `price`/`current_price`（R/S 锚点与典型价 close）、`atr14`（日线）、`high`, `low`, `previous_close`（Pivot）、`intraday_atr14`（可选，日内阈值） |
-| **趋势机会得分** | `python scripts/calculate.py calculate_opportunity_score --json '{"probabilities": {"up": 36, "side": 48, "down": 16}, "space_up": 0.70, "space_down": 0.72, "mainline_quality": 80, "capital_continuity": 75, "crowding": 35}'` | `probabilities`, `space_up`, `space_down`, `mainline_quality`, `capital_continuity`, `crowding` |
-| **超短情绪机会分** | `python scripts/calculate.py calculate_sentiment_opportunity_score --json '{"ladder_health_score": 85, "leader_premium": 80, "limit_up_count": 65, "nuclear_count": 0, "emotion_cycle": "ice_breaking"}'` | `ladder_health_score`, `leader_premium`, `limit_up_count`, `nuclear_count`, `emotion_cycle` |
-| **利好透支审计** | `python scripts/calculate.py assess_catalyst_exhaustion --json '{"catalyst_level": "heavy", "yesterday_gain": 4.5, "expected_gap": 3.2, "consecutive_up_days": 3}'` | `catalyst_level`, `yesterday_gain`, `expected_gap`, `consecutive_up_days` |
-| **9:25 竞价极速红绿灯** | `python scripts/calculate.py calculate_auction_traffic_light --json '{"index_gap": 0.3, "leader_gap": 5.2, "leader_amount_ratio": 1.8, "nuclear_count": 0}'` | `index_gap`, `leader_gap`, `leader_amount_ratio`, `nuclear_count` |
+| **趋势机会得分** | `python scripts/calculate.py calculate_opportunity_score --json '{"probabilities": {"up": 36, "side": 48, "down": 16}, "space_up": 0.70, "space_down": 0.72, "mainline_quality": 80, "capital_continuity": 75, "crowding": 35, "coverage": "85%"}'` | `probabilities`, `space_up`, `space_down`, `mainline_quality`, `capital_continuity`, `crowding`, **`coverage`（必填）** |
+| **超短情绪机会分** | `python scripts/calculate.py calculate_sentiment_opportunity_score --json '{"ladder_health_score": 85, "leader_premium": null, "limit_up_count": 65, "nuclear_count": 0, "emotion_cycle": "ice_breaking", "coverage": "85%"}'` | `ladder_health_score`, `leader_premium`, `limit_up_count`, `nuclear_count`, `emotion_cycle`, **`coverage`（必填）**；`leader_premium`（昨涨停溢价）公开网关无直接接口，取不到就留 `null` 接受 `N/A`，**严禁估算** |
+| **利好透支审计** | `python scripts/calculate.py assess_catalyst_exhaustion --json '{"catalyst_level": "heavy", "yesterday_gain": 4.5, "expected_gap": 3.2, "consecutive_up_days": 3, "cumulative_gain": 12.0}'` | `catalyst_level` / `yesterday_gain` / `expected_gap` / `consecutive_up_days` **四项必填**，缺任一即 `N/A`，不得输出低风险或看涨加成；`cumulative_gain` 可选 |
+| **9:25 竞价极速红绿灯** | `python scripts/calculate.py calculate_auction_traffic_light --json '{"index_gap": 0.3, "leader_gap": 5.2, "leader_amount_ratio": 1.8, "nuclear_count": 0}'` | `index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count` **四项必填**，缺任一即 `N/A`；此时前台输出「⚪ 数据不足，放弃开仓」，不得降级为黄灯低吸 |
 
 ### Pivot 与日线 / 日内阈值口径
 

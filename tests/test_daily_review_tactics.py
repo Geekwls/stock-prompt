@@ -119,7 +119,11 @@ class DailyReviewTacticsTest(unittest.TestCase):
             [{"id": "A"}, {"id": "B"}, {"id": "C"}],
             {"A": {"met": True}, "B": {"broken": True}, "C": {"met": False}},
         )
-        self.assertEqual(res["value"]["counts"], {"confirmed": 1, "abandoned": 1, "stop_loss": 1, "unverifiable": 0})
+        self.assertEqual(res["value"]["counts"], {
+            "confirmed": 1, "failed": 1, "expired": 0,
+            "abandoned": 0, "stop_loss": 1, "unverifiable": 0,
+        })
+        self.assertEqual([row["status"] for row in res["value"]["items"]], ["confirmed", "stop_loss", "failed"])
 
     def test_validate_stock_hard_gate_tactical_retreat_block(self):
         # 所属板块处于退潮期，触发战术硬拦截

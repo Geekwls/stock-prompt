@@ -2,7 +2,7 @@
 
 import math
 
-from tools.probability_contract import SUM_TOLERANCE
+from tools.probability_contract import SUM_TOLERANCE, probability_scale
 
 from .common import clamp, coerce_percent, require_range, result
 
@@ -202,27 +202,31 @@ def calculate_market_regime(features, input_snapshot_id=None):
 def calculate_bayesian_posterior(prior, likelihoods, input_snapshot_id=None, strong_aligned_clusters=0):
     states = ("up", "side", "down")
     if any(state not in prior for state in states):
-        return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["prior"], "unavailable")
+        return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["prior"], "unavailable")
+    scale, prior_error = probability_scale([prior[state] for state in states])
+    if prior_error:
+        return result(
+            "N/A", "bayesian-posterior-v2", input_snapshot_id,
+            ["prior_distribution"], "unavailable", reason=prior_error,
+        )
     try:
-        raw = {state: float(prior[state]) for state in states}
+        raw = {state: float(prior[state]) * (100.0 if scale == 1.0 else 1.0) for state in states}
     except (TypeError, ValueError):
-        return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["numeric_prior"], "unavailable")
-    if any(value < 0 for value in raw.values()):
-        return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["nonnegative_prior"], "unavailable")
+        return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["numeric_prior"], "unavailable")
     for likelihood in likelihoods:
         if any(state not in likelihood for state in states):
-            return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["likelihood"], "unavailable")
+            return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["likelihood"], "unavailable")
         try:
             factors = {state: float(likelihood[state]) for state in states}
         except (TypeError, ValueError):
-            return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["numeric_likelihood"], "unavailable")
+            return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["numeric_likelihood"], "unavailable")
         if any(value < 0 for value in factors.values()):
-            return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["nonnegative_likelihood"], "unavailable")
+            return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["nonnegative_likelihood"], "unavailable")
         for state in states:
             raw[state] *= factors[state]
     total = sum(raw.values())
     if total <= 0:
-        return result("N/A", "bayesian-posterior-v1", input_snapshot_id, ["positive_likelihood"], "unavailable")
+        return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["positive_likelihood"], "unavailable")
     posterior = {state: 100.0 * raw[state] / total for state in states}
     cap = 90.0 if strong_aligned_clusters >= 3 else 80.0
     leader = max(states, key=posterior.get)
@@ -235,11 +239,11 @@ def calculate_bayesian_posterior(prior, likelihoods, input_snapshot_id=None, str
             posterior[state] += overflow * (posterior[state] / other_total if other_total else 0.5)
     rounded = {state: round(posterior[state], 4) for state in states}
     rounded["side"] = round(100.0 - rounded["up"] - rounded["down"], 4)
-    return result(rounded, "bayesian-posterior-v1", input_snapshot_id, cap=cap)
+    return result(rounded, "bayesian-posterior-v2", input_snapshot_id, cap=cap)
 
 
 def calculate_opportunity_score(probabilities=None, space_up=None, space_down=None, mainline_quality=None,
-                                capital_continuity=None, crowding=None, coverage=100.0,
+                                capital_continuity=None, crowding=None, coverage=None,
                                 mode="preopen", divergence_penalty=0.0, brake_flags=0,
                                 input_snapshot_id=None, p_up=None, p_side=None, p_down=None,
                                 sentiment_score=None):
@@ -248,20 +252,22 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
     if mode == "close" and probabilities is None:
         probabilities = sentiment_score
     coverage = coerce_percent("coverage", coverage)
+    if coverage is None:
+        return result("N/A", f"opportunity-{mode}-v2", input_snapshot_id, ["coverage"], "unavailable")
     if coverage < 70:
-        return result("N/A", f"opportunity-{mode}-v1", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
+        return result("N/A", f"opportunity-{mode}-v2", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
     if mode == "close":
         values = {"sentiment": probabilities, "resonance": mainline_quality, "continuity": capital_continuity}
         missing = [name for name, value in values.items() if value is None]
         if missing:
-            return result("N/A", "opportunity-close-v1", input_snapshot_id, missing, "unavailable")
+            return result("N/A", "opportunity-close-v2", input_snapshot_id, missing, "unavailable")
         for name, value in values.items():
             require_range(name, value)
         require_range("divergence_penalty", divergence_penalty, 0, 20)
         score = clamp(0.3 * probabilities + 0.4 * mainline_quality + 0.3 * capital_continuity - divergence_penalty)
         if brake_flags >= 4:
             score = min(score, 35.0)
-        return result(round(score, 4), "opportunity-close-v1", input_snapshot_id, brake_applied=brake_flags >= 4)
+        return result(round(score, 4), "opportunity-close-v2", input_snapshot_id, brake_applied=brake_flags >= 4)
 
     components = {}
     if isinstance(probabilities, dict):
@@ -312,10 +318,10 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
     weighted = [(value, weight) for name, (value, weight) in components.items() if name != "crowding"]
     weight_sum = sum(weight for _, weight in weighted)
     if not weighted or weight_sum <= 0:
-        return result("N/A", "opportunity-preopen-v1", input_snapshot_id, missing, "unavailable")
+        return result("N/A", "opportunity-preopen-v2", input_snapshot_id, missing, "unavailable")
     product = math.prod(max(value, 0.0) ** (weight / weight_sum) for value, weight in weighted)
     product *= components.get("crowding", (1.0, 0.0))[0]
-    return result(round(100.0 * product, 4), "opportunity-preopen-v1", input_snapshot_id, missing, factors=sorted(components))
+    return result(round(100.0 * product, 4), "opportunity-preopen-v2", input_snapshot_id, missing, factors=sorted(components))
 
 
 def calculate_price_range(price=None, atr14=None, regular_multiplier=0.8, extreme_multiplier=1.5,
@@ -376,12 +382,12 @@ def calculate_price_range(price=None, atr14=None, regular_multiplier=0.8, extrem
 
 
 def calculate_auction_traffic_light(
-    index_gap=0.0,
-    index_amount_ratio=1.0,
-    leader_gap=0.0,
-    leader_amount_ratio=1.0,
-    nuclear_count=0,
-    limit_up_seal_ratio=0.0,
+    index_gap=None,
+    index_amount_ratio=None,
+    leader_gap=None,
+    leader_amount_ratio=None,
+    nuclear_count=None,
+    limit_up_seal_ratio=None,
     input_snapshot_id=None,
 ):
     """
@@ -396,16 +402,28 @@ def calculate_auction_traffic_light(
       * 且指数未大幅低开拖累 (index_gap >= -0.2)。
     - 黄灯 (yellow) / 剧本 B (平开分歧震荡):
       * 其余常态情况。
+
+    实战约束：`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count`
+    均为必填——缺任一即 `N/A`，不得用 0/1 默认值伪造「黄灯平开」可执行结论。
+    `index_amount_ratio` 为历史兼容参数，当前不参与判定（deprecated）。
     """
+    required = {
+        "index_gap": index_gap,
+        "leader_gap": leader_gap,
+        "leader_amount_ratio": leader_amount_ratio,
+        "nuclear_count": nuclear_count,
+    }
+    missing = [name for name, value in required.items() if value is None]
+    if missing:
+        return result("N/A", "auction-traffic-light-v2", input_snapshot_id, missing, "unavailable")
     try:
-        idx_gap = float(index_gap) if index_gap is not None else 0.0
-        idx_amt = float(index_amount_ratio) if index_amount_ratio is not None else 1.0
-        ldr_gap = float(leader_gap) if leader_gap is not None else 0.0
-        ldr_amt = float(leader_amount_ratio) if leader_amount_ratio is not None else 1.0
-        nuc_cnt = int(nuclear_count) if nuclear_count is not None else 0
+        idx_gap = float(index_gap)
+        ldr_gap = float(leader_gap)
+        ldr_amt = float(leader_amount_ratio)
+        nuc_cnt = int(nuclear_count)
         seal_rt = float(limit_up_seal_ratio) if limit_up_seal_ratio is not None else 0.0
     except (TypeError, ValueError):
-        return result("N/A", "auction-traffic-light-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
+        return result("N/A", "auction-traffic-light-v2", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
     if nuc_cnt >= 2 or (nuc_cnt >= 1 and ldr_gap <= -5.0) or idx_gap <= -1.0:
         light = "red"
@@ -435,7 +453,7 @@ def calculate_auction_traffic_light(
             "nuclear_count": nuc_cnt,
         },
     }
-    return result(value, "auction-traffic-light-v1", input_snapshot_id)
+    return result(value, "auction-traffic-light-v2", input_snapshot_id)
 
 
 def calculate_sentiment_opportunity_score(
@@ -444,7 +462,7 @@ def calculate_sentiment_opportunity_score(
     limit_up_count=None,
     nuclear_count=None,
     emotion_cycle=None,
-    coverage=100.0,
+    coverage=None,
     input_snapshot_id=None,
 ):
     """
@@ -454,10 +472,13 @@ def calculate_sentiment_opportunity_score(
     重要：`nuclear_count` 与 `emotion_cycle` **均为必填**。历史版本默认
     `nuclear_count=0`（无罚分）与 `emotion_cycle="ferment"`（+5 分），漏传时会在
     未核验核按钮家数与情绪周期的情况下静默抬高机会分；现已移除，缺任一即返回 `N/A`。
+    `coverage` 同样必填：漏传覆盖率即返回 `N/A`，不得用默认 100 绕过低覆盖率抑制。
     """
     coverage = coerce_percent("coverage", coverage)
+    if coverage is None:
+        return result("N/A", "opportunity-sentiment-v2", input_snapshot_id, ["coverage"], "unavailable")
     if coverage < 70:
-        return result("N/A", "opportunity-sentiment-v1", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
+        return result("N/A", "opportunity-sentiment-v2", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
 
     values = {
         "ladder_health_score": ladder_health_score,
@@ -468,7 +489,7 @@ def calculate_sentiment_opportunity_score(
     }
     missing = [k for k, v in values.items() if v is None]
     if missing:
-        return result("N/A", "opportunity-sentiment-v1", input_snapshot_id, missing, "unavailable")
+        return result("N/A", "opportunity-sentiment-v2", input_snapshot_id, missing, "unavailable")
 
     ladder = float(ladder_health_score)
     leader = float(leader_premium)
@@ -495,7 +516,7 @@ def calculate_sentiment_opportunity_score(
 
     return result(
         round(final_score, 4),
-        "opportunity-sentiment-v1",
+        "opportunity-sentiment-v2",
         input_snapshot_id,
         ladder_health=ladder,
         leader_premium=leader,
@@ -505,23 +526,38 @@ def calculate_sentiment_opportunity_score(
 
 
 def assess_catalyst_exhaustion(
-    catalyst_level="medium",
-    yesterday_gain=0.0,
-    expected_gap=0.0,
-    consecutive_up_days=1,
-    cumulative_gain=0.0,
+    catalyst_level=None,
+    yesterday_gain=None,
+    expected_gap=None,
+    consecutive_up_days=None,
+    cumulative_gain=None,
     input_snapshot_id=None,
 ):
     """
     审计隔夜突发/重磅利好的一致性透支与利好出尽高开低走风险。
+
+    四项核心证据（`catalyst_level` / `yesterday_gain` / `expected_gap` /
+    `consecutive_up_days`）均为必填。历史版本用 0/1 默认值，空调用会命中
+    `low` 分支并输出 +0.2 看涨似然加成，等于在无证据时给出「底部首发、可跟进」。
+    现缺任一即 `N/A`，不输出任何 `bayesian_adjustment`。
+    `cumulative_gain` 可选；缺失时仅不参与 high 判定，不得由默认 0 反向抬高结论。
     """
+    required = {
+        "catalyst_level": catalyst_level,
+        "yesterday_gain": yesterday_gain,
+        "expected_gap": expected_gap,
+        "consecutive_up_days": consecutive_up_days,
+    }
+    missing = [name for name, value in required.items() if value is None]
+    if missing:
+        return result("N/A", "catalyst-exhaustion-v2", input_snapshot_id, missing, "unavailable")
     try:
-        yest_gain = float(yesterday_gain) if yesterday_gain is not None else 0.0
-        exp_gap = float(expected_gap) if expected_gap is not None else 0.0
-        up_days = int(consecutive_up_days) if consecutive_up_days is not None else 1
+        yest_gain = float(yesterday_gain)
+        exp_gap = float(expected_gap)
+        up_days = int(consecutive_up_days)
         cum_gain = float(cumulative_gain) if cumulative_gain is not None else 0.0
     except (TypeError, ValueError):
-        return result("N/A", "catalyst-exhaustion-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
+        return result("N/A", "catalyst-exhaustion-v2", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
     cat_lvl = str(catalyst_level).lower()
 
@@ -560,7 +596,7 @@ def assess_catalyst_exhaustion(
         "tactical_advice": advice,
         "bayesian_adjustment": adjustment,
     }
-    return result(value, "catalyst-exhaustion-v1", input_snapshot_id)
+    return result(value, "catalyst-exhaustion-v2", input_snapshot_id)
 
 
 calculate_catalyst_exhaustion = assess_catalyst_exhaustion
@@ -828,14 +864,25 @@ def reconcile_watchlist_triggers(triggers, observations, input_snapshot_id=None)
         if isinstance(observed, dict):
             row["observed_value"] = observed.get("observed_value")
             row["evidence_id"] = observed.get("evidence_id")
-            if observed.get("broken") is True or observed.get("status") in {"stop_loss", "破位止损"}:
+            raw_status = observed.get("status")
+            if observed.get("broken") is True or raw_status in {"stop_loss", "破位止损"}:
                 row["status"] = "stop_loss"
-            elif observed.get("met") is True or observed.get("status") in {"confirmed", "达标执行"}:
+            elif raw_status in {"confirmed", "达标执行"}:
                 row["status"] = "confirmed"
-            elif observed.get("met") is False or observed.get("status") in {"failed", "失效放弃"}:
+            elif raw_status in {"abandoned", "失效放弃"}:
                 row["status"] = "abandoned"
+            elif raw_status == "expired":
+                row["status"] = "expired"
+            elif raw_status in {"failed", "失效"}:
+                row["status"] = "failed"
+            elif observed.get("met") is True:
+                row["status"] = "confirmed"
+            elif observed.get("met") is False:
+                # 条件被证伪记 failed；abandoned 只用于「主动放弃执行」，二者不得混用。
+                row["status"] = "failed"
         rows.append(row)
-    counts = {status: sum(row["status"] == status for row in rows) for status in ("confirmed", "abandoned", "stop_loss", "unverifiable")}
+    statuses = ("confirmed", "failed", "expired", "abandoned", "stop_loss", "unverifiable")
+    counts = {status: sum(row["status"] == status for row in rows) for status in statuses}
     return result({"items": rows, "counts": counts, "decision": "actionable" if rows and counts["unverifiable"] == 0 else "conditional"},
                   "watchlist-reconcile-v1", input_snapshot_id, [] if rows else ["non_empty_triggers"], "complete" if rows else "unavailable")
 

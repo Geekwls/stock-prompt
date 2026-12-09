@@ -58,6 +58,7 @@ class MarketPredictionTacticsTest(unittest.TestCase):
             limit_up_count=50,
             nuclear_count=0,
             emotion_cycle="ice_breaking",
+            coverage=100,
         )
         self.assertEqual(res["status"], "complete")
         self.assertGreater(res["value"], 85.0)
@@ -71,6 +72,7 @@ class MarketPredictionTacticsTest(unittest.TestCase):
             limit_up_count=20,
             nuclear_count=2,
             emotion_cycle="retreat",
+            coverage=100,
         )
         self.assertEqual(res["status"], "complete")
         self.assertLess(res["value"], 30.0)
@@ -83,6 +85,19 @@ class MarketPredictionTacticsTest(unittest.TestCase):
             coverage=65.0,
         )
         self.assertEqual(res["status"], "unavailable")
+
+    def test_sentiment_opportunity_missing_premium_is_na(self):
+        # 昨涨停溢价公开网关无直接接口：缺失即 N/A，不得估算一个 80 分
+        res = calculate_sentiment_opportunity_score(
+            ladder_health_score=80,
+            leader_premium=None,
+            limit_up_count=50,
+            nuclear_count=0,
+            emotion_cycle="ice_breaking",
+            coverage=100,
+        )
+        self.assertEqual(res["status"], "unavailable")
+        self.assertIn("leader_premium", res["missing"])
 
     def test_catalyst_exhaustion_high_risk(self):
         # 前期大涨 + 重磅利好 + 大幅高开 -> 高透支/冲高回落诱多风险
@@ -110,6 +125,22 @@ class MarketPredictionTacticsTest(unittest.TestCase):
         self.assertEqual(res["status"], "complete")
         self.assertEqual(res["value"]["exhaustion_risk"], "low")
         self.assertFalse(res["value"]["fade_warning"])
+
+    def test_catalyst_exhaustion_missing_evidence_returns_na(self):
+        # 缺昨日涨幅/预期跳空/连涨天数时不得给出「低透支 + 看涨加成」
+        empty = assess_catalyst_exhaustion()
+        self.assertEqual(empty["status"], "unavailable")
+        self.assertNotIn("bayesian_adjustment", empty.get("value") or {})
+        heavy_only = assess_catalyst_exhaustion(catalyst_level="heavy")
+        self.assertEqual(heavy_only["status"], "unavailable")
+        self.assertIn("expected_gap", heavy_only["missing"])
+
+    def test_auction_traffic_light_missing_inputs_returns_na(self):
+        # 9:25 缺数据不得降级成「黄灯平开可低吸」
+        empty = calculate_auction_traffic_light()
+        self.assertEqual(empty["status"], "unavailable")
+        self.assertIn("leader_gap", empty["missing"])
+        self.assertIn("nuclear_count", empty["missing"])
 
 
 if __name__ == "__main__":

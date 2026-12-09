@@ -152,6 +152,8 @@ def handshake_probe(service=None, fallback_entrypoint=None, timeout=8.0, cwd=Non
             input=payload,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             env=env,
             cwd=str(cwd) if cwd is not None else None,

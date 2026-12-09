@@ -1,10 +1,15 @@
 {
   "title": "A股盘前全景研判与概率推演战报",
   "date": "2026-09-04",
+  "time_basis": "2026-09-04 星期五 ｜ 目标交易日 2026-09-04 星期五",
   "regime": "S3 趋势启动",
   "sentiment_score": 78,
   "position": "积极观察",
   "opportunity_score": 85,
+  "coverage": "92%",
+  "data_status": "ok",
+  "confidence": "高",
+  "probabilities": {"up": 62, "side": 27, "down": 11},
   "top_sector": "半导体/算力 [强化期]",
   "evidence": [
     ["[1] 全球科技偏好簇", "纳指 +1.4%, SOX +2.1%", "【实时数据】", "偏多", "提振半导体高开情绪"],

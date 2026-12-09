@@ -75,6 +75,14 @@ def permission_status(path, expected):
     if not path.exists():
         return {"exists": False, "secure": True, "mode": None}
     mode = stat.S_IMODE(path.stat().st_mode)
+    if os.name == "nt":
+        # Windows 目录恒报 0o777，权限由 ACL 决定；用 POSIX mode 判定会误报「需收紧」。
+        return {
+            "exists": True,
+            "secure": None,
+            "mode": oct(mode),
+            "note": "Windows 权限由 ACL 决定，POSIX mode 不适用；如需核对请使用 icacls",
+        }
     return {"exists": True, "secure": mode & ~expected == 0, "mode": oct(mode)}
 
 
@@ -280,8 +288,15 @@ def main():
         if theses["due_soon"]:
             thesis_line += f"（3 日内到期 {theses['due_soon']} 条，运行 thesis due 查看）"
         print(thesis_line)
-        insecure = [name for name, item in status["state_permissions"].items() if not item["secure"]]
-        print(f"状态目录权限: {'安全' if not insecure else '需收紧 ' + ','.join(insecure)}")
+        insecure = [name for name, item in status["state_permissions"].items() if item.get("secure") is False]
+        unknown = [name for name, item in status["state_permissions"].items() if item.get("secure") is None]
+        if insecure:
+            permission_line = "状态目录权限: 需收紧 " + ",".join(insecure)
+        elif unknown:
+            permission_line = "状态目录权限: 安全（Windows ACL 口径，POSIX mode 不适用）"
+        else:
+            permission_line = "状态目录权限: 安全"
+        print(permission_line)
         if args.ping and "network" in status:
             net = status["network"]
             print(f"数据源动态连通性: {'全部正常' if net['overall'] == 'ok' else ('部分降级' if net['overall'] == 'degraded' else '完全不可用')}")

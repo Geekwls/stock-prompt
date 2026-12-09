@@ -4,7 +4,7 @@ import re
 
 
 REQUIRED_FIELDS = {
-    "prediction": {"title", "date", "regime", "sentiment_score", "position", "opportunity_score", "top_sector", "evidence", "indices_full", "sectors_full", "chain_lines", "seat_lines", "trade_lines", "watchlist_full", "eval_summary", "risk_warning"},
+    "prediction": {"title", "date", "time_basis", "regime", "sentiment_score", "position", "opportunity_score", "coverage", "data_status", "confidence", "probabilities", "top_sector", "evidence", "indices_full", "sectors_full", "chain_lines", "seat_lines", "trade_lines", "watchlist_full", "eval_summary", "risk_warning"},
     "daily": {"title", "date", "time_basis", "summary", "regime", "structure_position", "confidence", "coverage", "data_status", "risk_flags", "sentiment_total", "sentiment_raw_total", "shrinking_cap_applied", "sentiment_breakdown", "divergence", "extreme_loss", "position_budget", "mainline", "next_day_watchlist", "preopen_matrix", "data_audit"},
     "rotation": {"title", "date_range", "summary", "volume_5d", "fund_flow", "institution_lines", "hotmoney_lines", "sei_breakdown", "chain_lines", "sentiment_5d", "zhongjun_anchor", "longtou_anchor", "watchlist"},
     "stock": {"stock_name", "stock_code", "date", "price", "coverage", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"},
@@ -16,6 +16,8 @@ NEXT_DAY_WATCHLIST_ITEM_FIELDS = ("symbol", "entry_trigger", "defense_line", "in
 DAILY_CONFIDENCE_LEVELS = {"高", "中", "低", "数据不足"}
 # data_status 统一使用 tools.data_gate 的规范枚举，卡片渲染层再映射为中文展示。
 DAILY_DATA_STATUS = {"ok", "partial", "unavailable"}
+PREDICTION_POSITIONS = {"积极观察", "中性观察", "防守观察", "暂不评级"}
+PREDICTION_PROBABILITY_TOLERANCE = 0.05
 DAILY_SENTIMENT_TOLERANCE = 0.6
 DAILY_COVERAGE_RE = re.compile(r"(?:100|\d{1,2})(?:\.\d+)?%")
 DAILY_SHRINKING_CAP = 60.0
@@ -159,6 +161,60 @@ def _validate_daily(data):
     return errors
 
 
+def _validate_prediction(data):
+    """盘前推演卡的跨字段自洽校验（对齐 daily 卡的严格度）。
+
+    - 时间基准、覆盖率、数据状态与置信度必须显式给出；
+    - 三态概率必须为合法百分制分布（合计 100±0.05）；
+    - 覆盖率 <70% 时不得标 ok / 高置信；
+    - 风险暴露等级只接受公共契约枚举。
+    """
+    errors = []
+    if not isinstance(data["time_basis"], str) or not data["time_basis"].strip():
+        errors.append("time_basis 必须是非空字符串（日期 + 星期 + 目标交易日）")
+    if data["confidence"] not in DAILY_CONFIDENCE_LEVELS:
+        errors.append("confidence 只能为: 高 / 中 / 低 / 数据不足")
+    if data["data_status"] not in DAILY_DATA_STATUS:
+        errors.append("data_status 只能为: ok / partial / unavailable")
+    if data["position"] not in PREDICTION_POSITIONS:
+        errors.append("position 只能为: 积极观察 / 中性观察 / 防守观察 / 暂不评级")
+
+    coverage = str(data["coverage"])
+    if not DAILY_COVERAGE_RE.fullmatch(coverage):
+        errors.append("coverage 必须为可复算的精确百分比，例如 75% 或 72.5%")
+    else:
+        coverage_value = float(coverage[:-1])
+        if coverage_value > 100:
+            errors.append("coverage 不得超过100%")
+        elif coverage_value < 70:
+            if data["data_status"] == "ok":
+                errors.append("coverage < 70% 时 data_status 必须为 partial 或 unavailable")
+            if data["confidence"] == "高":
+                errors.append("coverage < 70% 时置信度不得为 高")
+
+    for name in ("sentiment_score", "opportunity_score"):
+        value = data[name]
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+            errors.append(f"{name} 必须位于 0-100")
+
+    probabilities = data["probabilities"]
+    if not isinstance(probabilities, dict):
+        errors.append("probabilities 必须是包含 up/side/down 的对象")
+    else:
+        values = []
+        for state in ("up", "side", "down"):
+            value = probabilities.get(state)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value <= 100:
+                errors.append(f"probabilities.{state} 必须是 0-100 的数值")
+            else:
+                values.append(float(value))
+        if len(values) == 3 and abs(sum(values) - 100.0) > PREDICTION_PROBABILITY_TOLERANCE:
+            errors.append(
+                f"三态概率合计 {sum(values):.2f} 不合法（应为 100±{PREDICTION_PROBABILITY_TOLERANCE}）"
+            )
+    return errors
+
+
 def validate_report_data(report_type, data):
     if report_type not in REQUIRED_FIELDS:
         raise ValueError("未知报告类型")
@@ -171,6 +227,11 @@ def validate_report_data(report_type, data):
         errors = _validate_daily(data)
         if errors:
             raise ValueError("收盘复盘卡自洽校验失败: " + "；".join(errors))
+        return
+    if report_type == "prediction":
+        errors = _validate_prediction(data)
+        if errors:
+            raise ValueError("盘前推演卡自洽校验失败: " + "；".join(errors))
         return
     if report_type != "stock":
         return

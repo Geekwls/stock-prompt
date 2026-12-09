@@ -49,7 +49,13 @@ class MCPContextToolsTest(unittest.TestCase):
             "source": "P3_Tencent_Index_KLine", "data_status": "ok",
             "latest_date": "2026-09-10",
             "indices": {
-                "SHCI": {"name": "上证指数", "close": 3950.0, "change_pct": "0.50%", "atr14": 35.0},
+                "SHCI": {
+                    "name": "上证指数", "ts_code": "sh000001", "latest_close": 3950.0, "atr14": 35.0,
+                    "days": [
+                        {"date": "2026-09-09", "open": 3920.0, "close": 3930.0, "high": 3940.0, "low": 3915.0, "change_pct": "+0.26%"},
+                        {"date": "2026-09-10", "open": 3940.0, "close": 3950.0, "high": 3960.0, "low": 3930.0, "change_pct": "+0.51%"},
+                    ],
+                },
             },
         }
         mock_sent = {
@@ -59,6 +65,7 @@ class MCPContextToolsTest(unittest.TestCase):
         }
         mock_ladder = {
             "source": "P3_Eastmoney_Limit_Up_Ladder", "data_status": "ok",
+            "date": "2026-09-10",
             "max_height": 4, "total_limit_up": 70,
             "ladder_distribution": {"4连板": 2, "3连板": 3},
             "highest_tier_stocks": [{"code": "600108", "name": "亚盛集团", "lbc": 4}],
@@ -506,7 +513,18 @@ class MCPContextToolsTest(unittest.TestCase):
 
     def test_partial_failure_graceful_degradation(self):
         """测试子数据源部分故障时标记 partial 且记录 missing 列表。"""
-        mock_idx = {"source": "P3_Tencent_Index_KLine", "data_status": "ok", "latest_date": "2026-09-10"}
+        mock_idx = {
+            "source": "P3_Tencent_Index_KLine", "data_status": "ok",
+            "indices": {
+                "SHCI": {
+                    "name": "上证指数", "ts_code": "sh000001",
+                    "days": [
+                        {"date": "2026-09-09", "open": 3920.0, "close": 3930.0, "high": 3940.0, "low": 3915.0, "change_pct": "+0.26%"},
+                        {"date": "2026-09-10", "open": 3940.0, "close": 3950.0, "high": 3960.0, "low": 3930.0, "change_pct": "+0.51%"},
+                    ],
+                },
+            },
+        }
         mock_sent = {"error": "网络超时", "data_status": "unavailable"}
 
         with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
@@ -531,7 +549,9 @@ class MCPContextToolsTest(unittest.TestCase):
             self.assertEqual(res["data_status"], "unavailable")
             self.assertEqual(res["payload"], {})
             self.assertIs(res["core_data_available"], False)
-            self.assertEqual(len(res["missing"]), 5)
+            self.assertTrue(any(str(m).startswith("indices") for m in res["missing"]))
+            self.assertTrue(any(str(m).startswith("breadth") for m in res["missing"]))
+            self.assertIn("date_anchor", res["missing"])
             self.assertIn("core_data_unavailable", res["missing"])
 
     def test_dispatch_parameter_validations(self):

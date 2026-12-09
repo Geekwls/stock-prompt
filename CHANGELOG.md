@@ -1,5 +1,31 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.8] - 2026-12-09
+
+### 🌅 market-prediction 全链路修复：T-1 锚定、缺参 N/A 与盘前卡门禁
+
+- **盘前证据包锚定 T-1 (`mcp/marketgraph-mcp/server.py`)**：
+  - 新增 `_preopen_anchor_date`：情绪/天梯统一使用「最近已完成交易日」；当日未完成 bar 由 `_restrict_index_result` / `_restrict_breadth_result` 剔除（`count=21` 保证剔除后仍有 20 根），锚点无法核验时不取情绪/天梯，不再回退今天；
+  - 信封新增 `requested_date` 与 `date_consistency`（indices / sentiment / ladder_summary / breadth），日期不一致或无法核验的子块按缺失处理并写入 `conflicts`；
+  - `ladder_summary` 透传 `date`；`fetch_limit_up_ladder` 空池不再返回 `ok/0`（非当日或当日 09:30 前一律 `unavailable`），并拒绝晚于当前日期的查询；
+  - `fetch_market_sentiment` 盘前空池返回 `unavailable` + `market_not_open`；0 触板时 `exact_break_rate` / `market_broad_status` 为 `None`，不再由 0/0 推出「良性分歧」。
+- **纯函数去除乐观默认值 (`tools/calculations/market.py`)**：
+  - `assess_catalyst_exhaustion` v2：`catalyst_level` / `yesterday_gain` / `expected_gap` / `consecutive_up_days` 必填，缺任一 `N/A` 且不输出 `bayesian_adjustment`；
+  - `calculate_auction_traffic_light` v2：`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count` 必填，缺参 `N/A`；未使用的 `index_amount_ratio` 标记为历史兼容参数；
+  - `calculate_opportunity_score` / `calculate_sentiment_opportunity_score` v2：`coverage` 必填，漏传或 <70% 返回 `N/A`，不再默认 100%；
+  - `calculate_bayesian_posterior` v2：先验必须为合法三态分布（100±0.05 或 1±0.0005），非法输入拒绝而非静默归一化；
+  - `reconcile_watchlist_triggers`：`met=false` 记 `failed`，`abandoned` 仅表示主动放弃，新增 `expired` 计数，与公共契约枚举对齐。
+- **Skill 与战报卡**：
+  - 首屏摘要卡补「时间基准」行与机器可读 `summary_card` 字段；
+  - 盘前窗口统一为 08:30–09:25（AGENTS / Router / SKILL / README / 战报卡），消除 09:15–09:25 空窗；
+  - 明确昨涨停溢价 `leader_premium` 公开网关无直接接口，缺失时情绪机会分 `N/A`，删除配方中凭空写的 80 分；
+  - 盘前战报卡新增 `time_basis` / `coverage` / `data_status` / `confidence` / `probabilities` 必填与自洽校验（概率合计、覆盖率↔数据状态、风险等级枚举），与收盘卡同等严格。
+- **诊断与安装健壮性**：
+  - `mcp_registration.handshake_probe` 与 `update_manager` 的子进程输出改按 UTF-8 解码（中文 Windows 默认 GBK，会把服务端中文工具描述解成 `UnicodeDecodeError`，使握手与更新检查误判失败）；
+  - `doctor.py` 在 Windows 以 ACL 口径报告状态目录权限，不再因目录恒报 `0o777` 误报「需收紧」；
+  - 安装器盘前窗口文案同步为 08:30–09:25。
+- **测试**：新增/更新盘前 T-1 锚定、空池语义、缺参 N/A、覆盖率门禁、概率分布校验与触发器 `failed` 回归用例；全量 477 项单测通过。
+
 ## [v8.1.6] - 2026-12-08
 
 ### 🩺 daily-review 全链路审计修复：日期一致性、确定性口径与闭环门禁

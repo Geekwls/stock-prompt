@@ -145,26 +145,33 @@ class CalculationAliasesTest(unittest.TestCase):
         self.assertEqual(calculate_sentiment_subscores()["status"], "unavailable")
 
     def test_market_and_sector_aliases(self):
-        opportunity = calculate_opportunity_score(p_up=36, p_side=48, p_down=16, space_up=.7, space_down=.72, mainline_quality=80, capital_continuity=75, crowding=35)
+        opportunity = calculate_opportunity_score(p_up=36, p_side=48, p_down=16, space_up=.7, space_down=.72, mainline_quality=80, capital_continuity=75, crowding=35, coverage=100)
         self.assertIsInstance(opportunity["value"], float)
-        self.assertEqual(calculate_opportunity_score(sentiment_score=80, mainline_quality=70, capital_continuity=90, mode="close")["value"], 79.0)
+        self.assertEqual(calculate_opportunity_score(sentiment_score=80, mainline_quality=70, capital_continuity=90, mode="close", coverage=100)["value"], 79.0)
         self.assertEqual(calculate_price_range(current_price=100, atr14=2, ma5=99)["value"]["r1"], 101.6)
         self.assertEqual(calculate_capital_continuity(turnover_ratio=1.2, blown_ratio=.25)["value"], 90.0)
         self.assertEqual(calculate_sector_exhaustion(price_divergence=30, relay_risk=20, capital_overflow=15)["value"], 65.0)
 
     def test_opportunity_score_probability_guards(self):
         with self.assertRaisesRegex(ValueError, "三态概率合计必须为 100"):
-            calculate_opportunity_score(p_up=60, p_side=50, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60)
+            calculate_opportunity_score(p_up=60, p_side=50, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, coverage=100)
         with self.assertRaisesRegex(ValueError, "三态概率合计必须为 100"):
-            calculate_opportunity_score(probabilities={"up": 60, "side": 50}, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60)
+            calculate_opportunity_score(probabilities={"up": 60, "side": 50}, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, coverage=100)
         with self.assertRaisesRegex(ValueError, "三态概率合计必须为 100"):
-            calculate_opportunity_score(p_up=60, p_side=30, p_down=20, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60)
-        derived = calculate_opportunity_score(p_up=60, p_side=30, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, crowding=30)
+            calculate_opportunity_score(p_up=60, p_side=30, p_down=20, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, coverage=100)
+        derived = calculate_opportunity_score(p_up=60, p_side=30, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, crowding=30, coverage=100)
         self.assertEqual(derived["status"], "complete")
         self.assertEqual(derived["missing"], [])
-        single = calculate_opportunity_score(p_up=60, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, crowding=30)
+        single = calculate_opportunity_score(p_up=60, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, crowding=30, coverage=100)
         self.assertEqual(single["status"], "partial")
         self.assertIn("direction", single["missing"])
+
+    def test_opportunity_score_requires_coverage(self):
+        missing_coverage = calculate_opportunity_score(p_up=60, p_side=30, p_down=10, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60)
+        self.assertEqual(missing_coverage["status"], "unavailable")
+        self.assertIn("coverage", missing_coverage["missing"])
+        low_coverage = calculate_opportunity_score(p_up=60, p_side=30, p_down=10, space_up=10, space_down=10, mainline_quality=60, capital_continuity=60, coverage=65)
+        self.assertEqual(low_coverage["status"], "unavailable")
 
     def test_five_day_sentiment(self):
         self.assertAlmostEqual(calculate_5d_sentiment_score([50, 65, 55, 70, 68])["value"], 64.95)

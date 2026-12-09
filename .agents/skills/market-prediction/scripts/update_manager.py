@@ -243,7 +243,10 @@ def copy_release(source, destination):
 
 
 def apply_git(target):
-    if subprocess.run(["git", "status", "--porcelain"], cwd=ROOT, capture_output=True, text=True).stdout.strip():
+    if subprocess.run(
+        ["git", "status", "--porcelain"], cwd=ROOT, capture_output=True,
+        text=True, encoding="utf-8", errors="replace",
+    ).stdout.strip():
         raise RuntimeError("仓库存在未提交修改，请先提交或备份")
     subprocess.run(["git", "fetch", "origin", "main"], cwd=ROOT, check=True)
     subprocess.run(["git", "pull", "--ff-only", "origin", "main"], cwd=ROOT, check=True)

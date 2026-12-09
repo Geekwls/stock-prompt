@@ -228,6 +228,128 @@ def _core_result_ready(res: Any) -> bool:
     )
 
 
+def _build_index_payload(bars: List[Dict[str, Any]], name: str, ts_code: str,
+                         requested_count: int) -> Optional[Dict[str, Any]]:
+    """由指数日 K 计算逐日涨跌幅、ATR14、均线体系与 20 日高低。
+
+    抽成独立函数，供 fetch_index_kline 与盘前证据包「剔除当日未完成 bar」复用，
+    避免两处各写一套指标口径。
+    """
+    if not isinstance(bars, list) or len(bars) < 2:
+        return None
+    days = []
+    for i in range(1, len(bars)):
+        prev_close = bars[i - 1]["close"]
+        cur = bars[i]
+        if prev_close <= 0:
+            continue
+        days.append({
+            "date": cur["date"],
+            "open": cur["open"],
+            "close": cur["close"],
+            "high": cur["high"],
+            "low": cur["low"],
+            "change_pct": f"{((cur['close'] - prev_close) / prev_close * 100):+.2f}%",
+        })
+    if not days:
+        return None
+
+    closes_full = [b["close"] for b in bars]
+    highs_full = [b["high"] for b in bars]
+    lows_full = [b["low"] for b in bars]
+    n_bars = len(bars)
+    atr14 = None
+    if n_bars >= 15:
+        trs = []
+        for i in range(n_bars - 14, n_bars):
+            prev_close = closes_full[i - 1]
+            trs.append(max(highs_full[i] - lows_full[i], abs(highs_full[i] - prev_close), abs(lows_full[i] - prev_close)))
+        atr14 = round(sum(trs) / 14.0, 2)
+    latest_close = closes_full[-1]
+
+    def index_ma(window: int) -> Optional[float]:
+        return round(sum(closes_full[-window:]) / window, 2) if n_bars >= window else None
+
+    extreme_window = min(20, n_bars)
+    payload = {
+        "name": name,
+        "ts_code": ts_code,
+        "days": days[-requested_count:],
+        "latest_close": latest_close,
+        "atr14": atr14,
+        "atr14_pct": f"{(atr14 / latest_close * 100):.2f}%" if atr14 and latest_close > 0 else None,
+        "ma5": index_ma(5),
+        "ma20": index_ma(20),
+        "ma60": index_ma(60),
+        "high_20d": max(highs_full[-extreme_window:]),
+        "low_20d": min(lows_full[-extreme_window:]),
+        # high_20d/low_20d 只有在窗口真实达到 20 根时才是「20 日高低」；
+        # 历史实现窗口不足时仍用同名键，静默给出更短窗口的极值。
+        "extreme_window_bars": extreme_window,
+        "extreme_window_is_20d": extreme_window == 20,
+        "bars_available": n_bars,
+    }
+    if extreme_window < 20:
+        payload["extreme_window_note"] = (
+            f"high_20d/low_20d 实际为最近 {extreme_window} 根 K 线极值（请求 count={requested_count}），不是 20 日高低"
+        )
+    return payload
+
+
+def _restrict_index_result(index_result: Any, anchor: Optional[str]) -> Any:
+    """剔除晚于锚点的指数 bar（盘前不得把当日未完成 bar 当作 T-1 收盘）。"""
+    if not isinstance(index_result, dict) or not anchor:
+        return index_result
+    indices = index_result.get("indices")
+    if not isinstance(indices, dict):
+        return index_result
+    trimmed = {}
+    for key, item in indices.items():
+        if not isinstance(item, dict):
+            continue
+        bars = [
+            {"date": day.get("date"), "open": day.get("open"), "close": day.get("close"),
+             "high": day.get("high"), "low": day.get("low")}
+            for day in (item.get("days") or [])
+            if normalize_date(day.get("date")) and normalize_date(day.get("date")) <= anchor
+        ]
+        payload = _build_index_payload(bars, item.get("name") or key, item.get("ts_code") or "", len(bars))
+        if payload:
+            trimmed[key] = payload
+    if not trimmed:
+        return index_result
+    result = dict(index_result)
+    result["indices"] = trimmed
+    result["summary"] = "；".join(
+        f"{v['name']} 最新 {v['days'][-1]['date']} {v['days'][-1]['change_pct']}"
+        for v in trimmed.values()
+    )
+    if index_result.get("unavailable_indices"):
+        result["data_status"] = "partial"
+    return result
+
+
+def _restrict_breadth_result(breadth: Any, anchor: Optional[str]) -> Any:
+    """剔除晚于锚点的广度快照，避免盘前把当日盘中涨跌分布当作 T-1。"""
+    if not isinstance(breadth, dict) or not anchor:
+        return breadth
+    result = dict(breadth)
+    window = [
+        row for row in (breadth.get("days_window") or [])
+        if normalize_date(row.get("date")) and normalize_date(row.get("date")) <= anchor
+    ]
+    if window:
+        result["days_window"] = window
+    snapshot = breadth.get("latest_exact_snapshot")
+    snapshot_date = normalize_date(snapshot.get("date")) if isinstance(snapshot, dict) else None
+    if snapshot_date and snapshot_date > anchor:
+        result.pop("latest_exact_snapshot", None)
+        result["latest_exact_snapshot_note"] = (
+            f"最新精确快照 {snapshot_date} 晚于证据锚点 {anchor}，已剔除"
+        )
+    return result
+
+
 def fetch_stock_quote(symbol: str) -> Dict[str, Any]:
     """获取个股实时行情与估值指标"""
     ts_code = normalize_symbol(symbol)
@@ -349,65 +471,9 @@ def fetch_index_kline(indices: Optional[List[str]] = None, count: int = 5) -> Di
             continue
         try:
             bars = fetch_index_daily_bars(ts_code, count)
-            if len(bars) < 2:
-                raise ValueError("K线根数不足")
-            days = []
-            for i in range(1, len(bars)):
-                prev_close = bars[i - 1]["close"]
-                cur = bars[i]
-                if prev_close <= 0:
-                    continue
-                days.append({
-                    "date": cur["date"],
-                    "open": cur["open"],
-                    "close": cur["close"],
-                    "high": cur["high"],
-                    "low": cur["low"],
-                    "change_pct": f"{((cur['close'] - prev_close) / prev_close * 100):+.2f}%",
-                })
-            if not days:
-                raise ValueError("涨跌幅序列为空")
-
-            # 指数技术指标: ATR14 (Z_ATR 判档)、均线体系与 20 日高低 (空间点位候补)
-            closes_full = [b["close"] for b in bars]
-            highs_full = [b["high"] for b in bars]
-            lows_full = [b["low"] for b in bars]
-            n_bars = len(bars)
-            atr14 = None
-            if n_bars >= 15:
-                trs = []
-                for i in range(n_bars - 14, n_bars):
-                    prev_close = closes_full[i - 1]
-                    trs.append(max(highs_full[i] - lows_full[i], abs(highs_full[i] - prev_close), abs(lows_full[i] - prev_close)))
-                atr14 = round(sum(trs) / 14.0, 2)
-            latest_close = closes_full[-1]
-
-            def index_ma(window: int) -> Optional[float]:
-                return round(sum(closes_full[-window:]) / window, 2) if n_bars >= window else None
-
-            extreme_window = min(20, n_bars)
-            payload = {
-                "name": name,
-                "ts_code": ts_code,
-                "days": days[-count:],
-                "latest_close": latest_close,
-                "atr14": atr14,
-                "atr14_pct": f"{(atr14 / latest_close * 100):.2f}%" if atr14 and latest_close > 0 else None,
-                "ma5": index_ma(5),
-                "ma20": index_ma(20),
-                "ma60": index_ma(60),
-                "high_20d": max(highs_full[-extreme_window:]),
-                "low_20d": min(lows_full[-extreme_window:]),
-                # high_20d/low_20d 只有在窗口真实达到 20 根时才是「20 日高低」；
-                # 历史实现窗口不足时仍用同名键，静默给出更短窗口的极值。
-                "extreme_window_bars": extreme_window,
-                "extreme_window_is_20d": extreme_window == 20,
-                "bars_available": n_bars,
-            }
-            if extreme_window < 20:
-                payload["extreme_window_note"] = (
-                    f"high_20d/low_20d 实际为最近 {extreme_window} 根 K 线极值（请求 count={count}），不是 20 日高低"
-                )
+            payload = _build_index_payload(bars, name, ts_code, count)
+            if payload is None:
+                raise ValueError("K线根数不足或涨跌幅序列为空")
             set_cached(cache_key, payload, ttl=600)
             result[key] = payload
         except Exception:
@@ -1004,9 +1070,26 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
             except Exception as exc:
                 unavailable_sources.append(f"深市历史成交额: {type(exc).__name__}")
 
+    zero_touch = (zt_count + zb_count + dt_count) == 0
+    now = _now_cn()
+    if zero_touch and is_today and (now.hour * 60 + now.minute) < 9 * 60 + 30 and not unavailable_sources:
+        # 盘前空池不是「0 家涨停、炸板率 0%」的事实：尚未开盘，必须显式不可用。
+        return {
+            "source": "P3_Public_Financial_Gateways",
+            "data_status": "unavailable",
+            "date": compact_date,
+            "zt_count": 0,
+            "zb_count": 0,
+            "dt_count": 0,
+            "empty_pool": True,
+            "market_not_open": True,
+            "reason": "empty_pool_preopen",
+            "note": "盘前涨停/炸板/跌停池尚未产生：不得把 0 当作真实情绪，也不得据此判定「良性分歧」",
+        }
+
     total_turnover = sh_amount + sz_amount
     total_touch = zt_count + zb_count
-    break_rate = (zb_count / total_touch * 100) if total_touch > 0 else 0.0
+    break_rate = (zb_count / total_touch * 100) if total_touch > 0 else None
 
     # 极端大面防爆雷的确定性输入（供 calculate_extreme_loss_effect 使用）。
     # big_face_count 需要全市场日内最高价，公开网关不提供，保持缺失而不是估算。
@@ -1031,12 +1114,17 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         "zt_count": zt_count,
         "zb_count": zb_count,
         "dt_count": dt_count,
-        "exact_break_rate": f"{break_rate:.2f}%",
+        "exact_break_rate": f"{break_rate:.2f}%" if break_rate is not None else None,
         "max_ladder_height": f"{max_height} 连板",
-        "market_broad_status": "良性分歧" if break_rate < 30 else ("高位退潮" if break_rate > 45 else "震荡博弈"),
+        "market_broad_status": (
+            "良性分歧" if break_rate < 30 else ("高位退潮" if break_rate > 45 else "震荡博弈")
+        ) if break_rate is not None else None,
         "extreme_loss_inputs": extreme_loss_inputs,
         "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
     }
+    if total_touch == 0:
+        res["empty_pool"] = True
+        res["zero_touch_note"] = "当日盘中暂无触板个股；炸板率与广度状态不计算，不得据此判定「良性分歧」"
     if unavailable_sources:
         # partial 时保留已成功抓到的字段（历史实现整块丢弃，等于无谓把覆盖率打到 70% 以下），
         # 同时继续标 partial + unavailable_sources，按契约不得参与精确计算。
@@ -1060,6 +1148,14 @@ def fetch_limit_up_ladder(date_str: Optional[str] = None) -> Dict[str, Any]:
     norm_date = normalize_date_str(date_str) if date_str else None
     if date_str and not norm_date:
         return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
+    if norm_date and norm_date > _now_cn().strftime("%Y-%m-%d"):
+        # 未来日期不得查询：上游池接口可能忽略未来 date 并回传最新交易日，造成日期标签错位。
+        return {
+            "source": "P3_Eastmoney_LimitUp_Ladder",
+            "data_status": "unavailable",
+            "date": norm_date,
+            "error": f"{norm_date} 晚于当前日期，连板天梯不可查询",
+        }
     compact_date = norm_date.replace("-", "") if norm_date else _now_cn().strftime("%Y%m%d")
     is_today = compact_date == _now_cn().strftime("%Y%m%d")
 
@@ -1071,6 +1167,23 @@ def fetch_limit_up_ladder(date_str: Optional[str] = None) -> Dict[str, Any]:
     url = f"https://push2ex.eastmoney.com/getTopicZTPool?ut={EM_UT}&dpt={EM_DPT}&Pageindex=0&pagesize=500&sort=fbt:asc&date={compact_date}"
     try:
         data = json.loads(http_get(url, timeout=4)).get("data", {}).get("pool", [])
+
+        if not data:
+            now = _now_cn()
+            minutes = now.hour * 60 + now.minute
+            if (not is_today) or minutes < 9 * 60 + 30:
+                # 空池不是「0 家涨停」的事实：非交易日或尚未开盘，必须显式不可用。
+                return {
+                    "source": "P3_Eastmoney_LimitUp_Ladder",
+                    "data_status": "unavailable",
+                    "date": compact_date,
+                    "total_limit_up": 0,
+                    "max_height": 0,
+                    "ladder_distribution": [],
+                    "empty_pool": True,
+                    "reason": "empty_pool_preopen_or_nontrading",
+                    "note": "该日期涨停池为空：非交易日或尚未开盘；不得当作 0 家涨停的事实",
+                }
 
         ladder: Dict[int, List[Dict[str, Any]]] = {}
         for item in data:
@@ -1110,6 +1223,9 @@ def fetch_limit_up_ladder(date_str: Optional[str] = None) -> Dict[str, Any]:
             "max_height": max(ladder.keys()) if ladder else 0,
             "ladder_distribution": summary,
         }
+        if not data:
+            res["empty_pool"] = True
+            res["note"] = "当日盘中暂无涨停；开盘初期需区分「尚未产生」与「真实 0」"
         set_cached(cache_key, res, ttl=CACHE_TTL_SECONDS if is_today else HISTORICAL_CACHE_TTL_SECONDS)
         return res
     except Exception as e:
@@ -3066,75 +3182,149 @@ def _run_parallel_tasks(
     return results
 
 
+def _preopen_anchor_date(index_result: Any, now: Optional[datetime] = None) -> Optional[str]:
+    """盘前证据锚点：最近一根「已完成」日 K 的日期。
+
+    盘前（08:30-09:25）必须使用 T-1 的情绪/天梯；若网关已带当日未完成 bar，
+    回退一根；15:00 收盘后当日 bar 视为已完成。无法核验时返回 None，
+    调用方不得回退为「今天」，否则会把尚未开盘的空池当成真实 0。
+    """
+    latest = index_latest_date(index_result)
+    if not latest:
+        return None
+    now = now or _now_cn()
+    if latest != now.strftime("%Y-%m-%d"):
+        return latest
+    if now.hour * 60 + now.minute >= 15 * 60:
+        return latest
+    for item in (index_result.get("indices") or {}).values():
+        days = item.get("days") if isinstance(item, dict) else None
+        if isinstance(days, list) and len(days) >= 2:
+            if normalize_date(days[-1].get("date")) == latest:
+                return normalize_date(days[-2].get("date"))
+    return None
+
+
 def fetch_preopen_context(
     indices: Optional[List[str]] = None,
     date_str: Optional[str] = None,
     sectors: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
-    """聚合 A 股盘前推演标准化证据包：T-1 指数日K与点位、市场情绪、连板天梯、市场广度（并发多线程）"""
+    """聚合 A 股盘前推演标准化证据包：T-1 指数日K与点位、市场情绪、连板天梯、市场广度。
+
+    日期门禁（v8.1.8）：情绪/天梯必须锚定「最近已完成交易日」，与指数/广度同源；
+    锚点无法核验时不取这两块，绝不以「今天」空池冒充 T-1 数据。所有子块日期
+    写入 `date_consistency`，不一致或无法核验的一律按缺失处理。
+    """
     idx_keys = indices or ["SHCI", "SZCI", "CYB", "CSIALL"]
     missing: List[str] = []
     conflicts: List[str] = []
     payload: Dict[str, Any] = {}
-    data_date = None
+    requested = normalize_date_str(date_str) if date_str else None
+    if date_str and not requested:
+        return {"error": "date_str 必须为 YYYYMMDD 或 YYYY-MM-DD", "data_status": "unavailable"}
 
-    tasks = {
-        "indices": lambda: fetch_index_kline(idx_keys, count=20),
-        "sentiment": lambda: fetch_market_sentiment(date_str),
-        "ladder": lambda: fetch_limit_up_ladder(date_str),
-        "breadth": lambda: fetch_market_breadth(days=2),
-    }
-    task_res = _run_parallel_tasks(tasks)
+    # 1. 指数先取：它同时是盘前证据锚点（情绪/天梯不得自行默认今天）。
+    #    count=21：剔除当日未完成 bar 后仍保留 20 根，保证 MA20 与真实 20 日高低可用。
+    idx_res = None
+    idx_failed = False
+    try:
+        idx_res = fetch_index_kline(idx_keys, count=21)
+    except Exception as exc:
+        idx_failed = True
+        missing.append(f"indices({exc})")
+    anchor = requested or _preopen_anchor_date(idx_res)
+    if idx_res is not None and anchor:
+        # 盘前不得把当日未完成 bar 当作 T-1 收盘：先剔除晚于锚点的 bar 再校验。
+        idx_res = _restrict_index_result(idx_res, anchor)
+    date_consistency: Dict[str, Any] = {"requested_date": anchor, "blocks": {}}
 
-    # 1. indices
-    idx_res, idx_exc = task_res.get("indices", (None, None))
-    if idx_exc is not None:
-        missing.append(f"indices({idx_exc})")
-    elif _core_result_ready(idx_res):
-        payload["indices"] = idx_res.get("indices", {})
-        data_date = index_latest_date(idx_res)
-    else:
+    def _accept(block: str, actual: Optional[Any]) -> bool:
+        actual_norm = normalize_date(actual) if actual else None
+        if anchor is None:
+            date_consistency["blocks"][block] = actual_norm or "unverified"
+            return True
+        if actual_norm is None:
+            missing.append(f"{block}(date_unverifiable)")
+            conflicts.append(f"{block} 数据日期无法核验（锚点 {anchor}），已按缺失处理；禁止跨日拼接")
+            date_consistency["blocks"][block] = "unverified"
+            return False
+        if actual_norm != anchor:
+            missing.append(f"{block}(date_mismatch:{actual_norm})")
+            conflicts.append(f"{block} 数据日期 {actual_norm} 与锚点 {anchor} 不一致，已按缺失处理；禁止跨日拼接")
+            date_consistency["blocks"][block] = actual_norm
+            return False
+        date_consistency["blocks"][block] = actual_norm
+        return True
+
+    if idx_res is not None and _core_result_ready(idx_res):
+        if _accept("indices", index_latest_date(idx_res)):
+            payload["indices"] = idx_res.get("indices", {})
+    elif idx_res is not None and idx_res.get("error"):
+        missing.append(f"indices({idx_res.get('error')})")
+    elif not idx_failed:
         missing.append("indices")
 
-    # 2. sentiment
+    if anchor is None:
+        missing.append("date_anchor")
+        tasks = {"breadth": lambda: fetch_market_breadth(days=2)}
+    else:
+        tasks = {
+            "sentiment": lambda: fetch_market_sentiment(anchor),
+            "ladder": lambda: fetch_limit_up_ladder(anchor),
+            "breadth": lambda: fetch_market_breadth(days=2),
+        }
+    task_res = _run_parallel_tasks(tasks)
+
+    # 2. sentiment（锚定 T-1）
     sent_res, sent_exc = task_res.get("sentiment", (None, None))
     if sent_exc is not None:
         missing.append(f"sentiment({sent_exc})")
-    elif _core_result_ready(sent_res):
-        payload["sentiment"] = sent_res
-        if not data_date:
-            data_date = sent_res.get("date")
-    else:
+    elif sent_res is not None and _core_result_ready(sent_res):
+        if _accept("sentiment", sent_res.get("date")):
+            payload["sentiment"] = sent_res
+    elif "sentiment" in tasks:
         missing.append("sentiment")
 
-    # 3. ladder
+    # 3. ladder（锚定 T-1；date 必须透传，否则下游无法审计跨日）
     ladder_res, ladder_exc = task_res.get("ladder", (None, None))
     if ladder_exc is not None:
         missing.append(f"ladder({ladder_exc})")
-    elif _core_result_ready(ladder_res):
-        payload["ladder_summary"] = {
-            "max_height": ladder_res.get("max_height"),
-            "total_limit_up": ladder_res.get("total_limit_up"),
-            "ladder_distribution": ladder_res.get("ladder_distribution", {}),
-            "highest_tier_stocks": ladder_res.get("highest_tier_stocks", []),
-        }
-    else:
+    elif ladder_res is not None and _core_result_ready(ladder_res):
+        if _accept("ladder_summary", ladder_res.get("date")):
+            payload["ladder_summary"] = {
+                "date": normalize_date(ladder_res.get("date")),
+                "max_height": ladder_res.get("max_height"),
+                "total_limit_up": ladder_res.get("total_limit_up"),
+                "ladder_distribution": ladder_res.get("ladder_distribution", {}),
+                "highest_tier_stocks": ladder_res.get("highest_tier_stocks", []),
+            }
+    elif "ladder" in tasks:
         missing.append("ladder")
 
-    # 4. breadth
+    # 4. breadth（最新精确快照；日期必须与锚点一致）
     breadth_res, breadth_exc = task_res.get("breadth", (None, None))
     if breadth_exc is not None:
         missing.append(f"breadth({breadth_exc})")
-    elif _core_result_ready(breadth_res):
-        payload["breadth"] = breadth_res
+    elif breadth_res is not None and _core_result_ready(breadth_res):
+        if anchor:
+            breadth_res = _restrict_breadth_result(breadth_res, anchor)
+        snapshot = breadth_res.get("latest_exact_snapshot") or {}
+        breadth_date = snapshot.get("date")
+        if not breadth_date:
+            window = breadth_res.get("days_window") or []
+            breadth_date = (window[-1] or {}).get("date") if window else None
+        if _accept("breadth", breadth_date):
+            payload["breadth"] = breadth_res
     else:
         missing.append("breadth")
 
     if sectors and isinstance(sectors, list):
         clean_sectors = [s.strip() for s in sectors if isinstance(s, str) and s.strip()]
         if clean_sectors:
+            sector_date = anchor or requested
             sec_tasks = {
-                s: (lambda sec=s: fetch_sector_limit_quality(sec, date_str))
+                s: (lambda sec=s: fetch_sector_limit_quality(sec, sector_date))
                 for s in clean_sectors
             }
             sec_task_res = _run_parallel_tasks(sec_tasks)
@@ -3152,8 +3342,10 @@ def fetch_preopen_context(
     if not core_data_available:
         missing.append("core_data_unavailable")
     return _make_context_envelope(
-        "Preopen", payload, missing, conflicts, data_date,
+        "Preopen", payload, missing, conflicts, anchor or index_latest_date(idx_res) or "unverified",
         core_data_available=core_data_available,
+        requested_date=anchor,
+        date_consistency=date_consistency,
     )
 
 
@@ -3787,7 +3979,7 @@ def fetch_stock_diagnostic_context(
 # -----------------------------------------------------------------------------
 SERVER_INFO = {
     "name": "marketgraph-data",
-    "version": "2.5.0",
+    "version": "2.5.1",
 }
 
 def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:

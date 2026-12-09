@@ -1,7 +1,7 @@
 ---
 name: market-prediction
 description: >-
-  用于A股交易日盘前8:30–9:15及9:25竞价窗口，研判市场环境、指数空间、主线机会和概率情景，输出可滚动验证的盘前报告。不适用于收盘复盘或近5日板块轮动。
+  用于A股交易日盘前08:30–09:25及09:25–09:30竞价窗口，研判市场环境、指数空间、主线机会和概率情景，输出可滚动验证的盘前报告。不适用于收盘复盘或近5日板块轮动。
 ---
 
 # A股盘前实战全景研判与情景作战推演引擎
@@ -26,7 +26,7 @@ description: >-
    - **【剧本 B：平开分歧震荡 (Rotational/Range-bound)】**：指数在 Pivot 附近整理，各半涨跌，战法聚焦 S1 支撑位逢低试仓，严禁半路追脉冲；
    - **【剧本 C：核按钮退潮防守 (Panic/Retreat)】**：高标竞价跌停或龙头跳空重挫，战法聚焦开仓归零、反抽止损、清仓防守。
 4. **Layer 4 9:25–9:30 竞价 300 秒极速响应路径 (Auction Fast-Path)**：
-   - 盘前（8:30–9:15）备好条件清单；9:25 集合竞价撮合出炉后，**严禁重新生成长篇研报**，必须在 30 秒内仅输出不超过 5 行的“极速红绿灯决策卡”，3 秒扫视即去券商下单；数据校验与台账写入在后台静默执行。
+   - 盘前（08:30–09:25）备好条件清单；9:25 集合竞价撮合出炉后，**严禁重新生成长篇研报**，必须在 30 秒内仅输出不超过 5 行的“极速红绿灯决策卡”，3 秒扫视即去券商下单；数据校验与台账写入在后台静默执行。
 
 ### 🗣️ 口语化自然语言意图映射 (Natural Language Intent Mapping)
 当用户输入以下口语提问时，自动路由并激活本 Skill：
@@ -65,23 +65,24 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 | **S6 退潮出逃** | 主线龙头跌停断板 / 连板大幅负反馈 | 10% | 25% | **65%** |
 
 ### 2. 纯计算函数配方 (统一通过 scripts/calculate.py 调用)
-- **贝叶斯后验概率**：模型输入似然比，调用 `calculate_bayesian_posterior` 计算归一化后验概率。
+- **贝叶斯后验概率**：模型输入似然比，调用 `calculate_bayesian_posterior` 计算归一化后验概率；先验必须是合法三态分布（合计 100±0.05 或 1±0.0005），非法先验返回 `N/A`，不得静默归一化。
 - **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。Pivot 口径唯一：优先 `(high + low + close) / 3`，缺 high/low 时用 `previous_close`；两者均缺失时 `pivot="N/A"` 且 `missing` 含 `pivot_ohlc`，**禁止模型心算或拿 MA5/MA20 顶替**。`current_price`/`ma5`/`ma20` 仅为兼容旧调用保留，不再作为 Pivot 依据。
-- **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。
-- **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），输入连板健康度、龙头溢价率与情绪周期。
-- **利好透支审计**：调用 `assess_catalyst_exhaustion` 评估冲高回落诱多风险。
-- **9:25 竞价极速红绿灯**：调用 `calculate_auction_traffic_light`，秒级生成信号灯与剧本匹配结果。
+- **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。**`coverage` 必填**：漏传或 <70% 一律返回 `N/A`，不得输出精确机会分；`missing` 含 `direction` 时只是残缺偏置分（`status=partial`），不得作为正式机会评分引用。
+- **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），`coverage` 必填。**昨涨停溢价 `leader_premium` 公开网关无直接接口**：取不到就留 `null` 并接受 `N/A`，只输出趋势机会分，**严禁估算一个 80 分**；`nuclear_count` 与 `emotion_cycle` 同样是必填证据。
+- **利好透支审计**：调用 `assess_catalyst_exhaustion`，`catalyst_level` / `yesterday_gain` / `expected_gap` / `consecutive_up_days` **四项必填**。缺任一即 `N/A`：不得据此输出「低透支、支持跟进」，也不得对上涨似然加成/扣减，按未调整处理并披露证据不足。
+- **9:25 竞价极速红绿灯**：调用 `calculate_auction_traffic_light`，`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count` **四项必填**，缺任一即 `N/A`。红绿灯为 `N/A` 时输出「⚪ 数据不足，放弃开仓」，**不得降级成黄灯低吸**。
 
 ---
 
 ## 四、报告输出模版与实战作战卡
 
-### 模式 A：盘前全景作战报告 (08:30–09:15)
+### 模式 A：盘前全景作战报告 (08:30–09:25)
 
 按以下结构输出完整报告（缺失维度标注 `N/A`）：
 
 1. **首屏摘要卡（必须置顶）**：
-   严格遵循公共 Agent 输出协议：结论、逻辑状态（Regime）、当前位置（指数点位）、置信度、覆盖率、数据状态、最大风险和下一步观察；同时附带 `next_actions`（竞价更新、查看证据、生成报告）。
+   严格遵循公共 Agent 输出协议：结论、**时间基准（日期 + 星期 + 目标交易日，由 `trading_calendar.py` 生成，不得手写）**、逻辑状态（Regime）、当前位置（指数点位）、置信度、覆盖率、数据状态、最大风险和下一步观察；同时附带 `next_actions`（竞价更新、查看证据、生成报告）。
+   同时输出机器可读 `summary_card`：`summary`、`time_basis`、`logic_health`、`structure_position`、`confidence`、`coverage`、`data_status`、`risk_flags`、`next_actions`。
 2. **第一优先级：现有持仓处置作战卡 (Portfolio Defense)**：
    针对用户现有持仓（或前日关注标的），明确盘前防守红线：
    | 标的简称/代码 | 当前盈亏状态 | 开盘冲高止盈线 | 均线强弱防守线 | 破位硬止损线 (9:35前执行) |

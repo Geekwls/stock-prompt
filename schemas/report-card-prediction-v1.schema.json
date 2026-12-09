@@ -2,12 +2,34 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Prediction report card input v1",
   "type": "object",
-  "required": ["title", "date", "regime", "sentiment_score", "position", "opportunity_score", "top_sector", "evidence", "indices_full", "sectors_full", "chain_lines", "seat_lines", "trade_lines", "watchlist_full", "eval_summary", "risk_warning"],
+  "required": ["title", "date", "time_basis", "regime", "sentiment_score", "position", "opportunity_score", "coverage", "data_status", "confidence", "probabilities", "top_sector", "evidence", "indices_full", "sectors_full", "chain_lines", "seat_lines", "trade_lines", "watchlist_full", "eval_summary", "risk_warning"],
   "properties": {
-    "title": {"type": "string"}, "date": {"type": "string"}, "regime": {"type": "string"},
-    "sentiment_score": {"type": "number"}, "position": {"type": "string"}, "opportunity_score": {"type": "number", "minimum": 0, "maximum": 100}, "top_sector": {"type": "string"},
-    "evidence": {"type": "array"}, "indices_full": {"type": "array"}, "sectors_full": {"type": "array"},
-    "watchlist_full": {"type": "array"}, "risk_warning": {"type": "string"}
+    "title": {"type": "string"},
+    "date": {"type": "string"},
+    "time_basis": {"type": "string", "minLength": 1},
+    "regime": {"type": "string"},
+    "sentiment_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "position": {"enum": ["积极观察", "中性观察", "防守观察", "暂不评级"]},
+    "opportunity_score": {"type": "number", "minimum": 0, "maximum": 100},
+    "coverage": {"type": "string", "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"},
+    "data_status": {"enum": ["ok", "partial", "unavailable"]},
+    "confidence": {"enum": ["高", "中", "低", "数据不足"]},
+    "probabilities": {
+      "type": "object",
+      "required": ["up", "side", "down"],
+      "properties": {
+        "up": {"type": "number", "minimum": 0, "maximum": 100},
+        "side": {"type": "number", "minimum": 0, "maximum": 100},
+        "down": {"type": "number", "minimum": 0, "maximum": 100}
+      },
+      "additionalProperties": true
+    },
+    "top_sector": {"type": "string"},
+    "evidence": {"type": "array"},
+    "indices_full": {"type": "array"},
+    "sectors_full": {"type": "array"},
+    "watchlist_full": {"type": "array"},
+    "risk_warning": {"type": "string"}
   },
   "additionalProperties": true
 }

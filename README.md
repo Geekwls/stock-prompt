@@ -1,7 +1,7 @@
 # 📈 A股量化分析 AI 提示词与 Skill 体系库 (`stock-prompt`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v8.1.6-blue.svg" alt="Release v8.1.6" />
+  <img src="https://img.shields.io/badge/Release-v8.1.8-blue.svg" alt="Release v8.1.8" />
   <img src="https://img.shields.io/badge/Tests-CI%20Passing-brightgreen.svg" alt="Tests Passing" />
   <img src="https://img.shields.io/badge/Architecture-5%20Skills%20%2B%2021%20MCP%20Tools-orange.svg" alt="Architecture" />
   <img src="https://img.shields.io/badge/Zero--Config-Built--in%20MarketGraph%20MCP-success.svg" alt="Zero-Config MCP" />
@@ -12,6 +12,25 @@
 本项目是一套专为 **A 股市场** 打造的深度 AI 交易策略、板块分析与日内研判框架。结合大语言模型（如 DeepSeek, Gemini, ChatGPT, Claude）的推理能力与内置的 **MarketGraph MCP 结构化公开数据服务**，通过来源分级、缺失降级和判断审计降低行情字段编造风险，提供可验证、可证伪的研究支持。
 
 项目具备极强的**跨平台兼容性**，原生支持在 **Antigravity**、**Cursor**、**Windsurf**、**WorkBuddy**、**Dify/Coze**、**ChatGPT Custom GPTs**、**Claude Projects** 及各类 Web 网页版 AI 中即插即用。
+
+---
+
+## ⚡ v8.1.8 核心亮点
+
+> v8.1.8 聚焦 **market-prediction（盘前推演）全链路**：盘前证据强制锚定 T-1、缺参不再给乐观默认值、低覆盖率与非法概率一律拒绝。
+
+1. **🛑 盘前证据包禁止跨日拼接 (`get_preopen_context`)**
+   - 新增证据锚点：情绪/天梯统一使用「最近已完成交易日」，当日未完成 bar 自动剔除；锚点无法核验时按缺失处理，不再回退为今天。
+   - 信封输出 `requested_date` 与 `date_consistency`（indices / sentiment / ladder_summary / breadth），任一块日期不一致即不得参与精确计算。
+2. **🧮 缺参不再输出「乐观结论」**
+   - `assess_catalyst_exhaustion` 四项核心证据必填，缺任一 `N/A`，不再空调用返回「低透支 + 0.2 看涨加成」。
+   - `calculate_auction_traffic_light` 四项必填，缺参 `N/A`；9:25 红灯绿卡此时必须输出「数据不足，放弃开仓」。
+   - `calculate_opportunity_score` / `calculate_sentiment_opportunity_score` 强制 `coverage`，<70% 直接 `N/A`。
+   - `calculate_bayesian_posterior` 拒绝非法三态先验，不再静默归一化。
+3. **📐 空池与零值语义修正**
+   - 盘前涨停/炸板/跌停池为空时返回 `unavailable`（`market_not_open`），不再以 `ok / 0 家 / 0%` 冒充真实情绪；0 触板时 `exact_break_rate` 与 `market_broad_status` 为 `None`，杜绝 0/0 推出「良性分歧」。
+4. **🖼️ 盘前战报卡补齐门禁**
+   - 新增 `time_basis` / `coverage` / `data_status` / `confidence` / `probabilities` 必填与自洽校验（概率合计、覆盖率↔数据状态、风险等级枚举），与收盘卡同等严格。
 
 ---
 
@@ -109,7 +128,7 @@ stock-prompt/
 │   └── marketgraph-mcp/              # 腾讯/东财公开网关（server.py 入口 + marketgraph_mcp/ 核心模块）
 │
 ├── .agents/skills/                    # 🤖 Agent 专用 5 大 Skill 目录
-│   ├── market-prediction/             # 🌅 技能 1：A股盘前研判 (08:30-09:15 / 09:25 竞价)
+│   ├── market-prediction/             # 🌅 技能 1：A股盘前研判 (08:30-09:25 / 09:25 竞价)
 │   ├── daily-review/                  # 🌇 技能 2：A股每日复盘 (15:00 收盘后)
 │   ├── sector-rotation/               # 🔄 技能 3：A股板块轮动 (近 5 日 / 周末)
 │   ├── stock-analysis/                # 🔍 技能 4：A股个股分型诊断 (四类模型 + 条件化执行)
@@ -192,7 +211,7 @@ stock-prompt/
 | `get_basket_index` | 以腾讯前复权日 K 构造**等权篮子代理指数**（日度再平衡口径），披露成分覆盖度与失败清单 | 行业指数接口抖动时的合规代理序列对冲 |
 | `get_longhubang_detail`| 全市场日度龙虎榜总览或个股前 5 大买卖席位穿透（自动识别机构专用、外资北向与游资营业部） | 资金合力属性、机构净买入与游资溢价研判 |
 | `get_company_quality` | 核心财务指标（营收/净利同比、ROE、毛利率、负债率）、商誉占比、未来限售解禁日筛查；财务/解禁/资产负债三段独立容错，无记录显式说明而非整体不可用 | `stock-analysis` L8 公司基本面排雷与解禁雷达 |
-| `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数 T-1 收盘/涨跌/ATR14/均线点位、两市量能偏离度与情绪总分、连板梯队摘要与市场广度红盘率（统一标准化信封） | `market-prediction` 盘前全景推演 |
+| `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数最近已完成交易日收盘/涨跌/ATR14/均线点位、两市量能与炸板率、连板梯队摘要与市场广度红盘率；情绪/天梯强制锚定 T-1 并输出 `requested_date` / `date_consistency`（统一标准化信封） | `market-prediction` 盘前全景推演 |
 | `get_close_review_context` | 收盘标准化上下文证据包：聚合收盘核心指数表现、全市场量能与真实炸板率、红盘率分布、主力资金流入前列板块及领涨板块封板质量（带缺失审计） | `daily-review` 收盘事实复盘 |
 | `get_rotation_context` | 5 日轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准与全市场情绪序列（用于计算 SEI 与主线生命周期） | `sector-rotation` 资金迁移与主线研判 |
 | `get_stock_diagnostic_context` | 个股分型诊断证据包：聚合行情、财务、分时、席位与双基准，并预计算 `full / reduced / event` 数据模式、生态模型、威科夫适用性和持仓场景 | `stock-analysis` 八层诊断 |
@@ -217,7 +236,7 @@ python scripts/generate_report_card.py --demo --type daily
 # 3. 5 日板块轮动与主线节奏复盘长图 (周五/周末/月末使用)
 python scripts/generate_report_card.py --demo --type rotation
 
-# 4. 盘前全景量化推演战报长图 (08:30-09:15 使用)
+# 4. 盘前全景量化推演战报长图 (08:30-09:25 使用)
 python scripts/generate_report_card.py --demo --type prediction
 
 # 5. 深色科技风卡片 (末尾加上 --theme dark)
@@ -292,7 +311,7 @@ Agent 客户端会自动读取根目录 [AGENTS.md](AGENTS.md)，按交易时段
 
 ### 方式五：在网页版 LLM (ChatGPT / DeepSeek / Kimi / Gemini) 中使用
 如果在 Web 页面直接对话：
-1. **盘前（8:30 - 9:15）**：打开 `prompts/market-prediction/A股盘前全景研判与概率推演.md`
+1. **盘前（8:30 - 9:25）**：打开 `prompts/market-prediction/A股盘前全景研判与概率推演.md`
 2. **盘后复盘**：打开 `prompts/daily-review/A股每日主线与产业链共振复盘.md`
 3. **中期节奏分析**：打开 `prompts/sector-rotation/A股近5日板块轮动与节奏复盘.md`
 4. **个股完整诊断**：打开 `prompts/stock-analysis/A股个股完整诊断与威科夫结构研判.md`
@@ -317,7 +336,7 @@ Agent 客户端会自动读取根目录 [AGENTS.md](AGENTS.md)，按交易时段
 盘前预测与收盘实际统一落盘到评估台账，盘前基准与 9:25 竞价后验分阶段评价。预测采用追加式不可变修订；已有收盘结果后禁止补写预测，避免事后信息污染回测：
 
 ```bash
-# 盘前 8:30-9:15：落盘当日预测（三态概率 / 机会分 / 主线 Top3 / R1 / S1）
+# 盘前 8:30-9:25：落盘当日预测（三态概率 / 机会分 / 主线 Top3 / R1 / S1）
 python scripts/eval_tracker.py record --date 2026-09-07 --market-phase preopen --regime S3 \
     --p-up 55 --p-side 30 --p-down 15 --opportunity 78 \
     --top-sector 半导体 --top-sectors 半导体,PCB,低空经济 --r1 3850 --s1 3800

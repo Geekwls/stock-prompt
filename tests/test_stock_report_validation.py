@@ -21,6 +21,8 @@ def valid_stock_data():
     planned = [25, 12, 10, 13, 20, 10, 10]
     obtained = [20, 10, 8, 12, 15, 5, 5]
     data.update({
+        "time_basis": "2026-09-03 星期四 ｜ 目标交易日 2026-09-04 星期五",
+        "data_status": "ok",
         "coverage": "75%",
         "company_risk_status": "高",
         "archetype": "event_special",

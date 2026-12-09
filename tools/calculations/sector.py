@@ -130,6 +130,8 @@ def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, c
     客观模式的三个子项均为确定性公式：量价背离 = 缩量创新高天数/5×20 + 顶背离占比×20；
     接力风险 = 断板率×15 + 炸板率×15；资金溢出 = 成交占比相对 12% 拥挤阈值×20 +
     (1-低位扩散占比)×10。直接传入的子项优先于推导值，保证旧调用完全兼容。
+    `auto_derive` 仅为历史兼容参数：只要某组提供了任一原始指标，就会进入该组的严格推导；
+    不再存在「auto_derive=False 时静默跳过」的分支。
     """
     if price_volume_divergence is None:
         price_volume_divergence = price_divergence

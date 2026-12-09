@@ -2,6 +2,8 @@
   "stock_name": "中际旭创",
   "stock_code": "300308",
   "date": "2026-09-03",
+  "time_basis": "2026-09-03 星期四 ｜ 目标交易日 2026-09-04 星期五",
+  "data_status": "ok",
   "price": "142.56",
   "coverage": "100%",
   "archetype": "institutional_trend",

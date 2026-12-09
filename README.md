@@ -1,7 +1,7 @@
 # 📈 A股量化分析 AI 提示词与 Skill 体系库 (`stock-prompt`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v8.1.11-blue.svg" alt="Release v8.1.11" />
+  <img src="https://img.shields.io/badge/Release-v8.1.12-blue.svg" alt="Release v8.1.12" />
   <img src="https://img.shields.io/badge/Tests-CI%20Passing-brightgreen.svg" alt="Tests Passing" />
   <img src="https://img.shields.io/badge/Architecture-5%20Skills%20%2B%2021%20MCP%20Tools-orange.svg" alt="Architecture" />
   <img src="https://img.shields.io/badge/Zero--Config-Built--in%20MarketGraph%20MCP-success.svg" alt="Zero-Config MCP" />
@@ -12,6 +12,23 @@
 本项目是一套专为 **A 股市场** 打造的深度 AI 交易策略、板块分析与日内研判框架。结合大语言模型（如 DeepSeek, Gemini, ChatGPT, Claude）的推理能力与内置的 **MarketGraph MCP 结构化公开数据服务**，通过来源分级、缺失降级和判断审计降低行情字段编造风险，提供可验证、可证伪的研究支持。
 
 项目具备极强的**跨平台兼容性**，原生支持在 **Antigravity**、**Cursor**、**Windsurf**、**WorkBuddy**、**Dify/Coze**、**ChatGPT Custom GPTs**、**Claude Projects** 及各类 Web 网页版 AI 中即插即用。
+
+---
+
+## ⚡ v8.1.12 核心亮点
+
+> v8.1.12 收口跨 Skill 一致性：Router 收盘窗口、五 Skill 时间基准、partial 数据策略、Handoff 门禁与个股卡。
+
+1. **🧭 Router 与首屏协议**
+   - 收盘复盘窗口统一为 15:00–21:00（21:00 后按意图唤醒），补月末轮动；
+   - 五个 Skill 首屏全部补齐“时间基准 + summary_card”，并由测试强制校验。
+2. **🧩 partial 数据策略统一**
+   - preopen/close 的情绪 partial、stock 的公司质量 partial 不再整块丢弃：保留用于定性并显式标 `partial`，精确评分仍禁用。
+3. **🧾 Handoff 与卡片**
+   - daily / stock 交接示例补 `data_status` / `coverage_band`；契约改为“建议显式给出，缺失则 degraded 不阻断”；
+   - 个股战报卡新增 `time_basis` / `data_status` 与覆盖率门禁。
+4. **🔧 其它一致性**
+   - Router/stock 首屏、`get_rotation_context` 的 sector_count 校验、`get_sector_fund_flow` 条件上限、自动分型补采涨停/板块领涨、数值入参健壮性、TESTING 计数同步。
 
 ---
 

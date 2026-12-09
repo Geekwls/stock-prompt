@@ -3277,13 +3277,15 @@ def fetch_preopen_context(
         }
     task_res = _run_parallel_tasks(tasks)
 
-    # 2. sentiment（锚定 T-1）
+    # 2. sentiment（锚定 T-1；partial 保留用于定性，精确评分禁用）
     sent_res, sent_exc = task_res.get("sentiment", (None, None))
     if sent_exc is not None:
         missing.append(f"sentiment({sent_exc})")
-    elif sent_res is not None and _core_result_ready(sent_res):
+    elif isinstance(sent_res, dict) and not sent_res.get("error") and normalize_data_status(sent_res.get("data_status")) in {"ok", "partial"}:
         if _accept("sentiment", sent_res.get("date")):
             payload["sentiment"] = sent_res
+            if normalize_data_status(sent_res.get("data_status")) != "ok":
+                missing.append("sentiment(partial)")
     elif "sentiment" in tasks:
         missing.append("sentiment")
 
@@ -3458,15 +3460,17 @@ def fetch_close_review_context(
     else:
         missing.append("indices")
 
-    # 2. sentiment
+    # 2. sentiment（partial 保留用于定性，精确评分禁用）
     sent_res, sent_exc = task_res.get("sentiment", (None, None))
     if sent_exc is not None:
         missing.append(f"sentiment({sent_exc})")
-    elif _core_result_ready(sent_res):
+    elif isinstance(sent_res, dict) and not sent_res.get("error") and normalize_data_status(sent_res.get("data_status")) in {"ok", "partial"}:
         sent_date = normalize_date(sent_res.get("date"))
         if _accept("sentiment", sent_date):
             payload["sentiment"] = sent_res
             data_date = data_date or sent_date
+            if normalize_data_status(sent_res.get("data_status")) != "ok":
+                missing.append("sentiment(partial)")
     else:
         missing.append("sentiment")
 
@@ -4075,6 +4079,7 @@ def fetch_stock_diagnostic_context(
     data_date = None
 
     bm_key = benchmark or "CSIALL"
+    input_hints = dict(archetype_hints or {})
     tasks = {
         "quote": lambda: fetch_stock_quote(symbol),
         "kline_structure": lambda: fetch_stock_kline(symbol, count=750, compact=True),
@@ -4085,8 +4090,12 @@ def fetch_stock_diagnostic_context(
     }
     if sector:
         tasks["sector_kline"] = lambda: fetch_sector_kline(sector, count=130)
+        if input_hints.get("sector_role") is None:
+            tasks["sector_fund_flow"] = lambda: fetch_sector_fund_flow(count=10, days=1)
     else:
         missing.append("sector_kline(sector_not_provided)")
+    if input_hints.get("limit_up_streak") is None:
+        tasks["limit_up_ladder"] = lambda: fetch_limit_up_ladder()
 
     task_res = _run_parallel_tasks(tasks, max_workers=6)
 
@@ -4111,12 +4120,14 @@ def fetch_stock_diagnostic_context(
     else:
         missing.append("kline_structure")
 
-    # 3. company_quality
+    # 3. company_quality（partial 保留用于 L8 定性/风险披露，精确评分禁用）
     quality_res, quality_exc = task_res.get("company_quality", (None, None))
     if quality_exc is not None:
         missing.append(f"company_quality({quality_exc})")
-    elif _core_result_ready(quality_res):
+    elif isinstance(quality_res, dict) and not quality_res.get("error") and normalize_data_status(quality_res.get("data_status")) in {"ok", "partial"}:
         payload["company_quality"] = quality_res
+        if normalize_data_status(quality_res.get("data_status")) != "ok":
+            missing.append("company_quality(partial)")
     else:
         missing.append("company_quality")
 
@@ -4162,6 +4173,41 @@ def fetch_stock_diagnostic_context(
     timeline = payload.get("timeline", {})
     hints = dict(archetype_hints or {})
     hint_sources = {key: "caller" for key in hints}
+    code_digits = "".join(ch for ch in str(symbol) if ch.isdigit()) or str(symbol)
+
+    # 涨停天梯：从当日连板池推导连板身位（只在调用方未提供时补采）
+    if hints.get("limit_up_streak") is None:
+        ladder_res = task_res.get("limit_up_ladder", (None, None))[0]
+        if isinstance(ladder_res, dict) and not ladder_res.get("error"):
+            streak = 0
+            for entry in ladder_res.get("ladder_distribution") or []:
+                if not isinstance(entry, dict):
+                    continue
+                leaders = entry.get("leaders") or entry.get("all_leaders") or []
+                if any(code_digits in str(leader) for leader in leaders):
+                    try:
+                        streak = max(streak, int(str(entry.get("height", "0")).split()[0]))
+                    except (TypeError, ValueError):
+                        continue
+            if streak > 0:
+                hints["limit_up_streak"] = streak
+                hint_sources["limit_up_streak"] = "derived_limit_up_ladder"
+
+    # 板块资金流：若本股是该板块领涨股，补 sector_role=leader
+    if hints.get("sector_role") is None and sector:
+        fund_res = task_res.get("sector_fund_flow", (None, None))[0]
+        if isinstance(fund_res, dict) and not fund_res.get("error"):
+            sector_token = str(sector).strip()
+            for item in (fund_res.get("top_gainer_sectors") or []) + (fund_res.get("top_inflow_sectors") or []):
+                if not isinstance(item, dict):
+                    continue
+                name = str(item.get("name") or item.get("sector_name") or "")
+                leading = str(item.get("leading_stock") or item.get("leader") or "")
+                if sector_token and (sector_token == name or sector_token in name or name in sector_token) and code_digits in leading:
+                    hints["sector_role"] = "核心龙头"
+                    hint_sources["sector_role"] = "derived_sector_fund_flow_leader"
+                    break
+
     turnover = safe_float(str(quote.get("turnover_rate", "")).rstrip("%"), None)
     weekly = kline.get("weekly_timeframe", {}) if isinstance(kline, dict) else {}
     financial = (payload.get("company_quality", {}) or {}).get("financial_summary", {})
@@ -4323,7 +4369,7 @@ def fetch_stock_diagnostic_context(
 # -----------------------------------------------------------------------------
 SERVER_INFO = {
     "name": "marketgraph-data",
-    "version": "2.5.4",
+    "version": "2.5.5",
 }
 
 def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
@@ -4348,6 +4394,13 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             return {"error": "count 必须是 5 至 60 的整数", "data_status": "unavailable"}
     if name == "get_sector_fund_flow" and (not isinstance(arguments.get("count", 20), int) or not 1 <= arguments.get("count", 20) <= 100):
         return {"error": "count 必须是 1 至 100 的整数", "data_status": "unavailable"}
+    if name == "get_sector_fund_flow" and arguments.get("days", 1) is not None:
+        days = arguments.get("days", 1)
+        count = arguments.get("count", 20)
+        if not isinstance(days, int) or not 1 <= days <= 10:
+            return {"error": "days 必须是 1 至 10 的整数", "data_status": "unavailable"}
+        if days > 1 and count > 12:
+            return {"error": "days > 1 时 count 上限为 12 (控制上游请求数)", "data_status": "unavailable"}
     if name == "get_index_kline" and arguments.get("count", 5) is not None and (not isinstance(arguments.get("count", 5), int) or not 2 <= arguments.get("count", 5) <= 130):
         return {"error": "count 必须是 2 至 130 的整数", "data_status": "unavailable"}
     if name == "get_market_breadth" and arguments.get("days", 5) is not None and (not isinstance(arguments.get("days", 5), int) or not 2 <= arguments.get("days", 5) <= 10):
@@ -4365,8 +4418,8 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     if name == "get_rotation_context":
         if arguments.get("days", 5) is not None and (not isinstance(arguments.get("days", 5), int) or not 2 <= arguments.get("days", 5) <= 10):
             return {"error": "days 必须是 2 至 10 的整数", "data_status": "unavailable"}
-        if arguments.get("sector_count", 10) is not None and (not isinstance(arguments.get("sector_count", 10), int) or not 1 <= arguments.get("sector_count", 10) <= 50):
-            return {"error": "sector_count 必须是 1 至 50 的整数", "data_status": "unavailable"}
+        if arguments.get("sector_count", 10) is not None and (not isinstance(arguments.get("sector_count", 10), int) or not 5 <= arguments.get("sector_count", 10) <= 30):
+            return {"error": "sector_count 必须是 5 至 30 的整数", "data_status": "unavailable"}
     if name == "get_close_review_context":
         if arguments.get("top_sectors_count", 5) is not None and (not isinstance(arguments.get("top_sectors_count", 5), int) or not 1 <= arguments.get("top_sectors_count", 5) <= 20):
             return {"error": "top_sectors_count 必须是 1 至 20 的整数", "data_status": "unavailable"}

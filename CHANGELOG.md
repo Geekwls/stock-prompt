@@ -1,5 +1,20 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.12] - 2026-12-09
+
+### 🧭 跨 Skill 一致性收口：Router、时间基准、partial 策略与 Handoff 门禁
+
+- **Router (`stock-research-router`)**：收盘复盘窗口由 15:00–18:00 统一为 15:00–21:00（21:00 后按意图唤醒），Phase 5 补月末轮动；首屏补时间基准与 `summary_card`；硬门禁措辞改用规范生命周期（退潮/加速）。
+- **首屏协议**：stock-analysis / stock-research-router 补齐“时间基准 + `summary_card`”；daily-review 补 `summary_card`；`test_agent_output_contract` 扩到五个 Skill 强制校验。
+- **partial 数据策略统一**：
+  - `get_preopen_context` / `get_close_review_context` 的 `sentiment` partial 保留用于定性并标 `sentiment(partial)`，精确评分仍禁用；
+  - `get_stock_diagnostic_context` 的 `company_quality` partial 保留并标 `company_quality(partial)`。
+- **Handoff 门禁**：daily SKILL 与 stock tool-recipes 的交接示例补 `data_status` / `coverage_band`；契约措辞改为“建议显式给出，缺失则镜像 degraded 且带 gate_inputs_missing，不阻断落盘”。
+- **个股战报卡**：新增 `time_basis` / `data_status` 必填与覆盖率门禁；渲染层补时间基准/数据状态行。
+- **MCP 一致性**：`get_rotation_context` 的 `sector_count` dispatch 收紧到 5–30；`get_sector_fund_flow` 在 dispatch 层校验 `days>1` 时 count≤12；stock context 自动从涨停天梯补 `limit_up_streak`、从板块资金流领涨股补 `sector_role`，并回显来源。
+- **健壮性**：`calculate_relative_strength` 非数值直接收益返回 `N/A`；`calculate_price_position` 均线/ATR 非数值返回 `N/A`；`calculate_wyckoff_features` 非数组返回 `N/A`；SEI 的 `auto_derive` 标注为历史兼容参数。
+- **文档**：`docs/TESTING.md` 更新为 40 模块 / 511 用例；版本 8.1.12，MCP 2.5.5。
+
 ## [v8.1.11] - 2026-12-09
 
 ### 🔍 stock-analysis 全链路审计：硬门禁、自动分型与输入纪律

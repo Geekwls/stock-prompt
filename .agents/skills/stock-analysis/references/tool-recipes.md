@@ -53,6 +53,8 @@ cat << 'JSON' | python scripts/handoff_store.py write --stdin
   "source_count": 12,
   "coverage": "92%",
   "scored_weight": "100%",
+  "data_status": "ok",
+  "coverage_band": "high",
   "confidence": "高",
   "archetype": "sentiment_leader",
   "model_selected": "sentiment-v1",

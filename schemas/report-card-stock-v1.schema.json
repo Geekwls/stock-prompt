@@ -2,9 +2,11 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Stock analysis report card input v1",
   "type": "object",
-  "required": ["stock_name", "stock_code", "date", "price", "coverage", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"],
+  "required": ["stock_name", "stock_code", "date", "time_basis", "price", "coverage", "data_status", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"],
   "properties": {
     "stock_name": {"type": "string"}, "stock_code": {"type": "string"}, "date": {"type": "string"},
+    "time_basis": {"type": "string", "minLength": 1},
+    "data_status": {"enum": ["ok", "partial", "unavailable"]},
     "coverage": {"type": "string", "pattern": "^(?:100|\\d{1,2})(?:\\.\\d+)?%$"},
     "company_risk_status": {"enum": ["低", "中", "高", "极高", "N/A"]},
     "archetype": {"enum": ["sentiment_leader", "institutional_trend", "dividend_value", "event_special", "N/A"]},

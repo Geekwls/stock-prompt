@@ -89,7 +89,7 @@ Scored Weight = 实际参与评分的原始权重
 - 计算结果必须保留 `formula_version`、`input_snapshot_id`、`missing` 与 `status`；盘前机会函数（Opportunity）若 `missing` 包含 `direction`，说明核心方向概率缺失或非法，其数值仅为残缺偏置分（`status=partial`），严禁直接作为正式机会评分引用；主线衰竭指数（SEI）支持客观推导模式（`derivation=objective`），基于缩量天数、背离比率、断板率、炸板率、成交占比与低位扩散比率自动推导；涉及比例类参数（`divergence_ratio`、`relay_failed_ratio`、`break_rate`、`sector_turnover_share`、`low_position_spillover`），统一推荐传入 `0–1` 标准小数（如 1% 传 `0.01`）或显式百分比字符串（如 `'1%'`、`'12%'`），严禁对 1% 传入裸数值 `1` 或 `1.0`（系统强制抛出 ValueError 拦截 100 倍歧义）；情绪五项分必须先经 `calculate_sentiment_subscores` 把原始指标映射为 0–100 分项（映射表固化在函数内，报告不得自行发明分档），再交给 `calculate_market_sentiment_score`；假阳线诱多必须由 `calculate_fake_positive_candle` 确定性判定（`close > previous_close` 且 `close < open`，回落幅度与实体跌幅均按占昨收百分比），其 `is_fake_positive_trap` / `intraday_pullback_pct` 透传 `calculate_market_divergence_index`；`calculate_market_divergence_index` 的 `index_pct` / `breadth_ratio` / `median_pct` 与 `calculate_market_sentiment_score` 的 `divergence_penalty` / `divergence_cap` 均为**必填**，缺任一即 `N/A`，不得用默认值产出「无撕裂 / 未扣分」的结论；`calculate_tactical_position_budget` 的 `sentiment_total` / `market_regime`（S0–S6）/ `divergence_level` 必填，`short_term_veto` 为真时单票先锋额度归零；连板梯队必须经过 `calculate_ladder_health` 审计（兼容 MCP 的 `[{"height": "N 连板", "count": n}]` 形状），最高板 $\ge 4$ 且断层 $\ge 2$ 时强制输出 `isolated_leader_risk` 孤桩龙头风险；收盘机会分用 `calculate_opportunity_score(mode="close")`，`mainline_quality` 取主线 `seal_quality_q`（触板 <3 家为 `null` 时不得用全市场炸板率替代）；存量博弈下领涨主线成交额占比 $\ge 8\%$ 且流出板块平均跌幅 $> 1.5\%$ 时由 `calculate_sector_cannibalization` 触发 `siphon_extreme` 存量吸血极化预警；盘中快照模式（09:30–15:00）须遵循 10:00 分水岭规则，早盘 10:00 前板块脉冲标为 `early_morning_impulse`，需经分时均线站稳方确认为日内强势；威科夫计算只输出量价特征，结构阶段和竞争假设仍由模型结合证据裁决。
 
 报告末尾输出可复用的交接摘要；没有对应内容时使用空数组或 `N/A`，不得补造。
-`data_status` 与 `coverage_band` 是 Artifact 门禁字段：缺失时镜像出的 rotation / stock_diagnostic Artifact 会恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」，因此**每份交接都必须显式给出**（写入路径会校验取值）：
+`data_status` 与 `coverage_band` 是 Artifact 门禁字段：**建议每份交接显式给出**（写入路径会校验取值合法性）。缺失时镜像出的 rotation / stock_diagnostic Artifact 恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」，但不阻断交接落盘。
 
 ```json
 {
@@ -178,7 +178,7 @@ Scored Weight = 实际参与评分的原始权重
   market-prediction                                        daily-review(盘中)
 (持仓防守+昨日对账+剧本)                                   (10:00分水岭脉冲拦截)
                                                                  ⬇
-[周末/跨周 轮动态]       ⬅️ [15:00–18:00 收盘复盘态] ⬅️ [14:30 尾盘博弈态]
+[周末/跨周/月末 轮动态]       ⬅️ [15:00–21:00 收盘复盘态] ⬅️ [14:30 尾盘博弈态]
   sector-rotation            daily-review(收盘)
 (多周期+电风扇过滤+背离)   (二八撕裂审计+次日作战池)
 ```
@@ -189,9 +189,9 @@ Scored Weight = 实际参与评分的原始权重
    - 30 秒内仅输出不超过 5 行的“竞价极速红绿灯卡”，3 秒读完直接去券商下单；数据在后台静默落盘。
 3. **Phase 3: 09:30–15:00 盘中盯盘态 ➡️ `daily-review (盘中快照模式)`**
    - 重点执行 10:00 分水岭脉冲拦截（`filter_intraday_impulse`），剔除早盘假突破诱多废票；14:30 识别尾盘抢筹/跳水。`status=partial`，不写收盘台账。
-4. **Phase 4: 15:00–18:00 收盘复盘态 ➡️ `daily-review (收盘模式)`**
-   - 审计二八极端撕裂与假阳线（`calculate_market_divergence_index`），确定性落盘收盘事实，强制产出《次日实战候选作战池》。
-5. **Phase 5: 周五收盘/周末 跨周轮动态 ➡️ `sector-rotation`**
+4. **Phase 4: 15:00–21:00 收盘复盘态 ➡️ `daily-review (收盘模式)`**
+   - 审计二八极端撕裂与假阳线（`calculate_market_divergence_index`），确定性落盘收盘事实，强制产出《次日实战候选作战池》。21:00 后仍可按用户明确意图继续复盘（门禁只约束当日写入必须 ≥15:00）。
+5. **Phase 5: 周五收盘/周末/月末 跨周轮动态 ➡️ `sector-rotation`**
    - 多周期时间尺度分级（`resolve_rotation_timeframe`），启动电风扇无效轮动过滤器（`assess_rotation_effectiveness`），审计中军龙头背离（`calculate_leader_core_divergence`）。
 
 ---
@@ -200,7 +200,7 @@ Scored Weight = 实际参与评分的原始权重
 
 1. **板块战术禁忌注入个股 Hard Gate**：
    - 当用户从复盘或轮动报告通过 `诊断 [代码/名称]` 穿透至 `stock-analysis` 时，Router 必须将前序报告中的 `primary_sectors`、`sector_lifecycle_state` 与操作禁忌一并打包传导；
-   - `stock-analysis` 执行 `validate_stock_hard_gate` 时，若所属板块处于“退潮期”或“高潮加速期且属于后排跟风”，强制触发战术拦截（`tactical_gate_blocked: true`），严禁逆势提示买入，消除上下游逻辑撕裂。
+   - `stock-analysis` 执行 `validate_stock_hard_gate` 时，若所属板块处于 `退潮`（含退潮期/retreat）或 `加速`（含加速期/acceleration）且属于后排跟风，强制触发战术拦截（`tactical_gate_blocked: true`），严禁逆势提示买入，消除上下游逻辑撕裂。
 2. **盘前强制对账昨日预案**：
    - `market-prediction` 启动时，必须读取昨日 `daily-review` 输出的 `next_triggers` 与自选池，在 9:25 窗口逐条对账核销，标明【达标执行 / 失效放弃 / 破位止损】，杜绝孤立推演开盲盒。
 
@@ -220,6 +220,7 @@ Scored Weight = 实际参与评分的原始权重
 ```text
 首屏摘要卡：
 结论：<本次路由决策与调度动作>
+时间基准：<YYYY-MM-DD 星期X ｜ 目标交易日 YYYY-MM-DD 星期X；不适用时写 N/A>
 逻辑状态：<已识别 / 需澄清 / 无法路由>
 当前位置：<Phase 1–5 当前时序阶段>
 置信度：<高 / 中 / 低 / 数据不足>
@@ -234,5 +235,7 @@ Scored Weight = 实际参与评分的原始权重
 执行状态：<已交由宿主调度 / 请用户调用对应 Skill / 已完成>
 下一入口：<可选的后续 Skill 或“诊断 代码”>
 ```
+
+同时输出机器可读 `summary_card`：`summary`、`time_basis`、`logic_health`、`structure_position`、`confidence`、`coverage`、`data_status`、`risk_flags`、`next_actions`。
 
 Router 的 `next_actions` 使用 `view_evidence`、`retry_data` 或跳转目标 Skill；不得在 Router 中伪造专业分析或买卖点。

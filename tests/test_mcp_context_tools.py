@@ -515,7 +515,8 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_stock_timeline", return_value=mock_timeline), \
              patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
              patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
-             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector):
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "ok", "ladder_distribution": []}):
 
             res = SERVER.fetch_stock_diagnostic_context(
                 "300308", benchmark="CSIALL", sector="通信设备",
@@ -547,7 +548,9 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_stock_timeline", side_effect=RuntimeError("down")), \
              patch.object(SERVER, "fetch_longhubang_detail", return_value={"error": "down"}), \
              patch.object(SERVER, "fetch_index_kline", side_effect=RuntimeError("down")), \
-             patch.object(SERVER, "fetch_sector_kline", side_effect=RuntimeError("down")):
+             patch.object(SERVER, "fetch_sector_kline", side_effect=RuntimeError("down")), \
+             patch.object(SERVER, "fetch_sector_fund_flow", side_effect=RuntimeError("down")), \
+             patch.object(SERVER, "fetch_limit_up_ladder", side_effect=RuntimeError("down")):
 
             res = SERVER.fetch_stock_diagnostic_context("300308", sector="通信设备")
 
@@ -570,8 +573,8 @@ class MCPContextToolsTest(unittest.TestCase):
         self.assertFalse(SERVER._core_result_ready({"data_status": "ok", "error": "上游超时"}))
         self.assertFalse(SERVER._core_result_ready(None))
 
-    def test_preopen_partial_subsource_not_in_precise_payload(self):
-        """partial 子源即使携带看似完整的派生字段，也不得进入精确 payload。"""
+    def test_preopen_partial_sentiment_is_retained_but_flagged(self):
+        """partial 情绪保留用于定性（E4），但必须显式标 partial；天梯/广度仍按缺失处理。"""
         mock_idx = {
             "data_status": "ok", "indices": {"SHCI": {"close": 3950.0, "date": "2026-09-10"}},
         }
@@ -585,12 +588,14 @@ class MCPContextToolsTest(unittest.TestCase):
         self.assertEqual(res["data_status"], "partial")
         self.assertIs(res["core_data_available"], True)
         self.assertIn("indices", res["payload"])
-        for derived_key in ("sentiment", "ladder_summary", "breadth"):
+        self.assertIn("sentiment", res["payload"])
+        self.assertEqual(res["payload"]["sentiment"]["data_status"], "partial")
+        for derived_key in ("ladder_summary", "breadth"):
             self.assertNotIn(derived_key, res["payload"])
-        self.assertIn("sentiment", res["missing"])
+        self.assertIn("sentiment(partial)", res["missing"])
 
-    def test_close_review_all_partial_keeps_only_partial_fund(self):
-        """所有子源 partial 时：仅 partial 资金流保留用于定性，其余核心块仍按缺失处理。"""
+    def test_close_review_all_partial_keeps_partial_blocks(self):
+        """所有子源 partial 时：情绪与资金流保留用于定性，其余核心块仍按缺失处理。"""
         partial = {"data_status": "partial", "derived": "派生字段恒存在"}
         with patch.object(SERVER, "fetch_index_kline", return_value=partial), \
              patch.object(SERVER, "fetch_market_sentiment", return_value=partial), \
@@ -604,8 +609,10 @@ class MCPContextToolsTest(unittest.TestCase):
         self.assertEqual(res["data_status"], "partial")
         self.assertIs(res["core_data_available"], True)
         self.assertIn("top_fund_flow_sectors", res["payload"])
+        self.assertIn("sentiment", res["payload"])
         self.assertTrue(any(item.startswith("sector_fund_flow(partial)") for item in res["missing"]))
-        for key in ("indices", "sentiment", "breadth", "limit_up_ladder", "longhubang"):
+        self.assertIn("sentiment(partial)", res["missing"])
+        for key in ("indices", "breadth", "limit_up_ladder"):
             self.assertNotIn(key, res["payload"])
 
     def test_rotation_partial_subsource_not_in_precise_payload(self):

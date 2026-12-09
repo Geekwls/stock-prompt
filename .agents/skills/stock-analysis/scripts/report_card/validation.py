@@ -7,7 +7,7 @@ REQUIRED_FIELDS = {
     "prediction": {"title", "date", "time_basis", "regime", "sentiment_score", "position", "opportunity_score", "coverage", "data_status", "confidence", "probabilities", "top_sector", "evidence", "indices_full", "sectors_full", "chain_lines", "seat_lines", "trade_lines", "watchlist_full", "eval_summary", "risk_warning"},
     "daily": {"title", "date", "time_basis", "summary", "regime", "structure_position", "confidence", "coverage", "data_status", "risk_flags", "sentiment_total", "sentiment_raw_total", "shrinking_cap_applied", "sentiment_breakdown", "divergence", "extreme_loss", "position_budget", "mainline", "next_day_watchlist", "preopen_matrix", "data_audit"},
     "rotation": {"title", "date_range", "time_basis", "summary", "coverage", "data_status", "confidence", "sei_score", "volume_5d", "fund_flow", "institution_lines", "hotmoney_lines", "sei_breakdown", "chain_lines", "sentiment_5d", "zhongjun_anchor", "longtou_anchor", "watchlist"},
-    "stock": {"stock_name", "stock_code", "date", "price", "coverage", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"},
+    "stock": {"stock_name", "stock_code", "date", "time_basis", "price", "coverage", "data_status", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"},
 }
 
 # 收盘复盘次日候选池的条目必填字段；与 report-card-daily / handoff 的嵌套 schema 对齐。
@@ -395,6 +395,10 @@ def validate_report_data(report_type, data):
         raise ValueError("data_mode 只能为: full / reduced / event")
     if data["position_state"] not in {"watching", "holding_profit", "holding_loss", "unknown"}:
         raise ValueError("position_state 不符合允许枚举")
+    if not isinstance(data["time_basis"], str) or not data["time_basis"].strip():
+        raise ValueError("time_basis 必须是非空字符串（日期 + 星期 + 目标交易日）")
+    if data["data_status"] not in DAILY_DATA_STATUS:
+        raise ValueError("data_status 只能为: ok / partial / unavailable")
     if data["wyckoff_applicability"] not in {"applicable", "partial", "not_applicable"}:
         raise ValueError("wyckoff_applicability 不符合允许枚举")
     if data["composite_score_status"] not in {"calculated", "not_applicable"}:
@@ -443,6 +447,8 @@ def validate_report_data(report_type, data):
         raise ValueError("coverage 不得超过100%")
     if coverage_value < 70 and data["confidence_level"] != "数据不足":
         raise ValueError("coverage < 70% 时 confidence_level 必须为「数据不足」")
+    if coverage_value < 70 and data["data_status"] == "ok":
+        raise ValueError("coverage < 70% 时 data_status 必须为 partial 或 unavailable")
     if 70 <= coverage_value < 85 and data["confidence_level"] == "高":
         raise ValueError("coverage 70%–84% 时 confidence_level 最高为「中」")
     if not data["technical_layers_scored"] and data["composite_score_status"] == "calculated":

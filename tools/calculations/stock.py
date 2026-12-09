@@ -454,7 +454,11 @@ def calculate_relative_strength(
             direct_returns.get(f"sector_pct_{window}d") if direct_returns.get(f"sector_pct_{window}d") is not None else direct_returns.get(f"industry_pct_{window}d"),
         )
         if all(item is not None for item in direct):
-            window_returns = [float(item) for item in direct]
+            try:
+                window_returns = [float(item) for item in direct]
+            except (TypeError, ValueError):
+                missing.append(f"window_{window}(non_numeric)")
+                continue
         elif all(series is not None for series in (stock_close, benchmark_close, industry_close)):
             window_returns = [_window_return(series, window) for series in (stock_close, benchmark_close, industry_close)]
         else:
@@ -472,7 +476,7 @@ def calculate_relative_strength(
 
 
 def calculate_wyckoff_features(bars, lookback=20, input_snapshot_id=None):
-    if len(bars) < lookback:
+    if not isinstance(bars, (list, tuple)) or len(bars) < lookback:
         return result("N/A", "wyckoff-features-v1", input_snapshot_id, [f"bars>={lookback}"], "unavailable")
     sample = bars[-lookback:]
     highs = [float(item["high"]) for item in sample]
@@ -504,6 +508,17 @@ def calculate_price_position(price=None, ma20=None, ma50=None, atr14=None, struc
         return result("N/A", "price-position-v1", input_snapshot_id, ["price"], "unavailable")
     if price <= 0:
         return result("N/A", "price-position-v1", input_snapshot_id, ["price>0"], "unavailable")
+    converted = {}
+    for name, value in (("ma20", ma20), ("ma50", ma50), ("atr14", atr14), ("structure_level", structure_level)):
+        if value is None:
+            converted[name] = None
+            continue
+        try:
+            converted[name] = float(value)
+        except (TypeError, ValueError):
+            return result("N/A", "price-position-v1", input_snapshot_id, [name], "unavailable")
+    ma20, ma50 = converted["ma20"], converted["ma50"]
+    atr14, structure_level = converted["atr14"], converted["structure_level"]
     missing = []
     if ma20 is None or ma20 <= 0:
         missing.append("ma20")

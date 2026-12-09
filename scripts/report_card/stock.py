@@ -68,7 +68,13 @@ def render_stock_analysis_card(data=None, output_path="stock_analysis_card.png",
     draw_pill(draw, f"现价: ¥{price_str}", (W - 190, 40), bg_color="#eef2ff" if is_light else "#1e1b4b", text_color=PRIMARY, font=font_micro)
     draw_pill(draw, f"基准: {date_str}", (W - 350, 40), bg_color="#f8fafc" if is_light else "#1e293b", text_color=TEXT_MUTED, font=font_micro)
     draw_pill(draw, f"Coverage: {coverage_str}", (W - 500, 40), bg_color="#ecfdf5" if is_light else "#064e3b", text_color=COLOR_DOWN, font=font_micro)
-    draw.line([(60, 85), (W - 60, 85)], fill=BORDER_DIVIDER, width=1)
+    draw.text(
+        (60, 92),
+        f"时间基准：{data.get('time_basis', 'N/A')} ｜ 数据状态 {data.get('data_status', 'N/A')} "
+        f"｜ 置信度 {data.get('confidence_level', 'N/A')}",
+        fill=TEXT_MUTED, font=font_micro,
+    )
+    draw.line([(60, 112), (W - 60, 112)], fill=BORDER_DIVIDER, width=1)
 
     # 2. 分型与用户场景速览卡片
     top_metrics = [
@@ -86,7 +92,7 @@ def render_stock_analysis_card(data=None, output_path="stock_analysis_card.png",
         draw,
         top_metrics,
         width=W,
-        y=105,
+        y=120,
         bg_color=BG_SECTION,
         border_color=BORDER_LIGHT,
         muted_color=TEXT_MUTED,

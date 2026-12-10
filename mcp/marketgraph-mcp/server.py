@@ -3510,40 +3510,38 @@ def collect_sentiment_raw_inputs(
         missing.append("previous_sessions>=3")
 
     if today_turnover is not None and len(previous_dates) >= 3:
-        turnovers, failed, source_used = [], [], None
+        turnovers, failed, sources_used = [], [], []
         # 主源：直接取沪深指数日K成交额（2 次调用覆盖全部历史日），比逐日回补情绪包
         # （每日 6 个上游请求）轻得多，也避免并发突发触发东财限流。
-        for attempt in range(2):
+        mapping: Dict[str, float] = {}
+        for attempt in range(3):
             pair = _historical_turnovers_from_index(dates[-(len(previous_dates) + 1):])
             if pair:
-                mapping, source_used = pair
-                for item in previous_dates:
-                    value = mapping.get(item)
-                    if value is None:
-                        failed.append(item)
-                    else:
-                        turnovers.append(value)
+                mapping, primary_source = pair
+                sources_used.append(primary_source)
                 break
-            if attempt == 0:
-                time.sleep(0.6)
-        # 备源：主源整体不可用时，退化为逐日情绪包串行回补（单次重试）。
-        if not turnovers:
-            source_used = "get_market_sentiment(逐日)"
-            for item in previous_dates:
-                value = None
+            if attempt < 2:
+                time.sleep(0.6 * (attempt + 1))
+        # 备源：只补主源没拿到的那些日期（不是整体回退），逐日串行 + 单次重试。
+        for item in previous_dates:
+            value = mapping.get(item)
+            if value is None:
                 for attempt in range(2):
                     payload = fetch_market_sentiment(item)
                     if isinstance(payload, dict) and normalize_data_status(payload.get("data_status")) == "ok":
                         candidate = safe_float(payload.get("total_turnover_billion"), None)
                         if candidate is not None and candidate > 0:
                             value = candidate
+                            if "get_market_sentiment(逐日补缺)" not in sources_used:
+                                sources_used.append("get_market_sentiment(逐日补缺)")
                             break
                     if attempt == 0:
-                        time.sleep(0.4)
-                if value is None:
-                    failed.append(item)
-                    continue
-                turnovers.append(value)
+                        time.sleep(0.5)
+            if value is None:
+                failed.append(item)
+                continue
+            turnovers.append(value)
+        source_used = " + ".join(sources_used) if sources_used else None
         if len(turnovers) >= 3:
             deviation = calculate_volume_deviation(today_turnover, turnovers)
             if deviation.get("status") in {"complete", "partial"} and deviation.get("value") != "N/A":

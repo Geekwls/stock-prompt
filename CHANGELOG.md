@@ -10,7 +10,9 @@
     在真实数据上从未成功生成；
   - 新增 `collect_sentiment_raw_inputs`：`volume_dev` 由前 5 个交易日成交额回补推导——主源为沪深指数日K成交额
     （2 次调用覆盖全部历史日，`fetch_em_index_daily`），主源整体不可用时才退化为逐日情绪包串行回补（单次重试），
-    并在 `provenance` 记录实际来源与失败日期；实测并发 5 路情绪包会触发东财限流，故不采用并发回补；
+    并在 `provenance` 记录实际来源与失败日期；主源最多重试 3 次（0.6s/1.2s 退避），仍缺的日期再逐日补缺，
+    实测并发 5 路情绪包会触发东财限流，故全程串行；缺少 3 个以上样本时 `volume_dev` 保持 `None`，权重回落到 65%
+    并如实降级（不估算、不补零）；
     `promotion` 由今日与昨日连板天梯推导（`basis=count_proxy`），`premium` 因公开网关无批量接口保持 `null`
     并写入 `unavailable_reasons`；四项可得后权重 **80%**，越过精确评分门禁；
   - 证据包同时给出 `subscores`（复用 `calculate_sentiment_subscores`，MCP 与纯函数单一口径）与

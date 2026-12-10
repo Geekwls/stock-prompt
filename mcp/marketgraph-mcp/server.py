@@ -93,7 +93,11 @@ except ImportError:
         return pos
 
 try:
-    from tools.calculations.market import calculate_fake_positive_candle
+    from tools.calculations.market import (
+        calculate_fake_positive_candle,
+        calculate_promotion_rate,
+        calculate_volume_deviation,
+    )
 except ImportError:
     def calculate_fake_positive_candle(**kwargs):
         return {
@@ -101,6 +105,16 @@ except ImportError:
             "input_snapshot_id": "N/A", "missing": ["tools_module_unavailable"],
             "status": "unavailable",
         }
+
+    def calculate_promotion_rate(*args, **kwargs):
+        return {"value": "N/A", "formula_version": "promotion-rate-v1",
+                "input_snapshot_id": "N/A", "missing": ["tools_module_unavailable"],
+                "status": "unavailable"}
+
+    def calculate_volume_deviation(*args, **kwargs):
+        return {"value": "N/A", "formula_version": "volume-deviation-v1",
+                "input_snapshot_id": "N/A", "missing": ["tools_module_unavailable"],
+                "status": "unavailable"}
 
 if hasattr(sys.stdout, 'reconfigure'):
     sys.stdout.reconfigure(encoding='utf-8')
@@ -447,12 +461,15 @@ def fetch_index_daily_bars(ts_code: str, count: int) -> List[Dict[str, Any]]:
     return bars
 
 
-def fetch_index_kline(indices: Optional[List[str]] = None, count: int = 5) -> Dict[str, Any]:
+def fetch_index_kline(indices: Optional[List[str]] = None, count: int = 21) -> Dict[str, Any]:
     """
     获取核心指数 (上证指数/深证成指/创业板指/中证全指/沪深300) 最近 N 个交易日的收盘与逐日涨跌幅
     直供 sector-rotation 全窗口指数强弱判别、daily-review 大盘定调与 stock-analysis L4 宽基基准
     (count 支持 130, 覆盖 L4 的 120 日相对强度窗口),
     弥补个股K线网关无法解析指数代码 (000001 会被解析为平安银行) 的确定性缺口
+
+    默认 `count=21`：少于 21 根时 `atr14` / `ma20` 必然为 null，而 ATR14 是 Z_ATR 判档与
+    R1/S1 空间点位的必需输入。历史默认 5（6 根）导致盘中原子路径拿到全空的技术指标。
     """
     if not isinstance(count, int) or not 2 <= count <= 130:
         return {"error": "count 必须是 2 至 130 的整数", "data_status": "unavailable"}
@@ -1367,7 +1384,16 @@ def fetch_sector_limit_quality(sector: str, date_str: Optional[str] = None) -> D
     try:
         boards = fetch_industry_board_list()
     except Exception as exc:
-        return {"error": f"行业板块表不可用: {type(exc).__name__}", "data_status": "unavailable"}
+        return {
+            "error": f"行业板块表不可用: {type(exc).__name__}",
+            "data_status": "unavailable",
+            "sector_taxonomy_available": False,
+            "note": (
+                "封板质量依赖东财行业板块表做 hybk 归属；板块表不可用时无法按任何口径计算。"
+                "注意此时资金流可能已降级为 ths_industry 口径，两者板块名体系不兼容"
+                "（如 传媒↔文化传媒），不得用同花顺板块名反推东财封板质量，也不得用全市场炸板率替代"
+            ),
+        }
     if not sector_code:
         return _industry_board_rejection(f"无法解析板块: {clean} (仅支持行业板块中文名或 BK 代码)", boards)
     target = next((b for b in boards if b["code"] == sector_code or b["name"] == clean), None)
@@ -3391,6 +3417,211 @@ def _breadth_row(breadth: Any, target_date: Optional[str]) -> Optional[Dict[str,
     return None
 
 
+SENTIMENT_VOLUME_WINDOW = 5
+
+
+def _session_dates_ending_at(index_result: Any, anchor: str, need: int) -> List[str]:
+    """从上证指数日K取「以 anchor 结尾」的最近 need 个交易日（升序）。"""
+    # 兼容两种入参：fetch_index_kline 的完整信封 {"indices": {...}} 或已拆出的 indices 字典。
+    container = index_result if isinstance(index_result, dict) else {}
+    indices = container.get("indices") if isinstance(container.get("indices"), dict) else container
+    sh = (indices or {}).get("SHCI") or {}
+    dates = [normalize_date(day.get("date")) for day in (sh.get("days") or []) if isinstance(day, dict)]
+    dates = [item for item in dates if item]
+    if anchor not in dates:
+        return []
+    position = dates.index(anchor)
+    return dates[max(0, position - need + 1): position + 1]
+
+
+def _historical_turnovers_from_index(dates: List[str]) -> Optional[Tuple[Dict[str, float], str]]:
+    """用沪深指数日K成交额回补历史两市成交额（亿元）。任一市场不可用返回 None。
+
+    沪市取上证指数(1.000001)、深市取深证综指(0.399106)，与 `fetch_market_sentiment`
+    的历史成交额口径一致，避免同一指标两套来源。
+    """
+    wanted = [item for item in dates if item]
+    if len(wanted) < 2:
+        return None
+    lookback = len(wanted) + 3
+    try:
+        sh_rows = fetch_em_index_daily("1.000001", lookback)
+        sz_rows = fetch_em_index_daily("0.399106", lookback)
+    except Exception:
+        return None
+    sh_map = {row.get("date"): row.get("amount_yuan") for row in sh_rows if isinstance(row, dict)}
+    sz_map = {row.get("date"): row.get("amount_yuan") for row in sz_rows if isinstance(row, dict)}
+    mapping: Dict[str, float] = {}
+    for item in wanted:
+        sh_amount = safe_float(sh_map.get(item), None)
+        sz_amount = safe_float(sz_map.get(item), None)
+        if sh_amount is None or sz_amount is None:
+            continue
+        total = (sh_amount + sz_amount) / 100000000.0
+        if total > 0:
+            mapping[item] = total
+    if len(mapping) < 3:
+        return None
+    return mapping, "fetch_em_index_daily(沪深指数日K成交额)"
+
+
+def collect_sentiment_raw_inputs(
+    anchor_date: Optional[str],
+    session_dates: Optional[List[str]] = None,
+    *,
+    today_turnover: Optional[float] = None,
+    up_ratio: Optional[float] = None,
+    break_rate: Optional[float] = None,
+    ladder_today: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """凑齐 `calculate_sentiment_subscores` 所需的五项原始指标，能确定性推导的就推导。
+
+    背景：情绪五项分里「昨涨停溢价」「连板晋级率」「量能偏离」在公开网关都没有直接接口，
+    只拿到红盘率与炸板率时权重仅 45% < 70% 门禁，情绪总分与下游仓位预算/机会分会整条 N/A。
+
+    - `volume_dev`：当日成交额 vs 前 5 个交易日均量，用 `get_market_sentiment(date)` 历史回补；
+    - `promotion`：今日 2 板及以上家数 / 昨日涨停家数（计数近似，`basis=count_proxy`）；
+    - `premium`：需逐只昨日涨停股今日涨幅，公开网关没有批量接口，保持 `None` 并注明原因。
+
+    返回值只承载「可核验的原始指标与其来源」，不做评分；分项由 `calculate_sentiment_subscores`
+    统一映射，避免 MCP 与纯函数两套口径。
+    """
+    anchor = normalize_date(anchor_date)
+    missing: List[str] = []
+    provenance: Dict[str, Any] = {}
+    result: Dict[str, Any] = {
+        "anchor_date": anchor,
+        "up_ratio": up_ratio,
+        "break_rate": break_rate,
+        "volume_dev": None,
+        "promotion": None,
+        "premium": None,
+        "unavailable": [],
+        "unavailable_reasons": {},
+        "provenance": provenance,
+    }
+
+    dates = [normalize_date(item) for item in (session_dates or [])]
+    dates = [item for item in dates if item]
+    if anchor is None or not dates or dates[-1] != anchor:
+        missing.append("anchor_session_dates")
+    previous_dates = dates[:-1][-SENTIMENT_VOLUME_WINDOW:] if dates else []
+    if len(previous_dates) < 3:
+        missing.append("previous_sessions>=3")
+
+    if today_turnover is not None and len(previous_dates) >= 3:
+        turnovers, failed, source_used = [], [], None
+        # 主源：直接取沪深指数日K成交额（2 次调用覆盖全部历史日），比逐日回补情绪包
+        # （每日 6 个上游请求）轻得多，也避免并发突发触发东财限流。
+        for attempt in range(2):
+            pair = _historical_turnovers_from_index(dates[-(len(previous_dates) + 1):])
+            if pair:
+                mapping, source_used = pair
+                for item in previous_dates:
+                    value = mapping.get(item)
+                    if value is None:
+                        failed.append(item)
+                    else:
+                        turnovers.append(value)
+                break
+            if attempt == 0:
+                time.sleep(0.6)
+        # 备源：主源整体不可用时，退化为逐日情绪包串行回补（单次重试）。
+        if not turnovers:
+            source_used = "get_market_sentiment(逐日)"
+            for item in previous_dates:
+                value = None
+                for attempt in range(2):
+                    payload = fetch_market_sentiment(item)
+                    if isinstance(payload, dict) and normalize_data_status(payload.get("data_status")) == "ok":
+                        candidate = safe_float(payload.get("total_turnover_billion"), None)
+                        if candidate is not None and candidate > 0:
+                            value = candidate
+                            break
+                    if attempt == 0:
+                        time.sleep(0.4)
+                if value is None:
+                    failed.append(item)
+                    continue
+                turnovers.append(value)
+        if len(turnovers) >= 3:
+            deviation = calculate_volume_deviation(today_turnover, turnovers)
+            if deviation.get("status") in {"complete", "partial"} and deviation.get("value") != "N/A":
+                result["volume_dev"] = deviation["value"]
+                provenance["volume_dev"] = {
+                    "source": source_used or "未标注",
+                    "samples": previous_dates[-len(turnovers):],
+                    "average_turnover_billion": deviation.get("average"),
+                    "formula_version": deviation.get("formula_version"),
+                }
+            else:
+                missing.append("volume_dev")
+        else:
+            missing.append("volume_dev(history<3)")
+        if failed:
+            provenance["volume_dev_failed_dates"] = failed
+    else:
+        missing.append("volume_dev")
+
+    previous_ladder_date = previous_dates[-1] if previous_dates else None
+    if ladder_today and previous_ladder_date:
+        previous_ladder, exc = fetch_limit_up_ladder(previous_ladder_date), None
+        if exc is None and isinstance(previous_ladder, dict) and normalize_data_status(
+                previous_ladder.get("data_status")) == "ok":
+            promotion = calculate_promotion_rate(ladder_today.get("ladder_distribution"),
+                                                 previous_ladder.get("ladder_distribution"))
+            if promotion.get("status") in {"complete", "partial"} and promotion.get("value") != "N/A":
+                result["promotion"] = promotion["value"]
+                provenance["promotion"] = {
+                    "source": f"P3 get_limit_up_ladder({normalize_date(previous_ladder_date)} 与 {anchor})",
+                    "promoted": promotion.get("promoted"),
+                    "base": promotion.get("base"),
+                    "basis": promotion.get("basis"),
+                    "formula_version": promotion.get("formula_version"),
+                }
+            else:
+                missing.append("promotion")
+        else:
+            missing.append("promotion(ladder_history_unavailable)")
+    else:
+        missing.append("promotion")
+
+    result["unavailable"].append("premium")
+    result["unavailable_reasons"]["premium"] = (
+        "昨涨停溢价需逐只昨日涨停股今日涨幅，公开网关无批量接口；"
+        "不得用指数涨跌幅或板块涨幅替代，缺此项按权重归一化并披露覆盖率"
+    )
+    missing.append("premium")
+
+    try:
+        from tools.calculations.market import calculate_sentiment_subscores as _subscores
+
+        subscores = _subscores(
+            up_ratio=result["up_ratio"], premium=None,
+            promotion=result["promotion"], break_rate=result["break_rate"],
+            volume_dev=result["volume_dev"],
+        )
+        result["subscores"] = {
+            "status": subscores.get("status"),
+            "value": subscores.get("value"),
+            "missing": subscores.get("missing"),
+            "formula_version": subscores.get("formula_version"),
+        }
+        result["scored_weight"] = (subscores.get("value") or {}).get("scored_weight")
+    except Exception as exc:  # noqa: BLE001 计算模块缺失时降级，不阻断证据包
+        result["subscores"] = {"status": "unavailable", "detail": type(exc).__name__}
+        result["scored_weight"] = None
+
+    result["missing"] = sorted(set(missing))
+    result["data_status"] = "unavailable" if len(missing) >= 5 else ("partial" if missing else "ok")
+    result["note"] = (
+        "五项原始指标按「能核验才给」原则收集：volume_dev/promotion 为确定性推导，"
+        "premium 缺公开批量接口。把 up_ratio/break_rate/volume_dev/promotion 透传 "
+        "calculate_sentiment_subscores 即得分项；情绪总分仍需回灌撕裂扣分"
+    )
+    return result
+
+
 def fetch_close_review_context(
     date_str: Optional[str] = None,
     top_sectors_count: int = 5,
@@ -3530,6 +3761,27 @@ def fetch_close_review_context(
             payload["longhubang"] = lhb_res
     else:
         missing.append("longhubang")
+
+    # 情绪原始指标：把「有公开来源的」四项凑齐（量能偏离由 5 日成交额回补推导、晋级率由天梯推导），
+    # 否则只剩红盘率+炸板率 45% 权重，情绪总分与下游仓位预算/机会分会整条 N/A。
+    sentiment_block = payload.get("sentiment") or {}
+    breadth_block = payload.get("breadth") or {}
+    breadth_snapshot = breadth_block.get("latest_exact_snapshot") if isinstance(breadth_block, dict) else None
+    raw_anchor = data_date or requested
+    snapshot_date = normalize_date((breadth_snapshot or {}).get("date")) if isinstance(breadth_snapshot, dict) else None
+    session_dates = (
+        _session_dates_ending_at(payload.get("indices"), raw_anchor, SENTIMENT_VOLUME_WINDOW + 1)
+        if raw_anchor else []
+    )
+    payload["sentiment_raw_inputs"] = collect_sentiment_raw_inputs(
+        raw_anchor,
+        session_dates,
+        today_turnover=safe_float(sentiment_block.get("total_turnover_billion"), None),
+        up_ratio=(safe_float((breadth_snapshot or {}).get("red_rate"), None)
+                  if snapshot_date == raw_anchor else None),
+        break_rate=safe_float(str(sentiment_block.get("exact_break_rate", "")).rstrip("%"), None),
+        ladder_today=payload.get("limit_up_ladder"),
+    )
 
     # 阶段2：领涨主线（涨幅榜优先，Q 不可用时回退主力净流入榜）前 2 个板块的封板质量并发抓取
     gainers = payload.get("top_gainer_sectors") or []
@@ -4401,7 +4653,7 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
             return {"error": "days 必须是 1 至 10 的整数", "data_status": "unavailable"}
         if days > 1 and count > 12:
             return {"error": "days > 1 时 count 上限为 12 (控制上游请求数)", "data_status": "unavailable"}
-    if name == "get_index_kline" and arguments.get("count", 5) is not None and (not isinstance(arguments.get("count", 5), int) or not 2 <= arguments.get("count", 5) <= 130):
+    if name == "get_index_kline" and arguments.get("count", 21) is not None and (not isinstance(arguments.get("count", 21), int) or not 2 <= arguments.get("count", 21) <= 130):
         return {"error": "count 必须是 2 至 130 的整数", "data_status": "unavailable"}
     if name == "get_market_breadth" and arguments.get("days", 5) is not None and (not isinstance(arguments.get("days", 5), int) or not 2 <= arguments.get("days", 5) <= 10):
         return {"error": "days 必须是 2 至 10 的整数", "data_status": "unavailable"}
@@ -4458,7 +4710,7 @@ def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:
     elif name == "get_sector_limit_quality":
         return fetch_sector_limit_quality(arguments.get("sector", ""), arguments.get("date_str"))
     elif name == "get_index_kline":
-        return fetch_index_kline(arguments.get("indices"), arguments.get("count", 5))
+        return fetch_index_kline(arguments.get("indices"), arguments.get("count", 21))
     elif name == "get_market_breadth":
         return fetch_market_breadth(arguments.get("days", 5))
     elif name == "get_sector_fund_flow":

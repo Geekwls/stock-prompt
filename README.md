@@ -273,7 +273,7 @@ stock-prompt/
 | `get_stock_quote` | 实时价格、PE(TTM)、PB、总/流通市值、换手率、五档盘口、纯中文名自动联想 | 任意时段实时估值与微观盘口 |
 | `get_stock_kline` | 默认 750 日（3 年）前复权日 K 线，MA20/50/120/250/500、ATR14、Bias、周线共振（MA10/30、52周区间）、三层威科夫时空模型、量比分位；附 30 日精简 K 线（省 85% Token） | `stock-analysis` 数据模式裁定与中长期结构研判 |
 | `get_stock_timeline` | 当日 240 分钟分时全景、分时均价线 (VWAP)、盘中放量脉冲时刻 Top 3、9:25 集合竞价成交与开盘涨跌幅 | `market-prediction` 竞价承接力 / 盘中异动分析 |
-| `get_index_kline` | 核心指数（上证/深证/创业板/全指/沪深300）最近 N 日收盘、ATR14（盘前 Z_ATR 判档）、MA5/20/60 与 20 日高低点 | `market-prediction` 点位计算与相对强度基准 |
+| `get_index_kline` | 核心指数（上证/深证/创业板/全指/沪深300）最近 N 日收盘与 OHLC、ATR14（盘前 Z_ATR 判档）、MA5/20/60 与 20 日高低点（默认 `count=21`，不足则 ATR/MA20 为 null 并标注实际窗口） | `market-prediction` 点位计算与相对强度基准 |
 | `get_market_breadth` | 全市场上涨/平盘/下跌家数与红盘率（东财快照），历史日期以打板池与指数替代并明确标注精度 | `daily-review` 市场整体赚钱效应审计 |
 | `get_market_sentiment`| 两市总成交额、涨跌停池数量、炸板池数量、全市场精确真实炸板率、最高连板高度；支持历史日期回补 | 情绪周期量能与短线极值判定 |
 | `get_limit_up_ladder` | 今日或历史指定交易日连板天梯分布、各高度板代表龙头标的与所属行业 | 市场最高连板高度与短线情绪梯队拆解 |
@@ -284,7 +284,7 @@ stock-prompt/
 | `get_longhubang_detail`| 全市场日度龙虎榜总览或个股前 5 大买卖席位穿透（自动识别机构专用、外资北向与游资营业部） | 资金合力属性、机构净买入与游资溢价研判 |
 | `get_company_quality` | 核心财务指标（营收/净利同比、ROE、毛利率、负债率）、商誉占比、未来限售解禁日筛查；财务/解禁/资产负债三段独立容错，无记录显式说明而非整体不可用 | `stock-analysis` L8 公司基本面排雷与解禁雷达 |
 | `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数最近已完成交易日收盘/涨跌/ATR14/均线点位、两市量能与炸板率、连板梯队摘要与市场广度红盘率；情绪/天梯强制锚定 T-1 并输出 `requested_date` / `date_consistency`（统一标准化信封） | `market-prediction` 盘前全景推演 |
-| `get_close_review_context` | 收盘标准化上下文证据包：聚合收盘核心指数表现、全市场量能与真实炸板率、红盘率分布、主力资金流入前列板块及领涨板块封板质量（带缺失审计） | `daily-review` 收盘事实复盘 |
+| `get_close_review_context` | 收盘标准化上下文证据包：聚合收盘核心指数表现、全市场量能与真实炸板率、红盘率分布、主力资金流入前列板块及领涨板块封板质量（带缺失审计）；派生块含假阳线审计、撕裂入参与 `sentiment_raw_inputs`（情绪五项分原始指标，`volume_dev`/`promotion` 确定性推导） | `daily-review` 收盘事实复盘 |
 | `get_rotation_context` | 5 日轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准与全市场情绪序列（用于计算 SEI 与主线生命周期） | `sector-rotation` 资金迁移与主线研判 |
 | `get_stock_diagnostic_context` | 个股分型诊断证据包：聚合行情、财务、分时、席位与双基准，并预计算 `full / reduced / event` 数据模式、生态模型、威科夫适用性和持仓场景 | `stock-analysis` 八层诊断 |
 | `save_artifact` | 校验并不可变保存标准研究 Artifact；同一 `snapshot_id` 不允许覆盖 | 跨 Skill 交接与证据留痕 |

@@ -98,6 +98,80 @@ def calculate_sentiment_subscores(
     )
 
 
+def calculate_volume_deviation(current_turnover=None, previous_turnovers=None, window=5,
+                               input_snapshot_id=None):
+    """量能偏离：当日两市成交额相对前 N 个交易日均量的偏离百分比。
+
+    输入单位必须一致（亿元或元皆可，只做比率）。`previous_turnovers` 允许短于 `window`，
+    但至少需要 3 个有效样本，否则返回 `N/A`（小样本均量不足以定调放量/缩量）。
+    """
+    if current_turnover is None:
+        return result("N/A", "volume-deviation-v1", input_snapshot_id, ["current_turnover"], "unavailable")
+    try:
+        current = float(current_turnover)
+    except (TypeError, ValueError):
+        return result("N/A", "volume-deviation-v1", input_snapshot_id, ["numeric_current_turnover"], "unavailable")
+    if current <= 0:
+        return result("N/A", "volume-deviation-v1", input_snapshot_id, ["current_turnover>0"], "unavailable")
+    values = []
+    for item in previous_turnovers or []:
+        if item is None or isinstance(item, bool):
+            continue
+        try:
+            number = float(item)
+        except (TypeError, ValueError):
+            continue
+        if number > 0:
+            values.append(number)
+    values = values[-window:]
+    missing = []
+    if len(values) < 3:
+        missing.append("previous_turnovers>=3")
+    if missing:
+        return result("N/A", "volume-deviation-v1", input_snapshot_id, missing, "unavailable",
+                      samples=len(values))
+    average = sum(values) / len(values)
+    deviation = (current - average) / average * 100.0
+    return result(round(deviation, 4), "volume-deviation-v1", input_snapshot_id,
+                  current=round(current, 4), average=round(average, 4), samples=len(values),
+                  basis="volume_dev = (当日成交额 - 前 N 日均量) / 前 N 日均量 × 100")
+
+
+def calculate_promotion_rate(today_ladder=None, previous_ladder=None, input_snapshot_id=None):
+    """连板晋级率的计数近似：Σ今日(n+1 板) / Σ昨日(n 板)，n ≥ 1。
+
+    这是**计数口径近似**（不是逐只跟踪昨日涨停股），用于在只有天梯分布时给出可复算的
+    晋级率；报告必须标注 `basis=count_proxy`，不得表述为逐股晋级率。
+
+    兼容 MCP 的 `[{"height": "N 连板", "count": n}]` 与 `{层级: 家数}` 两种形状。
+    """
+    from .sector import normalize_ladder_distribution
+
+    if today_ladder is None or previous_ladder is None:
+        return result("N/A", "promotion-rate-v1", input_snapshot_id,
+                      [name for name, value in (("today_ladder", today_ladder),
+                                                 ("previous_ladder", previous_ladder)) if value is None],
+                      "unavailable")
+    try:
+        today = normalize_ladder_distribution(today_ladder)
+        previous = normalize_ladder_distribution(previous_ladder)
+    except (TypeError, ValueError) as exc:
+        return result("N/A", "promotion-rate-v1", input_snapshot_id, ["ladder_shape"], "unavailable",
+                      detail=str(exc))
+
+    promoted = sum(count for level, count in today.items() if level >= 2)
+    base = sum(count for level, count in previous.items() if level >= 1)
+    if base <= 0:
+        return result("N/A", "promotion-rate-v1", input_snapshot_id, ["previous_ladder>0"], "unavailable",
+                      promoted=promoted)
+    rate = promoted / base * 100.0
+    return result(round(rate, 4), "promotion-rate-v1", input_snapshot_id,
+                  promoted=promoted, base=base, basis="count_proxy",
+                  basis_note="Σ今日(n+1 板)/Σ昨日(n 板) 的计数近似，非逐只跟踪昨日涨停股",
+                  per_level={level: {"previous": previous.get(level, 0), "today": today.get(level + 1, 0)}
+                             for level in sorted(previous) if level >= 1})
+
+
 def calculate_market_sentiment_score(
         breadth_score=None, limit_score=None, ladder_score=None, blown_score=None,
         amount_score=None, shrinking_rise=False, amount_ratio=None,

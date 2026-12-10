@@ -15,7 +15,8 @@
    - 返回标准结构：`indices`（收盘、涨跌幅与 **OHLC**，窗口 `count=25`，含 `atr14` / `ma5` / `ma20` 与真实 20 日高低）、`sentiment`（两市量能与真实炸板率，并附 `extreme_loss_inputs`）、`breadth`（精确红盘率分布与中位数）、`top_fund_flow_sectors` / `top_gainer_sectors` / `top_outflow_sectors`、`limit_up_ladder`、`longhubang`、`mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`）、`mainline_sector_kline` / `capital_continuity_inputs`；
    - **partial 资金流**：东财抖动走同花顺兜底时 `sector_fund_flow_status=partial`，榜单仍保留用于定性分析，但不得作为精确评分输入；`sector_taxonomy` 会显式标注口径；
    - **封板质量门禁**：`mainline_limit_quality_status=ok` 且 `seal_quality_q` 非空才可用于机会分；`mainline_limit_quality_partial` / `mainline_limit_quality_no_q` 只作审计；`mainline_limit_quality_coverage` 披露采样/可用/失败；
-   - 派生确定性块：`index_candle_audit.SHCI`（假阳线与日内回落幅度）与 `divergence_inputs`（撕裂指数全部入参），直接透传纯函数，不要重新心算。
+   - 派生确定性块：`index_candle_audit.SHCI`（假阳线与日内回落幅度）、`divergence_inputs`（撕裂指数全部入参）与 `sentiment_raw_inputs`（情绪五项分原始指标 + `subscores` + `scored_weight`），直接透传纯函数，不要重新心算；
+   - `sentiment_raw_inputs` 中 `volume_dev` / `promotion` 为确定性推导（附 `provenance` 与失败日期），`premium` 恒为 `null` 并注明「无批量接口」，四项可得时权重 80% 可越过 70% 门禁。
    - **日期一致性门禁**：`date_str` 只对情绪 / 天梯 / 龙虎榜 / 板块封板质量生效；指数、广度、资金流网关无历史日期参数。请求日期与子块真实日期不一致或无法核验时，该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`。复盘更早历史日期时二八撕裂与资金延续审计不可执行，必须降级为定性结论。
 2. **多日资金延续性核验**：
    - 优先消费 `capital_continuity_inputs`：`amount_ratio` 取 `mainline_sector_kline.amount_ratio_1d`，`break_rate` 取板块炸板率，`trigger_count` 取 `touched_count`；**不得用净流入占比冒充成交额比**；
@@ -29,6 +30,8 @@
 
 | 计算目标 | 命令行调用入口 | 核心输入参数 |
 |---|---|---|
+| **量能偏离** | `python scripts/calculate.py calculate_volume_deviation --json '{"current_turnover": 13836.52, "previous_turnovers": [13838.05, 13839.41, 13840.19, 13840.78, 13842.29]}'` | 当日成交额 + 前 N 日均量（单位一致即可）；不足 3 个有效样本返回 `N/A` |
+| **连板晋级率（计数近似）** | `python scripts/calculate.py calculate_promotion_rate --json '{"today_ladder": [{"height": "2 连板", "count": 8}, {"height": "1 连板", "count": 41}], "previous_ladder": [{"height": "1 连板", "count": 40}]}'` | 今日与昨日天梯（列表或 `{层级: 家数}` 均可）；口径为 `Σ今日(n+1 板)/Σ昨日(n 板)`，输出 `basis=count_proxy`，不得表述为逐股晋级率 |
 | **情绪五项分映射（必经）** | `python scripts/calculate.py calculate_sentiment_subscores --json '{"up_ratio": 33.19, "premium": 2.4, "promotion": 55, "break_rate": 19.5, "volume_dev": -8}'` | 五项原始指标（%）；缺失项留 `null`，函数返回 `missing` 与 `scored_weight`，映射表见函数 `mapping` 字段 |
 | **假阳线与日内回落（必经）** | `python scripts/calculate.py calculate_fake_positive_candle --json '{"open_price": 3960, "high": 3975, "low": 3930, "close": 3940, "previous_close": 3932}'` | 指数 OHLC + 昨收；输出 `is_fake_positive` / `is_fake_positive_trap` / `intraday_pullback_pct`（占昨收百分比） |
 | **二八撕裂与假阳线审计** | `python scripts/calculate.py calculate_market_divergence_index --json '{"index_pct": 0.45, "breadth_ratio": 24.5, "median_pct": -1.8, "fake_positive_trap": true, "intraday_pullback_pct": 1.9}'` | `index_pct` / `breadth_ratio` / `median_pct` **必填**；假阳线证据优先用 `fake_positive_trap` + `intraday_pullback_pct`（历史别名 `high_low_spread` 同为百分比）。两者都缺时返回 `trap_unverified=true` 与 `status=partial` |

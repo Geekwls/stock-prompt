@@ -8,10 +8,10 @@
 
 | 指标项 | 统计值 | 说明 |
 |---|---|---|
-| **测试模块数** | 41 个测试模块 | 分布于 `tests/` 目录 |
-| **测试用例总数** | **520 个单元与集成测试** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
+| **测试模块数** | 42 个测试模块 | 分布于 `tests/` 目录 |
+| **测试用例总数** | **538 个单元与集成测试** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
 | **测试执行耗时** | ~20 秒 | 全量纯 Python 本地快速执行，无需外部网络依赖 |
-| **测试通过率** | **100% (520/520 OK)** | 零失败、零警告、零退化 |
+| **测试通过率** | **100% (538/538 OK)** | 零失败、零警告、零退化 |
 | **测试环境要求** | Python 3.10+ | 仅依赖标准库 `unittest` + 可选 `Pillow` (用于战报渲染校验) |
 
 ---
@@ -118,6 +118,7 @@
 |---|:---:|---|
 | [`test_agent_tool_events_e2e.py`](../tests/test_agent_tool_events_e2e.py) | 3 | 按钮驱动投研分析、证据查看与战报渲染端到端闭环 |
 | [`test_ui_event_router.py`](../tests/test_ui_event_router.py) | 10 | UI 事件分发路由、日内 5 大时序守卫（与 `trading_calendar.PHASE_WINDOWS` 同源）、确定性事件免 LLM 介入机制 |
+| [`test_sentiment_raw_inputs.py`](../tests/test_sentiment_raw_inputs.py) | 18 | 情绪原始指标聚合：量能偏离与连板晋级率（count_proxy）推导、`premium` 不可得披露、收盘证据包 `sentiment_raw_inputs` 接线与 80% 权重门禁 |
 | [`test_point_check_three_state.py`](../tests/test_point_check_three_state.py) | 6 | R1/S1 点位有效率三态判定（touched / not_touched / unverifiable）：缺预测点位或收盘 high/low 不计入分母，分母为空不得用 0% 冒充 |
 | [`test_install_skills.py`](../tests/test_install_skills.py) | 6 | 工作区捆绑脚本同步、全平台宿主安装器、dry-run 演练 |
 | [`test_update_manager.py`](../tests/test_update_manager.py) | 8 | 自动更新管理器：语义化版本比较、校验和比对、防路径遍历与静默缓存 |
@@ -154,7 +155,7 @@ python3 scripts/sync_skill_contracts.py --check
 # 门禁 3：版本与 MCP 清单一致性检查
 python3 scripts/check_version_parity.py
 
-# 门禁 4：运行全量单元测试（当前 520 项，实时数量以 CI 为准）
+# 门禁 4：运行全量单元测试（当前 538 项，实时数量以 CI 为准）
 python3 -m unittest discover -s tests -q
 
 # 门禁 5：系统健康诊断

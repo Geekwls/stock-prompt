@@ -68,8 +68,8 @@ AVAILABLE_TOOLS = [
                 },
                 "count": {
                     "type": "integer",
-                    "description": "交易日数量，默认 5；最大 130 (覆盖 L4 的 120 日相对强度窗口；count>=15 时输出 ATR14)",
-                    "default": 5,
+                    "description": "交易日数量，默认 21；最大 130 (覆盖 L4 的 120 日相对强度窗口；count>=15 时输出 ATR14，count>=20 时 MA20 与 20 日高低才有效)",
+                    "default": 21,
                     "minimum": 2,
                     "maximum": 130,
                 },

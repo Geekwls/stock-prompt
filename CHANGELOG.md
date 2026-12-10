@@ -1,5 +1,32 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.14] - 2026-12-10
+
+### 🔗 实盘验证驱动的数据供给修复：情绪原始指标、指数窗口与口径降级说明
+
+- **收盘证据包补 `sentiment_raw_inputs`（`mcp/marketgraph-mcp/server.py`）**：
+  - 2026-12-10 盘中实盘验证发现：只有红盘率与炸板率可得，情绪五项分权重仅 **45% < 70% 门禁**，
+    情绪总分恒为 `N/A` → 仓位预算无 `sentiment_total` → SKILL 要求必须输出的《次日实战全局仓位总控预算卡》
+    在真实数据上从未成功生成；
+  - 新增 `collect_sentiment_raw_inputs`：`volume_dev` 由前 5 个交易日成交额回补推导——主源为沪深指数日K成交额
+    （2 次调用覆盖全部历史日，`fetch_em_index_daily`），主源整体不可用时才退化为逐日情绪包串行回补（单次重试），
+    并在 `provenance` 记录实际来源与失败日期；实测并发 5 路情绪包会触发东财限流，故不采用并发回补；
+    `promotion` 由今日与昨日连板天梯推导（`basis=count_proxy`），`premium` 因公开网关无批量接口保持 `null`
+    并写入 `unavailable_reasons`；四项可得后权重 **80%**，越过精确评分门禁；
+  - 证据包同时给出 `subscores`（复用 `calculate_sentiment_subscores`，MCP 与纯函数单一口径）与
+    `provenance`（样本日期、失败日期、公式版本），`data_status` 随可得项数降级。
+- **新增两个确定性纯函数（`tools/calculations/market.py`）**：
+  - `calculate_volume_deviation`：当日成交额相对前 N 日均量偏离，不足 3 个有效样本返回 `N/A`；
+  - `calculate_promotion_rate`：`Σ今日(n+1 板)/Σ昨日(n 板)` 计数近似，输出 `basis=count_proxy` 与
+    `basis_note`，明确「非逐只跟踪昨日涨停股」，不得表述为逐股晋级率。
+- **指数默认窗口 5 → 21（`fetch_index_kline`）**：默认 6 根 K 线时 `atr14`/`ma20` 必然为 null，
+  盘中原子路径拿到全空技术指标、日内 R1/S1 不可用；现默认 21 根，Schema 默认值与描述同步。
+- **板块封板质量降级说明（`fetch_sector_limit_quality`）**：东财板块表不可用时返回
+  `sector_taxonomy_available=false` 与说明——资金流可能已降级为 `ths_industry` 口径，两者板块名体系不兼容，
+  不得用同花顺板块名反推东财封板质量，也不得用全市场炸板率替代。
+- **测试与文档**：新增 `tests/test_sentiment_raw_inputs.py`（18 项）；daily-review SKILL / 配方 / 公共契约
+  明确原始指标来源与 80% 权重口径；README MCP 表格同步；全量 538 项测试全绿（42 模块），版本 8.1.14。
+
 ## [v8.1.13] - 2026-12-10
 
 ### 🧾 审计收口：概率口径去歧、点位有效率三态化与推演交接门禁

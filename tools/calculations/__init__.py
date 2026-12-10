@@ -12,10 +12,12 @@ from .market import (
     calculate_market_regime,
     calculate_market_sentiment_score,
     calculate_opportunity_score,
+    calculate_promotion_rate,
     calculate_price_range,
     calculate_sentiment_opportunity_score,
     calculate_sentiment_subscores,
     calculate_tactical_position_budget,
+    calculate_volume_deviation,
     filter_intraday_impulse,
     reconcile_watchlist_triggers,
 )

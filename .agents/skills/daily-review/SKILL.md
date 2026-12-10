@@ -57,9 +57,10 @@ description: >-
 
 ### 1. 全市场情绪总分与二八撕裂审计
 $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) + \text{连板晋级率}(20) + \text{炸板率得分}(20) + \text{两市成交量能}(15)$$
+- **原始指标来源**：优先直接消费证据包 `sentiment_raw_inputs`（`up_ratio` / `break_rate` / `volume_dev` / `promotion` / `premium` 及其 `provenance`）。其中 `volume_dev` 由前 5 个交易日成交额回补推导、`promotion` 由今日与昨日连板天梯推导（`basis=count_proxy`）；`premium`（昨涨停溢价）需逐只昨日涨停股今日涨幅，公开网关无批量接口，恒为 `null` 且 `unavailable_reasons` 注明原因——**不得用指数涨跌幅或板块涨幅替代**。
 - **分项映射必须走纯函数**：先调用 `calculate_sentiment_subscores(up_ratio, premium, promotion, break_rate, volume_dev)` 得到五个 0–100 分项（映射表固化在函数内，报告不得自行发明分档），再调用 `calculate_market_sentiment_score(...)`。映射口径：
   - `breadth_score` = 红盘率；`limit_score` = 50 + 昨涨停溢价超额% × 10；`ladder_score` = 晋级率 / 80 × 100；`blown_score` = 100 − 全市场炸板率% × 2；`amount_score` = 50 + 量能偏离% × 2.5。
-  - 昨涨停溢价与连板晋级率在公开网关没有直接接口：取不到就留 `None`（分项缺失会拉低 `scored_weight`，覆盖率 <70% 时总分直接 `N/A`），**严禁估算**。
+  - 四项可得时权重 = 25+20+20+15 = 80%（越过 70% 精确评分门禁）；若 `volume_dev` 或 `promotion` 也缺失，权重跌回 45%，情绪总分必须为 `N/A` 并把「不可用」如实写进首屏与数据审计，**严禁估算或补零**。
 - **缩量封顶**：缩量上涨情绪总分强制封顶 60 分；
 - **二八撕裂与假阳线审计 (`calculate_market_divergence_index`)**：
   - 入参 `index_pct` / `breadth_ratio` / `median_pct` **必填**（缺任一即 `N/A`）；优先直接透传证据包的 `divergence_inputs`。

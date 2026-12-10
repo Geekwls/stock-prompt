@@ -98,6 +98,7 @@ try:
         calculate_promotion_rate,
         calculate_volume_deviation,
     )
+    from tools.calculations.sector import calculate_sei_inputs
 except ImportError:
     def calculate_fake_positive_candle(**kwargs):
         return {
@@ -113,6 +114,11 @@ except ImportError:
 
     def calculate_volume_deviation(*args, **kwargs):
         return {"value": "N/A", "formula_version": "volume-deviation-v1",
+                "input_snapshot_id": "N/A", "missing": ["tools_module_unavailable"],
+                "status": "unavailable"}
+
+    def calculate_sei_inputs(*args, **kwargs):
+        return {"value": "N/A", "formula_version": "sei-inputs-v1",
                 "input_snapshot_id": "N/A", "missing": ["tools_module_unavailable"],
                 "status": "unavailable"}
 
@@ -4187,6 +4193,44 @@ def fetch_rotation_context(
     else:
         missing.append("dominant_sectors_kline")
 
+    # SEI 输入供给：顶背离占比与断板率可从证据包/天梯推导，板块炸板率取主线板块封板质量；
+    # 成交额占比与逐日量价无公开批量来源，按契约显式标注不可得（不得估算）。
+    if payload.get("dominant_sectors_kline"):
+        index_days = ((payload.get("index_trend") or {}).get("SHCI") or {}).get("days") or []
+        prev_session = normalize_date(index_days[-2].get("date")) if len(index_days) >= 2 else None
+        inflow_names = [str(item.get("name")) for item in
+                        ((payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or [])[:2]
+                        if item.get("name")]
+        sei_tasks: Dict[str, Callable[[], Any]] = {
+            "ladder_today": lambda: fetch_limit_up_ladder(None),
+        }
+        if prev_session:
+            sei_tasks["ladder_prev"] = lambda: fetch_limit_up_ladder(prev_session)
+        for name in inflow_names:
+            sei_tasks[f"quality:{name}"] = (lambda n=name: fetch_sector_limit_quality(n))
+        sei_res = _run_parallel_tasks(sei_tasks, max_workers=4)
+        ladder_today, _ = sei_res.get("ladder_today", (None, None))
+        ladder_prev, _ = sei_res.get("ladder_prev", (None, None))
+        promotion_value = None
+        if _core_result_ready(ladder_today) and _core_result_ready(ladder_prev):
+            promotion = calculate_promotion_rate(ladder_today.get("ladder_distribution"),
+                                                 ladder_prev.get("ladder_distribution"))
+            if promotion.get("status") in {"complete", "partial"} and promotion.get("value") != "N/A":
+                promotion_value = promotion["value"]
+        break_rates = []
+        for name in inflow_names:
+            quality, _ = sei_res.get(f"quality:{name}", (None, None))
+            if _core_result_ready(quality) and quality.get("sector_break_rate"):
+                break_rates.append(quality.get("sector_break_rate"))
+        flows = ((payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or []) + \
+                ((payload.get("sector_fund_flows") or {}).get("top_outflow_sectors") or [])
+        payload["sei_inputs"] = calculate_sei_inputs(
+            dominant_sectors=(payload.get("dominant_sectors_kline") or {}).get("sectors"),
+            sector_flows=flows,
+            promotion=promotion_value,
+            sector_break_rates=break_rates,
+        )
+
     # 覆盖率审计：日权重覆盖 + 分块覆盖 + 主线块覆盖 + 量化评分门槛
     planned_sections = ("sector_fund_flows", "index_trend", "breadth_trend", "dominant_sectors_kline")
     available_sections = [name for name in planned_sections if name in payload]
@@ -4953,7 +4997,12 @@ if __name__ == "__main__":
         elif tool_name == "get_rotation_context":
             out = fetch_rotation_context()
         elif tool_name == "get_stock_diagnostic_context":
-            out = fetch_stock_diagnostic_context(target_symbol)
+            # 本地调试必须能复现 full 模式：benchmark / sector 都要透传，否则永远只能拿到 reduced
+            out = fetch_stock_diagnostic_context(
+                target_symbol,
+                sys.argv[4] if len(sys.argv) > 4 and sys.argv[4] else "CSIALL",
+                sys.argv[5] if len(sys.argv) > 5 and sys.argv[5] else None,
+            )
         else:
             out = {"error": "未知工具"}
         print(json.dumps(out, ensure_ascii=False, indent=2))

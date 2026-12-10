@@ -46,6 +46,7 @@ from .sector import (
     calculate_sector_cannibalization,
     calculate_sector_exhaustion,
     calculate_sector_ranking,
+    calculate_sei_inputs,
     map_capital_seesaw_matrix,
     map_exhaustion_to_lifecycle,
     normalize_ladder_distribution,

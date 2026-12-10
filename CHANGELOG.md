@@ -1,5 +1,24 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.15] - 2026-12-10
+
+### 🔍 sector-rotation / stock-analysis 深度审计：SEI 输入供给与调试入口修复
+
+- **轮动证据包补 `sei_inputs`（`mcp/marketgraph-mcp/server.py` + `tools/calculations/sector.py`）**：
+  - 审计发现主线衰竭指数 (SEI) 客观推导需要 6 项输入，而 `get_rotation_context` 原先**一项都不提供**，
+    `calculate_sector_exhaustion(auto_derive=True)` 恒为 `N/A`，报告只能凭主观打分；
+  - 新增 `calculate_sei_inputs`：确定性推导 `divergence_ratio`（主线 5 日涨幅符号与主力净流入符号相反的比例）、
+    `relay_failed_ratio`（1 − 连板晋级率，`count_proxy`）、`break_rate`（取样板块炸板率均值），
+    并附 `provenance`；`sector_turnover_share` / `new_high_shrink_days` / `low_position_spillover`
+    因无公开批量来源保持 `null` 并写入 `unavailable_reasons`；
+  - 输出 `sei_computable` 与 `degradation`：`capital_spillover` 依赖成交额占比，缺失时**只能输出定性衰竭等级
+    与已得子项，不得输出精确 SEI 分数**；轮动证据包同步抓取今日/昨日天梯与主线板块封板质量用于推导。
+- **MCP 本地调试入口修复（`--test get_stock_diagnostic_context`）**：原先只传 symbol，丢弃 `benchmark` 与
+  `sector`，导致本地永远只能复现 `reduced` 模式；现透传，可直接复现 `full` 模式（实测 300308 + 通信设备）。
+- **文档**：sector-rotation SKILL 明确 SEI 输入来源与降级口径、`intraday_incomplete` 实际位于
+  `coverage_audit`；配方新增 `calculate_sei_inputs` 行；公共契约补充 SEI 输入供给条款。
+- **测试**：新增 `tests/test_sei_inputs.py`（7 项），全量 545 项测试全绿（43 模块），版本 8.1.15。
+
 ## [v8.1.14] - 2026-12-10
 
 ### 🔗 实盘验证驱动的数据供给修复：情绪原始指标、指数窗口与口径降级说明

@@ -1,0 +1,148 @@
+"""主线衰竭指数 (SEI) 的输入供给：能推导的推导，缺来源的显式标注。
+
+背景：SEI 客观推导需要 6 项输入，而轮动证据包原先一项都不提供，导致
+`calculate_sector_exhaustion(auto_derive=True)` 恒为 `N/A`，报告只能凭主观打分。
+本模块锁定可确定性推导的三项及其降级口径。
+"""
+
+import importlib.util
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from tools.calculations.sector import calculate_sei_inputs
+
+
+SERVER_PATH = Path(__file__).resolve().parents[1] / "mcp" / "marketgraph-mcp" / "server.py"
+SPEC = importlib.util.spec_from_file_location("marketgraph_server_sei", SERVER_PATH)
+SERVER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(SERVER)
+
+DOMINANT = [
+    {"name": "半导体", "recent_5d_return": "+6.20%"},
+    {"name": "通信设备", "recent_5d_return": "+2.10%"},
+    {"name": "医药生物", "recent_5d_return": "-3.40%"},
+]
+FLOWS = [
+    {"name": "半导体", "net_inflow_billion": "+12.00 亿"},
+    {"name": "通信设备", "net_inflow_billion": "-3.00 亿"},
+    {"name": "医药生物", "net_inflow_billion": "+2.00 亿"},
+]
+
+
+class SeiInputsTest(unittest.TestCase):
+    def test_derives_divergence_relay_and_break_rate(self):
+        res = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=22.64,
+            sector_break_rates=["25.0%", "40.0%"], market_total_amount_yi=15000.0,
+        )
+        self.assertEqual(res["status"], "partial")
+        values = res["value"]["values"]
+        # 通信设备(涨/流出) 与 医药生物(跌/流入) 背离，共 3 个可比较样本
+        self.assertAlmostEqual(values["divergence_ratio"], 2 / 3, places=4)
+        self.assertAlmostEqual(values["relay_failed_ratio"], 1 - 22.64 / 100, places=4)
+        self.assertAlmostEqual(values["break_rate"], 0.325, places=4)
+        self.assertIsNone(values["sector_turnover_share"])
+
+    def test_unavailable_inputs_are_declared_not_estimated(self):
+        res = calculate_sei_inputs(dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=50.0)
+        payload = res["value"]
+        self.assertEqual(sorted(payload["unavailable"]),
+                         ["low_position_spillover", "new_high_shrink_days", "sector_turnover_share"])
+        for name in payload["unavailable"]:
+            self.assertTrue(payload["unavailable_reasons"][name])
+        self.assertIsNone(payload["values"]["new_high_shrink_days"])
+        self.assertIsNone(payload["values"]["low_position_spillover"])
+
+    def test_exact_sei_is_never_claimed_when_turnover_share_missing(self):
+        res = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=22.64,
+            sector_break_rates=["25.0%"],
+        )
+        self.assertFalse(res["value"]["sei_computable"])
+        self.assertIn("不得输出精确 SEI", res["value"]["degradation"])
+
+    def test_divergence_needs_two_comparable_sectors(self):
+        res = calculate_sei_inputs(
+            dominant_sectors=[{"name": "半导体", "recent_5d_return": "+6.2%"}],
+            sector_flows=[{"name": "半导体", "net_inflow_billion": "-1.0 亿"}],
+            promotion=50.0,
+        )
+        self.assertIsNone(res["value"]["values"]["divergence_ratio"])
+        self.assertIn("divergence_ratio(samples<2)", res["missing"])
+
+    def test_missing_inputs_return_na(self):
+        self.assertEqual(calculate_sei_inputs()["status"], "unavailable")
+
+    def test_handles_plain_numbers_and_missing_flow_fields(self):
+        res = calculate_sei_inputs(
+            dominant_sectors=[{"name": "A", "recent_5d_return": 5.0},
+                              {"name": "B", "recent_5d_return": -2.0}],
+            sector_flows=[{"name": "A", "net_inflow_billion": -3.0},
+                          {"name": "B", "net_inflow_billion": "+1.0 亿"}],
+            promotion="40%", sector_break_rates=[30],
+        )
+        values = res["value"]["values"]
+        self.assertEqual(values["divergence_ratio"], 1.0)
+        self.assertAlmostEqual(values["relay_failed_ratio"], 0.6, places=4)
+        self.assertAlmostEqual(values["break_rate"], 0.3, places=4)
+
+
+class RotationContextSeiWiringTest(unittest.TestCase):
+    def setUp(self):
+        SERVER.CACHE_STORE.clear()
+
+    def tearDown(self):
+        SERVER.CACHE_STORE.clear()
+
+    def test_rotation_payload_carries_sei_inputs(self):
+        fund = {"data_status": "ok", "date": "2026-12-10", "sector_taxonomy": "eastmoney_industry",
+                "top_inflow_sectors": [{"name": "半导体", "code": "BK1036", "net_inflow_billion": "+12.00 亿"},
+                                       {"name": "通信设备", "code": "BK0448", "net_inflow_billion": "-3.00 亿"}],
+                "top_outflow_sectors": [{"name": "医药生物", "code": "BK0465", "net_outflow_billion": "+2.00 亿"}]}
+        index_payload = {"data_status": "ok", "indices": {"SHCI": {
+            "days": [{"date": f"2026-12-{day:02d}", "close": 3600 + day, "change_pct": "+0.2%"}
+                     for day in (3, 4, 7, 8, 9, 10)]}}}
+        breadth = {"data_status": "ok",
+                   "latest_exact_snapshot": {"date": "2026-12-10", "red_rate": "78.4%"},
+                   "days_window": [{"date": f"2026-12-{day:02d}", "red_rate": "60%",
+                                    "breadth_precision": "exact"} for day in (3, 4, 7, 8, 9, 10)]}
+
+        def sector_kline(sector, count=130):
+            returns = {"半导体": "+6.20%", "通信设备": "-2.10%", "医药生物": "-3.40%"}
+            return {"data_status": "ok", "sector_name": sector, "sector_code": "BK0000",
+                    "valid_bars": 120, "recent_5d_return": returns.get(sector, "+1.0%"),
+                    "recent_20d_return": "+12.40%", "recent_60d_return": "+25.10%",
+                    "ma5": 1010.0, "ma10": 990.0, "ma20": 960.0, "ma60": 900.0,
+                    "latest_close": 1030.0, "avg_amount_5d_billion": 480.0}
+
+        today = [{"height": "4 连板", "count": 1}, {"height": "2 连板", "count": 8},
+                 {"height": "1 连板", "count": 41}]
+        previous = [{"height": "4 连板", "count": 1}, {"height": "2 连板", "count": 8},
+                    {"height": "1 连板", "count": 40}]
+
+        with patch.object(SERVER, "fetch_sector_fund_flow", return_value=fund), \
+             patch.object(SERVER, "fetch_index_kline", return_value=index_payload), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=breadth), \
+             patch.object(SERVER, "fetch_sector_kline", side_effect=sector_kline), \
+             patch.object(SERVER, "fetch_limit_up_ladder",
+                          side_effect=lambda date_str=None: {"data_status": "ok", "date": "20261210",
+                                                             "ladder_distribution": today}
+                          if date_str in (None, "20261210") else {"data_status": "ok", "date": "20261209",
+                                                                  "ladder_distribution": previous}), \
+             patch.object(SERVER, "fetch_sector_limit_quality",
+                          side_effect=lambda sector, date_str=None: {"data_status": "ok", "date": "20261210",
+                                                                     "sector": sector,
+                                                                     "sector_break_rate": "25.00%"}):
+            res = SERVER.fetch_rotation_context(days=5, sector_count=10)
+
+        self.assertIn("sei_inputs", res["payload"])
+        sei = res["payload"]["sei_inputs"]["value"]
+        self.assertIsNotNone(sei["values"]["relay_failed_ratio"])
+        self.assertIsNotNone(sei["values"]["break_rate"])
+        self.assertFalse(sei["sei_computable"])
+        self.assertIn("sector_turnover_share", sei["unavailable"])
+
+
+if __name__ == "__main__":
+    unittest.main()

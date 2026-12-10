@@ -119,6 +119,129 @@ def _ratio(value, name):
     return num / 100.0 if num > 1.0 else num
 
 
+def _pct(value):
+    """把 '+6.20%' / 6.2 / '12.0 亿' 之类解析为 float；无法解析返回 None。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace("%", "").replace("亿", "").replace("+", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
+SEI_UNAVAILABLE_REASONS = {
+    "new_high_shrink_days": "需主线板块逐日创新高与缩量序列；轮动证据包只提供 5/20/60 日区间涨幅与均线，无逐日量价",
+    "sector_turnover_share": "板块当日成交额无公开批量接口（资金流只给净流入额），用 5 日均额与单日两市成交额相比会跨口径",
+    "low_position_spillover": "低位扩散比率需全市场板块分位与个股位置分布，公开网关不提供",
+}
+
+
+def calculate_sei_inputs(
+    dominant_sectors=None,
+    sector_flows=None,
+    promotion=None,
+    sector_break_rates=None,
+    market_total_amount_yi=None,
+    input_snapshot_id=None,
+):
+    """汇总主线衰竭指数 (SEI) 客观推导所需的 6 项输入，能确定性推导的推导，其余显式标注缺失。
+
+    SEI 客观模式需要：缩量创新高天数、顶背离占比、断板率、炸板率、板块成交额占比、低位扩散比率。
+    当前公开网关只能确定性给出前三项中的两项与板块炸板率：
+
+    - `divergence_ratio`：主线板块 5 日涨幅符号与主力净流入符号相反的比例（0–1）；
+    - `relay_failed_ratio`：断板率 = 1 − 连板晋级率（0–1）；
+    - `break_rate`：取样板块炸板率均值（0–1）；
+    - `sector_turnover_share` / `new_high_shrink_days` / `low_position_spillover`：见
+      `SEI_UNAVAILABLE_REASONS`，保持 `None` 并披露，**不得估算**。
+
+    注意：`calculate_sector_exhaustion` 要求三个子项齐全，因此本函数在
+    `sector_turnover_share` 缺失时仍会给出 `sei_computable=false`——报告只能输出定性衰竭等级
+    与已得子项，不得输出精确 SEI 分数。
+    """
+    if dominant_sectors is None and sector_flows is None and promotion is None and sector_break_rates is None:
+        return result("N/A", "sei-inputs-v1", input_snapshot_id,
+                      ["dominant_sectors", "sector_flows", "promotion", "sector_break_rates"], "unavailable")
+
+    values = {}
+    provenance = {}
+    missing = []
+
+    # 1) 顶背离占比：涨幅符号 vs 资金流符号相反
+    divergence_ratio = None
+    flows = [item for item in (sector_flows or []) if isinstance(item, dict)]
+    flow_map = {}
+    for item in flows:
+        name = item.get("name") or item.get("sector_name")
+        amount = _pct(item.get("net_inflow_billion") or item.get("net_inflow") or item.get("net_outflow_billion"))
+        if name and amount is not None:
+            flow_map[str(name)] = amount
+    compared, diverged = 0, 0
+    for item in (dominant_sectors or []):
+        if not isinstance(item, dict):
+            continue
+        name = str(item.get("name") or "")
+        ret = _pct(item.get("recent_5d_return"))
+        flow = flow_map.get(name)
+        if ret is None or flow is None:
+            continue
+        compared += 1
+        if (ret > 0) != (flow > 0):
+            diverged += 1
+    if compared >= 2:
+        divergence_ratio = diverged / compared
+        provenance["divergence_ratio"] = {"compared_sectors": compared, "diverged": diverged,
+                                          "basis": "5 日涨幅符号与主力净流入符号相反的比例"}
+    else:
+        missing.append("divergence_ratio(samples<2)")
+
+    # 2) 断板率 = 1 - 晋级率
+    relay_failed_ratio = None
+    promo = _pct(promotion)
+    if promo is not None:
+        relay_failed_ratio = round(max(0.0, min(1.0, 1 - promo / 100.0)), 4)
+        provenance["relay_failed_ratio"] = {"promotion_pct": promo, "basis": "1 - 连板晋级率(count_proxy)"}
+    else:
+        missing.append("relay_failed_ratio")
+
+    # 3) 板块炸板率均值
+    break_rate = None
+    rates = [value for value in (_pct(item) for item in (sector_break_rates or [])) if value is not None]
+    if rates:
+        break_rate = round(sum(rates) / len(rates) / 100.0, 4)
+        provenance["break_rate"] = {"samples": len(rates), "basis": "取样板块炸板率(%)均值"}
+    else:
+        missing.append("break_rate")
+
+    values.update({
+        "divergence_ratio": divergence_ratio,
+        "relay_failed_ratio": relay_failed_ratio,
+        "break_rate": break_rate,
+        "sector_turnover_share": None,
+        "new_high_shrink_days": None,
+        "low_position_spillover": None,
+    })
+    unavailable = sorted(SEI_UNAVAILABLE_REASONS)
+    payload = {
+        "values": values,
+        "unavailable": unavailable,
+        "unavailable_reasons": dict(SEI_UNAVAILABLE_REASONS),
+        "provenance": provenance,
+        "market_total_amount_yi": market_total_amount_yi,
+        # 成交额占比缺失 => capital_spillover 子项不可得 => 精确 SEI 不可计算
+        "sei_computable": all(values[name] is not None for name in
+                              ("divergence_ratio", "relay_failed_ratio", "break_rate", "sector_turnover_share")),
+        "degradation": "SEI 三子项中 capital_spillover 依赖板块成交额占比，缺失时只能输出定性衰竭等级与已得子项，不得输出精确 SEI 分数",
+        "formula_version": "sei-inputs-v1",
+    }
+    status = "complete" if payload["sei_computable"] else "partial"
+    return result(payload, "sei-inputs-v1", input_snapshot_id, missing, status,
+                  sei_computable=payload["sei_computable"])
+
+
 def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, capital_spillover=None,
                                 input_snapshot_id=None, price_divergence=None, capital_overflow=None,
                                 new_high_shrink_days=None, divergence_ratio=None,

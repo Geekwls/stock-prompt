@@ -2306,7 +2306,8 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
 
     try:
         # 全量翻页聚合: 行业板块 total 已超单页 100 上限, 不翻页会截断流出榜尾部
-        data = fetch_industry_board_rows("f12,f14,f2,f3,f62,f184,f204,f205", fid="f62")
+        # f6=成交额(元)、f5=成交量(手)：板块当日成交额是 SEI 的 sector_turnover_share 唯一同日口径来源。
+        data = fetch_industry_board_rows("f12,f14,f2,f3,f5,f6,f62,f184,f204,f205", fid="f62")
         if not data:
             return {"error": "未获取到行业资金流数据"}
 
@@ -2314,6 +2315,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
         for item in data:
             net_inflow_yuan = safe_float(item.get("f62"), 0.0)
             net_inflow_billion = round(net_inflow_yuan / 100000000.0, 2)
+            turnover_yuan = safe_float(item.get("f6"), None)
             sectors.append({
                 "code": item.get("f12"),
                 "name": item.get("f14"),
@@ -2321,6 +2323,8 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                 "change_val": safe_float(item.get("f3"), 0.0),
                 "net_inflow_billion": net_inflow_billion,
                 "net_inflow_ratio": f"{safe_float(item.get('f184'), 0.0):+.2f}%",
+                # 板块当日成交额（亿元）：上游无该字段时为 None，下游按缺失处理，不得用净流入额替代
+                "turnover_billion": None if turnover_yuan is None else round(turnover_yuan / 100000000.0, 2),
                 "top_stock_name": item.get("f204", "--"),
                 "top_stock_code": item.get("f205", "--"),
             })
@@ -2346,6 +2350,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                     "change_pct": s["change_pct"],
                     "net_inflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
                     "inflow_ratio": s["net_inflow_ratio"],
+                    "turnover_billion": s["turnover_billion"],
                     "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
                 }
                 for i, s in enumerate(top_inflows)
@@ -2367,6 +2372,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                     "name": s["name"],
                     "change_pct": s["change_pct"],
                     "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
+                    "turnover_billion": s["turnover_billion"],
                     "leader": f"{s['top_stock_name']}({s['top_stock_code']})",
                 }
                 for i, s in enumerate(top_gainers)
@@ -3440,6 +3446,19 @@ def _session_dates_ending_at(index_result: Any, anchor: str, need: int) -> List[
     return dates[max(0, position - need + 1): position + 1]
 
 
+def _amount_billion(value: Optional[Any]) -> Optional[float]:
+    """把板块成交额解析为亿元：兼容 2295.74 / "2295.74 亿" / "+12.00 亿" / "0.00"。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, (int, float)):
+        return float(value)
+    text = str(value).strip().replace(",", "").replace("亿", "").replace("+", "").replace("%", "").strip()
+    try:
+        return float(text)
+    except ValueError:
+        return None
+
+
 def _historical_turnovers_from_index(dates: List[str]) -> Optional[Tuple[Dict[str, float], str]]:
     """用沪深指数日K成交额回补历史两市成交额（亿元）。任一市场不可用返回 None。
 
@@ -3611,7 +3630,11 @@ def collect_sentiment_raw_inputs(
             "missing": subscores.get("missing"),
             "formula_version": subscores.get("formula_version"),
         }
-        result["scored_weight"] = (subscores.get("value") or {}).get("scored_weight")
+        # value 在全部缺失时是字符串 "N/A"，必须先判类型，否则 .get 会抛 AttributeError
+        # 并把本来正确的结果覆盖成 detail=AttributeError。
+        subscores_value = subscores.get("value")
+        result["scored_weight"] = (subscores_value.get("scored_weight")
+                                   if isinstance(subscores_value, dict) else None)
     except Exception as exc:  # noqa: BLE001 计算模块缺失时降级，不阻断证据包
         result["subscores"] = {"status": "unavailable", "detail": type(exc).__name__}
         result["scored_weight"] = None
@@ -4203,6 +4226,8 @@ def fetch_rotation_context(
                         if item.get("name")]
         sei_tasks: Dict[str, Callable[[], Any]] = {
             "ladder_today": lambda: fetch_limit_up_ladder(None),
+            # 当日两市成交额：与板块当日成交额同为当日口径，供 sector_turnover_share 使用
+            "market_sentiment": lambda: fetch_market_sentiment(None),
         }
         if prev_session:
             sei_tasks["ladder_prev"] = lambda: fetch_limit_up_ladder(prev_session)
@@ -4224,12 +4249,29 @@ def fetch_rotation_context(
                 break_rates.append(quality.get("sector_break_rate"))
         flows = ((payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or []) + \
                 ((payload.get("sector_fund_flows") or {}).get("top_outflow_sectors") or [])
+        market_sentiment, _ = sei_res.get("market_sentiment", (None, None))
+        market_amount = (safe_float(market_sentiment.get("total_turnover_billion"), None)
+                         if _core_result_ready(market_sentiment) else None)
+        # 主线成交额：优先取涨幅榜/资金流榜首板块的当日成交额（f6 链路），缺失即 None
+        inflow_ranked = (payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or []
+        leader_turnover = next((_amount_billion(item.get("turnover_billion")) for item in inflow_ranked
+                                if _amount_billion(item.get("turnover_billion")) is not None), None)
         payload["sei_inputs"] = calculate_sei_inputs(
             dominant_sectors=(payload.get("dominant_sectors_kline") or {}).get("sectors"),
             sector_flows=flows,
             promotion=promotion_value,
             sector_break_rates=break_rates,
+            leader_turnover_yi=leader_turnover,
+            market_total_amount_yi=market_amount,
         )
+        payload["sei_inputs_source"] = {
+            "leader_turnover_billion": leader_turnover,
+            "market_total_amount_billion": market_amount,
+            "sector_taxonomy": (payload.get("sector_fund_flows") or {}).get("sector_taxonomy"),
+            "note": ("板块成交额：东财口径取板块列表 f6 字段；同花顺兜底口径为主动买+主动卖合计。"
+                     "两者同为当日口径，可与当日两市成交额相比，但板块名体系不同（sector_taxonomy 已标注），"
+                     "跨口径不可直接对比板块之间；上游不返回成交额时保持缺失，不得用净流入额或 5 日均额替代"),
+        }
 
     # 覆盖率审计：日权重覆盖 + 分块覆盖 + 主线块覆盖 + 量化评分门槛
     planned_sections = ("sector_fund_flows", "index_trend", "breadth_trend", "dominant_sectors_kline")

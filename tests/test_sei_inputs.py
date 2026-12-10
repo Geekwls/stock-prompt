@@ -47,20 +47,55 @@ class SeiInputsTest(unittest.TestCase):
     def test_unavailable_inputs_are_declared_not_estimated(self):
         res = calculate_sei_inputs(dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=50.0)
         payload = res["value"]
-        self.assertEqual(sorted(payload["unavailable"]),
+        self.assertEqual(payload["unavailable"],
                          ["low_position_spillover", "new_high_shrink_days", "sector_turnover_share"])
         for name in payload["unavailable"]:
             self.assertTrue(payload["unavailable_reasons"][name])
         self.assertIsNone(payload["values"]["new_high_shrink_days"])
         self.assertIsNone(payload["values"]["low_position_spillover"])
+        # 本例只给 promotion：可推导 35/100（顶背离 20 + 断板率 15）
+        self.assertEqual(payload["derivable_points"], 35)
 
-    def test_exact_sei_is_never_claimed_when_turnover_share_missing(self):
+    def test_turnover_share_uses_same_day_caliber(self):
+        res = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=22.64,
+            sector_break_rates=["25.0%"], leader_turnover_yi=480.0, market_total_amount_yi=15000.0,
+        )
+        values = res["value"]["values"]
+        self.assertAlmostEqual(values["sector_turnover_share"], 480.0 / 15000.0 * 100, places=4)
+        self.assertEqual(res["value"]["unavailable"],
+                         ["low_position_spillover", "new_high_shrink_days"])
+        self.assertEqual(res["value"]["derivable_points"], 70)
+        self.assertIn("同为当日口径", res["value"]["provenance"]["sector_turnover_share"]["basis"])
+
+    def test_turnover_share_requires_both_sides(self):
+        only_market = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=50.0,
+            market_total_amount_yi=15000.0,
+        )
+        self.assertIsNone(only_market["value"]["values"]["sector_turnover_share"])
+        self.assertIn("sector_turnover_share", only_market["missing"])
+        only_sector = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=50.0, leader_turnover_yi=480.0,
+        )
+        self.assertIsNone(only_sector["value"]["values"]["sector_turnover_share"])
+
+    def test_exact_sei_is_never_claimed_while_two_inputs_missing(self):
         res = calculate_sei_inputs(
             dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=22.64,
             sector_break_rates=["25.0%"],
         )
         self.assertFalse(res["value"]["sei_computable"])
-        self.assertIn("不得输出精确 SEI", res["value"]["degradation"])
+        self.assertIn("不得用可推导子项冒充完整 SEI", res["value"]["degradation"])
+
+    def test_exact_sei_never_claimed_even_with_turnover_share(self):
+        """成交额占比补齐后仍缺缩量创新高与低位扩散，SEI 依旧不可计算。"""
+        res = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=22.64,
+            sector_break_rates=["25.0%"], leader_turnover_yi=480.0, market_total_amount_yi=15000.0,
+        )
+        self.assertFalse(res["value"]["sei_computable"])
+        self.assertEqual(res["value"]["derivable_points"], 70)
 
     def test_divergence_needs_two_comparable_sectors(self):
         res = calculate_sei_inputs(
@@ -97,8 +132,10 @@ class RotationContextSeiWiringTest(unittest.TestCase):
 
     def test_rotation_payload_carries_sei_inputs(self):
         fund = {"data_status": "ok", "date": "2026-12-10", "sector_taxonomy": "eastmoney_industry",
-                "top_inflow_sectors": [{"name": "半导体", "code": "BK1036", "net_inflow_billion": "+12.00 亿"},
-                                       {"name": "通信设备", "code": "BK0448", "net_inflow_billion": "-3.00 亿"}],
+                "top_inflow_sectors": [{"name": "半导体", "code": "BK1036", "net_inflow_billion": "+12.00 亿",
+                                        "turnover_billion": 480.0},
+                                       {"name": "通信设备", "code": "BK0448", "net_inflow_billion": "-3.00 亿",
+                                        "turnover_billion": 210.0}],
                 "top_outflow_sectors": [{"name": "医药生物", "code": "BK0465", "net_outflow_billion": "+2.00 亿"}]}
         index_payload = {"data_status": "ok", "indices": {"SHCI": {
             "days": [{"date": f"2026-12-{day:02d}", "close": 3600 + day, "change_pct": "+0.2%"}
@@ -133,7 +170,9 @@ class RotationContextSeiWiringTest(unittest.TestCase):
              patch.object(SERVER, "fetch_sector_limit_quality",
                           side_effect=lambda sector, date_str=None: {"data_status": "ok", "date": "20261210",
                                                                      "sector": sector,
-                                                                     "sector_break_rate": "25.00%"}):
+                                                                     "sector_break_rate": "25.00%"}), \
+             patch.object(SERVER, "fetch_market_sentiment",
+                          return_value={"data_status": "ok", "total_turnover_billion": 15000.0}):
             res = SERVER.fetch_rotation_context(days=5, sector_count=10)
 
         self.assertIn("sei_inputs", res["payload"])
@@ -141,7 +180,11 @@ class RotationContextSeiWiringTest(unittest.TestCase):
         self.assertIsNotNone(sei["values"]["relay_failed_ratio"])
         self.assertIsNotNone(sei["values"]["break_rate"])
         self.assertFalse(sei["sei_computable"])
-        self.assertIn("sector_turnover_share", sei["unavailable"])
+        # 证据包已带板块当日成交额与两市成交额，成交额占比可推导
+        self.assertIsNotNone(sei["values"]["sector_turnover_share"])
+        self.assertEqual(sei["derivable_points"], 70)
+        self.assertNotIn("sector_turnover_share", sei["unavailable"])
+        self.assertEqual(res["payload"]["sei_inputs_source"]["leader_turnover_billion"], 480.0)
 
 
 if __name__ == "__main__":

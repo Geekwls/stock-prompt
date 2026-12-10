@@ -145,6 +145,7 @@ def calculate_sei_inputs(
     promotion=None,
     sector_break_rates=None,
     market_total_amount_yi=None,
+    leader_turnover_yi=None,
     input_snapshot_id=None,
 ):
     """汇总主线衰竭指数 (SEI) 客观推导所需的 6 项输入，能确定性推导的推导，其余显式标注缺失。
@@ -155,8 +156,9 @@ def calculate_sei_inputs(
     - `divergence_ratio`：主线板块 5 日涨幅符号与主力净流入符号相反的比例（0–1）；
     - `relay_failed_ratio`：断板率 = 1 − 连板晋级率（0–1）；
     - `break_rate`：取样板块炸板率均值（0–1）；
-    - `sector_turnover_share` / `new_high_shrink_days` / `low_position_spillover`：见
-      `SEI_UNAVAILABLE_REASONS`，保持 `None` 并披露，**不得估算**。
+    - `sector_turnover_share`：主线板块当日成交额 / 当日两市成交额（同为当日口径）；两者任一缺失
+      即保持 `None`，**不得用 5 日均额或净流入额替代**；
+    - `new_high_shrink_days` / `low_position_spillover`：见 `SEI_UNAVAILABLE_REASONS`，保持 `None` 并披露。
 
     注意：`calculate_sector_exhaustion` 要求三个子项齐全，因此本函数在
     `sector_turnover_share` 缺失时仍会给出 `sei_computable=false`——报告只能输出定性衰竭等级
@@ -216,25 +218,55 @@ def calculate_sei_inputs(
     else:
         missing.append("break_rate")
 
+    # 4) 板块成交额占比：必须同为当日口径（板块当日成交额 / 当日两市成交额）
+    sector_turnover_share = None
+    leader_amount = _pct(leader_turnover_yi)
+    market_amount = _pct(market_total_amount_yi)
+    if leader_amount is not None and market_amount is not None and market_amount > 0:
+        sector_turnover_share = round(leader_amount / market_amount * 100.0, 4)
+        provenance["sector_turnover_share"] = {
+            "leader_turnover_yi": leader_amount, "market_total_amount_yi": market_amount,
+            "basis": "主线板块当日成交额 / 当日两市成交额 × 100（同为当日口径）",
+        }
+    else:
+        missing.append("sector_turnover_share")
+
     values.update({
         "divergence_ratio": divergence_ratio,
         "relay_failed_ratio": relay_failed_ratio,
         "break_rate": break_rate,
-        "sector_turnover_share": None,
+        "sector_turnover_share": sector_turnover_share,
         "new_high_shrink_days": None,
         "low_position_spillover": None,
     })
-    unavailable = sorted(SEI_UNAVAILABLE_REASONS)
+    # 只列「本函数确实没拿到」的项；成交额占比在拿到同日口径后不再属于不可得
+    unavailable = sorted(name for name in SEI_UNAVAILABLE_REASONS if values.get(name) is None)
+    if values["sector_turnover_share"] is not None:
+        provenance.setdefault("sector_turnover_share", {})
     payload = {
         "values": values,
         "unavailable": unavailable,
         "unavailable_reasons": dict(SEI_UNAVAILABLE_REASONS),
         "provenance": provenance,
         "market_total_amount_yi": market_total_amount_yi,
-        # 成交额占比缺失 => capital_spillover 子项不可得 => 精确 SEI 不可计算
+        # 严格口径：六项原始指标齐全才算「可计算 SEI」
         "sei_computable": all(values[name] is not None for name in
-                              ("divergence_ratio", "relay_failed_ratio", "break_rate", "sector_turnover_share")),
-        "degradation": "SEI 三子项中 capital_spillover 依赖板块成交额占比，缺失时只能输出定性衰竭等级与已得子项，不得输出精确 SEI 分数",
+                              ("new_high_shrink_days", "divergence_ratio", "relay_failed_ratio",
+                               "break_rate", "sector_turnover_share", "low_position_spillover")),
+        # 子项可推导覆盖度（满分 100）：量价背离 40（缩量 20 + 顶背离 20）、接力风险 30、资金溢出 30
+        "derivable_points": (
+            (20 if values["divergence_ratio"] is not None else 0)
+            + (0 if values["new_high_shrink_days"] is None else 20)
+            + (15 if values["relay_failed_ratio"] is not None else 0)
+            + (15 if values["break_rate"] is not None else 0)
+            + (20 if values["sector_turnover_share"] is not None else 0)
+            + (10 if values["low_position_spillover"] is not None else 0)
+        ),
+        "degradation": (
+            "SEI 为 0–100 精确分，六项原始指标齐全才允许输出；"
+            "缺失时只能输出定性衰竭等级与「可推导子项得分/满分」，"
+            "并注明缺口（如缩量创新高 20 分、低位扩散 10 分不可得），不得用可推导子项冒充完整 SEI"
+        ),
         "formula_version": "sei-inputs-v1",
     }
     status = "complete" if payload["sei_computable"] else "partial"

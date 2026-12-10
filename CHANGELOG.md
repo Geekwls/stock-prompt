@@ -1,5 +1,31 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.16] - 2026-12-10
+
+### 🧩 SEI 最后一公里：板块成交额占比与「可推导子项」披露
+
+- **板块当日成交额接入 (`fetch_sector_fund_flow`)**：请求字段补 `f5` / `f6`，板块条目与资金流榜单
+  新增 `turnover_billion`（亿元）。上游不返回 `f6` 时为 `None` 并按缺失处理，
+  **不得用净流入额或 5 日均额替代**（后者属跨口径）。
+- **`sector_turnover_share` 可推导 (`calculate_sei_inputs`)**：新增 `leader_turnover_yi` /
+  `market_total_amount_yi`，按「主线板块当日成交额 ÷ 当日两市成交额」计算，并将口径写入 `provenance`
+  （同为当日口径）。轮动证据包同步抓取当日两市成交额并记录 `sei_inputs_source`。
+- **新增 `derivable_points`（可推导子项得分）**：满分 100（量价背离 40 / 接力风险 30 / 资金溢出 30），
+  当前公开源下通常可达 70/100（缺缩量创新高 20 + 低位扩散 10）。`sei_computable` 仍按「六项齐全」
+  严格判定，`degradation` 明确「不得用可推导子项冒充完整 SEI」。
+- **`unavailable` 改为按实际缺口动态生成**：拿到成交额占比后该项不再列为缺失（此前静态列全三项，
+  会把已推导项误报为不可得）。
+- **README 新增「数据边界」章节**：显式列出昨涨停溢价、股权质押双比例、大面家数、缩量创新高天数、
+  低位扩散占比、板块当日成交额与席位身份这 7 类公开网关盲区，说明其影响的结论与替代口径，
+  避免被误判为 bug。
+- **修复 `collect_sentiment_raw_inputs` 的 `scored_weight` 提取 bug**：全部指标缺失时 `subscores.value`
+  为字符串 `"N/A"`，`.get()` 抛 `AttributeError` 并被外层 `except` 覆盖成 `detail=AttributeError`，
+  掩盖了真实的分项结果（v8.1.14 引入）。现按类型判断，全缺失时如实返回 `unavailable` + `scored_weight=null`。
+- **测试网络护栏**：`tests/__init__.py` 拦截非本机 socket 连接，任何遗漏 mock 的用例会立即报错而不是
+  静默降级为 `None`（此前轮动用例在跑真实接口，全量耗时 40s → 护栏后 23s）。
+- **测试**：`tests/test_sei_inputs.py` 扩至 10 项（成交额占比同日口径、单边缺失、可推导分覆盖），
+  `tests/test_sentiment_raw_inputs.py` 补 `N/A` 提取回归用例，全量 549 项测试全绿（43 模块），版本 8.1.16。
+
 ## [v8.1.15] - 2026-12-10
 
 ### 🔍 sector-rotation / stock-analysis 深度审计：SEI 输入供给与调试入口修复

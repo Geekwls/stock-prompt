@@ -143,6 +143,13 @@ class CollectSentimentRawInputsTest(unittest.TestCase):
         self.assertIsNone(raw["volume_dev"])
         self.assertIn("anchor_session_dates", raw["missing"])
 
+    def test_all_missing_inputs_report_real_subscores_not_attribute_error(self):
+        """全部缺失时 value 为 "N/A" 字符串，不得因 .get 抛 AttributeError 掩盖真实结果。"""
+        raw = SERVER.collect_sentiment_raw_inputs(None, [], today_turnover=100.0)
+        self.assertEqual(raw["subscores"]["status"], "unavailable")
+        self.assertNotIn("detail", raw["subscores"])
+        self.assertIsNone(raw["scored_weight"])
+
     def test_history_shortage_keeps_volume_dev_missing(self):
         with patch.object(SERVER, "_historical_turnovers_from_index", return_value=None), \
              patch.object(SERVER, "fetch_market_sentiment", side_effect=self._sentiment):

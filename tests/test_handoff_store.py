@@ -142,6 +142,23 @@ class HandoffStoreTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "不是 A 股交易日"):
             STORE.prepare_handoff(weekend, "8.1.6")
 
+    def test_prediction_write_also_requires_review_delta(self):
+        item = payload(report_type="prediction")
+        item.pop("review_delta")
+        # 读取路径保持宽松
+        self.assertEqual(STORE.validate_handoff(item), [])
+        with self.assertRaisesRegex(ValueError, "review_delta"):
+            STORE.prepare_handoff(item, "8.1.13")
+        allowed = STORE.prepare_handoff(payload(report_type="prediction"), "8.1.13")
+        self.assertEqual(allowed["report_type"], "prediction")
+
+    def test_rotation_and_stock_do_not_require_review_delta(self):
+        for report_type in ("rotation", "stock"):
+            item = payload(report_type=report_type)
+            item.pop("review_delta")
+            prepared = STORE.prepare_handoff(item, "8.1.13")
+            self.assertEqual(prepared["report_type"], report_type)
+
     def test_optional_handoff_status_is_validated(self):
         item = payload() | {"status": "partial"}
         self.assertEqual(STORE.validate_handoff(item), [])

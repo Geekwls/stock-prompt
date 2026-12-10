@@ -62,6 +62,11 @@ class AgentToolEventE2E(unittest.TestCase):
             self.assertTrue(metrics["direction_hit"])
             self.assertAlmostEqual(metrics["brier_score"], 0.19)
             self.assertEqual(metrics["brier_scale"], "normalized_0_1")
+            # 点位有效率三态：缺收盘 high/low 时必须是 unverifiable，而不是「未触及」
+            self.assertIn("point_checks", metrics)
+            self.assertIn("point_checks_summary", metrics)
+            summary = metrics["point_checks_summary"]
+            self.assertEqual(summary["verified"] + summary["unverifiable"], 2)
 
             rendered = execute_ui_event(
                 event("render_report", {

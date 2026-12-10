@@ -1,5 +1,31 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.13] - 2026-12-10
+
+### 🧾 审计收口：概率口径去歧、点位有效率三态化与推演交接门禁
+
+- **利好透支审计去掉了无消费方的标量似然加成 (`tools/calculations/market.py`)**：
+  - `assess_catalyst_exhaustion` 升到 `catalyst-exhaustion-v3`，不再输出 `bayesian_adjustment`
+    （`up_likelihood_bonus` / `up_likelihood_penalty` / `neutral_bias`）。标量加成没有到
+    `{up, side, down}` 三态乘子的可复算换算口径，历史上也没有任何消费方，只会诱发模型自行
+    换算造成概率口径漂移；
+  - 改输出 `suggested_action`（`avoid_chasing` / `follow_opportunity` / `wait_for_confirmation`）
+    与 `probability_adjustment: null` + `probability_adjustment_note`，明确「概率调整须在
+    `calculate_bayesian_posterior` 的 `likelihoods` 中显式给出三态乘子」。
+- **R1/S1 点位有效率三态化 (`tools/agent_tools.py`)**：
+  - 新增 `point_checks`（`r1` / `s1` 各自的 `status` / `level` / `observed`）与
+    `point_checks_summary`（`verified` / `unverifiable` / `touched` / `hit_rate`）；
+  - 缺预测点位或收盘 `high`/`low` 时判 `unverifiable`，**不计入有效率分母**；分母为空时
+    `hit_rate` 为 `null` 而非 `0%`。历史实现把「无法核验」算成「未触及」，系统性低估点位有效率；
+  - 兼容字段 `r1_touched` / `s1_touched` 保留，取值改为 `True` / `False` / `None`；
+    评估公式版本升至 `prediction-evaluation-v2`。
+- **盘前推演交接同样强制 `review_delta` (`scripts/handoff_store.py`)**：
+  - `REVIEW_DELTA_REQUIRED_TYPES = {daily, prediction}`：盘前推演最需要声明「较上次变化」
+    （昨日收盘结论与触发器的确认/证伪）；`rotation` / `stock` 仍不强制，读取路径保持宽松；
+  - market-prediction SKILL 交接模板补 `review_delta`，配方同步「不输出概率加成」的口径。
+- **契约与文档**：公共契约明确点位有效率三态定义与 `review_delta` 强制范围；新增
+  `tests/test_point_check_three_state.py`，并补催化剂透支、推演交接门禁用例，全量 520 项测试全绿。
+
 ## [v8.1.12] - 2026-12-09
 
 ### 🧭 跨 Skill 一致性收口：Router、时间基准、partial 策略与 Handoff 门禁

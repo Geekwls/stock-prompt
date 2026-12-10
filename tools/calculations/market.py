@@ -537,10 +537,15 @@ def assess_catalyst_exhaustion(
     审计隔夜突发/重磅利好的一致性透支与利好出尽高开低走风险。
 
     四项核心证据（`catalyst_level` / `yesterday_gain` / `expected_gap` /
-    `consecutive_up_days`）均为必填。历史版本用 0/1 默认值，空调用会命中
-    `low` 分支并输出 +0.2 看涨似然加成，等于在无证据时给出「底部首发、可跟进」。
-    现缺任一即 `N/A`，不输出任何 `bayesian_adjustment`。
+    `consecutive_up_days`）均为必填，缺任一即 `N/A`。历史版本用 0/1 默认值，
+    空调用会命中 `low` 分支并输出 +0.2 看涨似然加成，等于在无证据时给出
+    「底部首发、可跟进」。
     `cumulative_gain` 可选；缺失时仅不参与 high 判定，不得由默认 0 反向抬高结论。
+
+    自 catalyst-exhaustion-v3 起不再输出 `bayesian_adjustment` 标量似然加成：
+    `calculate_bayesian_posterior` 需要 `{up, side, down}` 三态乘子，标量 bonus/penalty
+    没有可复算的换算口径，历史上无任何消费方，只会诱发模型自行换算造成概率口径漂移。
+    本函数只输出定性风险与 `suggested_action`；概率调整须在似然表中显式给出三态乘子。
     """
     required = {
         "catalyst_level": catalyst_level,
@@ -550,14 +555,14 @@ def assess_catalyst_exhaustion(
     }
     missing = [name for name, value in required.items() if value is None]
     if missing:
-        return result("N/A", "catalyst-exhaustion-v2", input_snapshot_id, missing, "unavailable")
+        return result("N/A", "catalyst-exhaustion-v3", input_snapshot_id, missing, "unavailable")
     try:
         yest_gain = float(yesterday_gain)
         exp_gap = float(expected_gap)
         up_days = int(consecutive_up_days)
         cum_gain = float(cumulative_gain) if cumulative_gain is not None else 0.0
     except (TypeError, ValueError):
-        return result("N/A", "catalyst-exhaustion-v2", input_snapshot_id, ["numeric_parameters"], "unavailable")
+        return result("N/A", "catalyst-exhaustion-v3", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
     cat_lvl = str(catalyst_level).lower()
 
@@ -575,28 +580,37 @@ def assess_catalyst_exhaustion(
         fade_warning = True
         fade_probability = 75.0
         advice = "利好全网发酵且前期已有显著获利盘，大幅高开极易遭遇潜伏盘兑现砸盘，严禁开盘追高，防冲高回落大阴线。"
-        adjustment = {"up_likelihood_penalty": 0.4, "suggested_action": "avoid_chasing"}
+        suggested_action = "avoid_chasing"
     elif is_low_exhaustion:
         risk = "low"
         fade_warning = False
         fade_probability = 20.0
         advice = "利好属于底部首发催化，潜伏盘较少，支持竞价超预期或分时站稳均线后积极跟进。"
-        adjustment = {"up_likelihood_bonus": 0.2, "suggested_action": "follow_opportunity"}
+        suggested_action = "follow_opportunity"
     else:
         risk = "medium"
         fade_warning = False
         fade_probability = 45.0
         advice = "利好存在一定预期差，但需观察开盘后5分钟分时均线承接，确认非脉冲后方可介入。"
-        adjustment = {"neutral_bias": 1.0, "suggested_action": "wait_for_confirmation"}
+        suggested_action = "wait_for_confirmation"
 
     value = {
         "exhaustion_risk": risk,
         "fade_warning": fade_warning,
         "fade_probability": fade_probability,
         "tactical_advice": advice,
-        "bayesian_adjustment": adjustment,
+        "suggested_action": suggested_action,
+        # 不输出标量似然加成：`calculate_bayesian_posterior` 需要 {up, side, down} 三态乘子，
+        # 标量 bonus/penalty 没有可复算的换算口径，历史产出无消费方、易被模型自行换算导致
+        # 概率口径漂移。概率调整必须在证据簇似然表中显式给出三态乘子。
+        "probability_adjustment": None,
+        "probability_adjustment_note": (
+            "本函数只输出定性与战术动作，不提供概率加成；"
+            "如需调整三态概率，请在 calculate_bayesian_posterior 的 likelihoods 中"
+            "显式给出 {up, side, down} 三态乘子并披露依据"
+        ),
     }
-    return result(value, "catalyst-exhaustion-v2", input_snapshot_id)
+    return result(value, "catalyst-exhaustion-v3", input_snapshot_id)
 
 
 calculate_catalyst_exhaustion = assess_catalyst_exhaustion

@@ -137,6 +137,14 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
   "primary_sectors": ["候选主线1", "候选主线2"],
   "watchlist": ["先锋龙头代码", "容量中军代码"],
   "risk_flags": ["风险预警"],
+  "review_delta": {
+    "previous_snapshot_id": null,
+    "changed_facts": [],
+    "conclusion_delta": [],
+    "confirmed_hypotheses": [],
+    "invalidated_hypotheses": [],
+    "unchanged_but_important": []
+  },
   "next_triggers": [
     {
       "id": "TRG-0925-01",
@@ -154,6 +162,9 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
   ]
 }
 ```
+
+- **`review_delta` 为必填**（`handoff_store.py write` 会拒绝缺失的 prediction 交接）：必须核验昨日 `daily-review` 交接的结论与触发器，写明哪些假设被确认/证伪、结论为何变化；首次基准时 `previous_snapshot_id` 写 `null`，不得虚构变化。
+- `data_status` / `coverage_band` 建议显式给出；缺失时镜像出的 prediction Artifact 会带 `gate_inputs_missing`。
 
 ---
 

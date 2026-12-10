@@ -123,12 +123,7 @@ def evaluate_prediction_tool(
     sector_metrics = calculate_topk_metrics(
         prediction.get("top_sectors", []), actual.get("top_sectors", []), 3, prediction_snapshot_id
     )
-    r1, s1 = prediction.get("r1"), prediction.get("s1")
-    high, low = actual.get("high"), actual.get("low")
-    point_checks = {
-        "r1_touched": bool(isinstance(r1, (int, float)) and isinstance(high, (int, float)) and high >= r1),
-        "s1_touched": bool(isinstance(s1, (int, float)) and isinstance(low, (int, float)) and low <= s1),
-    }
+    point_checks = _point_checks(prediction, actual)
     return _ok(
         "stock-prompt-evaluation-engine",
         {
@@ -144,8 +139,51 @@ def evaluate_prediction_tool(
             "top3_sector_metrics": sector_metrics["value"],
             **point_checks,
         },
-        formula_version="prediction-evaluation-v1",
+        formula_version="prediction-evaluation-v2",
     )
+
+
+def _numeric(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _point_checks(prediction, actual):
+    """R1/S1 点位有效率三态判定：touched / not_touched / unverifiable。
+
+    历史实现把「预测未给出点位」或「收盘实际缺 high/low」一律算成 `False`（未触及），
+    等于把「无法核验」当成「预测失败」，系统性低估点位有效率。现区分三态：
+    - `unverifiable`：缺 R1/S1 预测值或缺收盘 high/low，不计入有效率分母；
+    - `touched` / `not_touched`：证据齐全时的确定判定。
+
+    兼容字段 `r1_touched` / `s1_touched` 保留，取值改为 `True` / `False` / `None`
+    （`None` 表示不可核验；`bool(None) is False`，旧消费方不会误判为命中）。
+    """
+    r1, s1 = prediction.get("r1"), prediction.get("s1")
+    high, low = actual.get("high"), actual.get("low")
+
+    def classify(level, observed, hit):
+        if not _numeric(level) or not _numeric(observed):
+            return {"status": "unverifiable", "level": level, "observed": observed}
+        return {"status": "touched" if hit else "not_touched", "level": level, "observed": observed}
+
+    r1_check = classify(r1, high, _numeric(r1) and _numeric(high) and high >= r1)
+    s1_check = classify(s1, low, _numeric(s1) and _numeric(low) and low <= s1)
+    checks = {"r1": r1_check, "s1": s1_check}
+    verified = [item for item in checks.values() if item["status"] != "unverifiable"]
+    touched = [item for item in verified if item["status"] == "touched"]
+    return {
+        "point_checks": checks,
+        "point_checks_summary": {
+            "verified": len(verified),
+            "unverifiable": len(checks) - len(verified),
+            "touched": len(touched),
+            # 只在有可核验样本时给有效率，否则 null（不得用 0% 冒充）
+            "hit_rate": round(len(touched) / len(verified) * 100, 2) if verified else None,
+            "basis": "hit_rate = touched / verified；unverifiable 不计入分母",
+        },
+        "r1_touched": None if r1_check["status"] == "unverifiable" else r1_check["status"] == "touched",
+        "s1_touched": None if s1_check["status"] == "unverifiable" else s1_check["status"] == "touched",
+    }
 
 
 def _report_root(explicit=None) -> Path:

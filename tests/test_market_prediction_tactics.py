@@ -131,6 +131,22 @@ class MarketPredictionTacticsTest(unittest.TestCase):
         empty = assess_catalyst_exhaustion()
         self.assertEqual(empty["status"], "unavailable")
         self.assertNotIn("bayesian_adjustment", empty.get("value") or {})
+
+    def test_catalyst_exhaustion_never_emits_scalar_probability_bonus(self):
+        """v3 起不再输出标量似然加成：有证据时也只给定性风险与战术动作。"""
+        for kwargs in (
+            {"catalyst_level": "heavy", "yesterday_gain": 5.0, "expected_gap": 3.0, "consecutive_up_days": 3},
+            {"catalyst_level": "heavy", "yesterday_gain": 0.5, "expected_gap": 1.0, "consecutive_up_days": 1},
+            {"catalyst_level": "medium", "yesterday_gain": 2.0, "expected_gap": 1.5, "consecutive_up_days": 2},
+        ):
+            res = assess_catalyst_exhaustion(**kwargs)
+            self.assertEqual(res["status"], "complete")
+            self.assertEqual(res["formula_version"], "catalyst-exhaustion-v3")
+            value = res["value"]
+            self.assertNotIn("bayesian_adjustment", value)
+            self.assertIsNone(value["probability_adjustment"])
+            self.assertIn("likelihoods", value["probability_adjustment_note"])
+            self.assertIn(value["suggested_action"], {"avoid_chasing", "follow_opportunity", "wait_for_confirmation"})
         heavy_only = assess_catalyst_exhaustion(catalyst_level="heavy")
         self.assertEqual(heavy_only["status"], "unavailable")
         self.assertIn("expected_gap", heavy_only["missing"])

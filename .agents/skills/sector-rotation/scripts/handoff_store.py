@@ -42,6 +42,8 @@ REQUIRED_FIELDS = (
 # Artifact 门禁字段的规范取值（与 tools.data_gate 一致）；写入路径校验，读取路径保持宽松。
 GATE_DATA_STATUS = {"ok", "partial", "unavailable"}
 GATE_COVERAGE_BANDS = {"high", "medium", "low", "insufficient"}
+# 写入路径强制 review_delta 的交接类型：复盘与推演都需要声明「较上次变化」。
+REVIEW_DELTA_REQUIRED_TYPES = {"daily", "prediction"}
 REVIEW_DELTA_FIELDS = (
     "previous_snapshot_id", "changed_facts", "conclusion_delta",
     "confirmed_hypotheses", "invalidated_hypotheses", "unchanged_but_important",
@@ -139,9 +141,10 @@ def parse_trading_date(value):
 def validate_handoff(payload, *, require_review_delta=False):
     """校验交接摘要。
 
-    `require_review_delta=True` 只在**写入路径**（prepare_handoff）对 daily 生效：
-    公共契约要求每份复盘核验旧结论并输出 `review_delta`。读取路径保持宽松，避免
-    历史 Handoff（无 review_delta）被判为无效而读不到。
+    `require_review_delta=True` 只在**写入路径**（prepare_handoff）对 daily 与 prediction 生效：
+    公共契约要求每份复盘/推演核验旧结论并输出 `review_delta`——盘前推演恰恰最需要
+    「较上次变化」（前一日收盘结论的确认/证伪）。rotation/stock 暂不强制。
+    读取路径保持宽松，避免历史 Handoff（无 review_delta）被判为无效而读不到。
     """
     payload = normalize_handoff_aliases(payload)
     errors = []
@@ -209,8 +212,12 @@ def validate_handoff(payload, *, require_review_delta=False):
         missing_delta = [field for field in REVIEW_DELTA_FIELDS if field not in payload["review_delta"]]
         if missing_delta:
             errors.append("review_delta 缺少字段: " + ", ".join(missing_delta))
-    if require_review_delta and payload.get("report_type") == "daily" and "review_delta" not in payload:
-        errors.append("daily 交接必须提供 review_delta（首次基准时 previous_snapshot_id 为 null）")
+    if (require_review_delta and payload.get("report_type") in REVIEW_DELTA_REQUIRED_TYPES
+            and "review_delta" not in payload):
+        errors.append(
+            f"{payload['report_type']} 交接必须提供 review_delta"
+            "（首次基准时 previous_snapshot_id 为 null）"
+        )
     if "inherited_from" in payload and not isinstance(payload["inherited_from"], list):
         errors.append("inherited_from 必须是数组")
     return errors

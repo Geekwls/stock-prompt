@@ -269,6 +269,64 @@ class CloseReviewWiringTest(unittest.TestCase):
         default = inspect.signature(SERVER.fetch_index_kline).parameters["count"].default
         self.assertGreaterEqual(default, 21, "默认窗口必须够算 ATR14 与 MA20")
 
+    def test_batch_quotes_fill_premium_and_big_face_to_100_weight(self):
+        prev_with_codes = {
+            "data_status": "ok",
+            "date": "20261209",
+            "max_height": 2,
+            "ladder_distribution": [
+                {"height": "2 连板", "count": 2, "all_leaders": ["甲股(000001)", "乙股(000002)"]},
+                {"height": "1 连板", "count": 3, "all_leaders": ["丙股(600001)", "丁股(600002)", "戊股(600003)"]},
+            ],
+        }
+        # 构造批量返回：1 只冲高大面 (+6% -> -4%)，其余稳健溢价
+        quotes = {
+            "000001": {"code": "000001", "name": "甲股", "price": 10.5, "prev_close": 10.0, "high": 10.6, "change_pct": 5.0, "date": "2026-12-10"},
+            "000002": {"code": "000002", "name": "乙股", "price": 10.3, "prev_close": 10.0, "high": 10.4, "change_pct": 3.0, "date": "2026-12-10"},
+            "600001": {"code": "600001", "name": "丙股", "price": 9.6, "prev_close": 10.0, "high": 10.6, "change_pct": -4.0, "date": "2026-12-10"},
+            "600002": {"code": "600002", "name": "丁股", "price": 10.2, "prev_close": 10.0, "high": 10.3, "change_pct": 2.0, "date": "2026-12-10"},
+            "600003": {"code": "600003", "name": "戊股", "price": 10.4, "prev_close": 10.0, "high": 10.5, "change_pct": 4.0, "date": "2026-12-10"},
+        }
+        with patch.object(SERVER, "_historical_turnovers_from_index", return_value=None), \
+             patch.object(SERVER, "fetch_market_sentiment", side_effect=lambda d=None: {"data_status": "ok", "date": d, "total_turnover_billion": TURNOVERS.get(f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(str(d)) == 8 else d)}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=prev_with_codes), \
+             patch.object(SERVER, "fetch_batch_quotes", return_value=quotes):
+            raw = SERVER.collect_sentiment_raw_inputs(
+                "2026-12-10", SESSIONS,
+                today_turnover=13836.52, up_ratio=81.56, break_rate=39.77,
+                ladder_today={"ladder_distribution": [{"height": "2 连板", "count": 2}, {"height": "1 连板", "count": 5}]},
+                market_benchmark_pct=0.5,
+            )
+        # 平均涨幅 = (5+3-4+2+4)/5 = 2.0%，减基准 0.5% => 1.5%
+        self.assertEqual(raw["premium"], 1.5)
+        self.assertEqual(raw["scored_weight"], 100.0)
+        self.assertEqual(raw["data_status"], "ok")
+        self.assertEqual(raw["yesterday_zt_big_face_count"], 1)
+        self.assertEqual(raw["yesterday_zt_big_face_stocks"][0]["code"], "600001")
+
+    def test_batch_quotes_reject_date_mismatch_for_premium(self):
+        prev_with_codes = {
+            "data_status": "ok",
+            "date": "20261209",
+            "ladder_distribution": [{"height": "1 连板", "count": 2, "all_leaders": ["甲(000001)", "乙(000002)"]}],
+        }
+        # 报价日期是 2026-12-14，而复盘锚定日期是 2026-12-10 => 禁止混用
+        stale_quotes = {
+            "000001": {"code": "000001", "name": "甲", "price": 10.5, "prev_close": 10.0, "high": 10.6, "change_pct": 5.0, "date": "2026-12-14"},
+            "000002": {"code": "000002", "name": "乙", "price": 10.3, "prev_close": 10.0, "high": 10.4, "change_pct": 3.0, "date": "2026-12-14"},
+        }
+        with patch.object(SERVER, "_historical_turnovers_from_index", return_value=None), \
+             patch.object(SERVER, "fetch_market_sentiment", side_effect=lambda d=None: {"data_status": "ok", "date": d, "total_turnover_billion": TURNOVERS.get(f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(str(d)) == 8 else d)}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=prev_with_codes), \
+             patch.object(SERVER, "fetch_batch_quotes", return_value=stale_quotes):
+            raw = SERVER.collect_sentiment_raw_inputs(
+                "2026-12-10", SESSIONS,
+                today_turnover=13836.52, up_ratio=81.56, break_rate=39.77,
+                ladder_today={"ladder_distribution": TODAY_LADDER},
+            )
+        self.assertIsNone(raw["premium"])
+        self.assertIn("premium", raw["unavailable"])
+
 
 if __name__ == "__main__":
     unittest.main()

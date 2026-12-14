@@ -1197,3 +1197,195 @@ def calculate_extreme_loss_effect(
     return result(value, "extreme-loss-effect-v1", input_snapshot_id, missing,
                   short_term_veto=short_term_veto, is_liquidity_frozen=is_liquidity_frozen)
 
+
+def calculate_daily_review_pipeline(
+    context=None,
+    market_regime=None,
+    mainline_sector=None,
+    coverage=None,
+    input_snapshot_id=None,
+):
+    """一键执行收盘复盘全部确定性计算，避免模型手动串联 8+ 次 CLI 时漏传回灌参数。
+
+    自动完成：
+    1. 上证 ATR 三态（`calculate_atr_state`）
+    2. 假阳线与日内回落审计（`calculate_fake_positive_candle`）
+    3. 二八撕裂指数（`calculate_market_divergence_index`）
+    4. 情绪五项分项映射与加权回灌总分（`calculate_sentiment_subscores` → `calculate_market_sentiment_score`）
+    5. 极端大面与流动性踩踏审计（`calculate_extreme_loss_effect`）
+    6. 连板梯队健康度（`calculate_ladder_health`）
+    7. 主线资金延续评分（`calculate_capital_continuity`）
+    8. 收盘机会分（`calculate_opportunity_score(mode="close", ...)`）
+    9. 次日全局仓位预算（`calculate_tactical_position_budget`，未传 `market_regime` 时如实返回 N/A）
+    """
+    if not isinstance(context, dict):
+        return result("N/A", "daily-review-pipeline-v1", input_snapshot_id, ["context"], "unavailable")
+
+    payload = context.get("payload") if isinstance(context.get("payload"), dict) else context
+    from .sector import calculate_capital_continuity, calculate_ladder_health
+
+    # 1. 上证指数 ATR 三态 & 假阳线
+    indices = payload.get("indices") or {}
+    shci = indices.get("SHCI") or indices.get("sh000001") or {}
+    sh_days = shci.get("days") if isinstance(shci, dict) else None
+    if isinstance(sh_days, list) and len(sh_days) >= 2:
+        cur_day, prev_day = sh_days[-1], sh_days[-2]
+        atr_res = calculate_atr_state(
+            close=cur_day.get("close"),
+            previous_close=prev_day.get("close"),
+            atr14=shci.get("atr14"),
+            input_snapshot_id=input_snapshot_id,
+        )
+        candle_res = calculate_fake_positive_candle(
+            open_price=cur_day.get("open"),
+            high=cur_day.get("high"),
+            low=cur_day.get("low"),
+            close=cur_day.get("close"),
+            previous_close=prev_day.get("close"),
+            input_snapshot_id=input_snapshot_id,
+        )
+    else:
+        atr_res = result("N/A", "atr-state-v1", input_snapshot_id, ["indices.SHCI.days>=2"], "unavailable")
+        candle_res = result("N/A", "fake-positive-candle-v1", input_snapshot_id, ["indices.SHCI.days>=2"], "unavailable")
+
+    # 2. 二八撕裂指数
+    div_in = payload.get("divergence_inputs") or {}
+    candle_val = candle_res.get("value") if isinstance(candle_res.get("value"), dict) else {}
+    divergence_res = calculate_market_divergence_index(
+        index_pct=div_in.get("index_pct"),
+        breadth_ratio=div_in.get("breadth_ratio"),
+        median_pct=div_in.get("median_pct"),
+        fake_positive_trap=div_in.get("fake_positive_trap") if div_in.get("fake_positive_trap") is not None else candle_val.get("is_fake_positive_trap"),
+        intraday_pullback_pct=div_in.get("intraday_pullback_pct") if div_in.get("intraday_pullback_pct") is not None else candle_val.get("intraday_pullback_pct"),
+        input_snapshot_id=input_snapshot_id,
+    )
+    div_val = divergence_res.get("value") if isinstance(divergence_res.get("value"), dict) else {}
+
+    # 3. 情绪五项分项映射与回灌总分
+    raw_in = payload.get("sentiment_raw_inputs") or {}
+    subscores_res = calculate_sentiment_subscores(
+        up_ratio=raw_in.get("up_ratio"),
+        premium=raw_in.get("premium"),
+        promotion=raw_in.get("promotion"),
+        break_rate=raw_in.get("break_rate"),
+        volume_dev=raw_in.get("volume_dev"),
+        input_snapshot_id=input_snapshot_id,
+    )
+    sub_val = subscores_res.get("value") if isinstance(subscores_res.get("value"), dict) else {}
+    eff_coverage = coverage if coverage is not None else sub_val.get("scored_weight")
+    sentiment_res = calculate_market_sentiment_score(
+        breadth_score=sub_val.get("breadth_score"),
+        limit_score=sub_val.get("limit_score"),
+        ladder_score=sub_val.get("ladder_score"),
+        blown_score=sub_val.get("blown_score"),
+        amount_score=sub_val.get("amount_score"),
+        volume_dev=raw_in.get("volume_dev"),
+        up_ratio=raw_in.get("up_ratio"),
+        coverage=eff_coverage,
+        divergence_penalty=div_val.get("score_penalty"),
+        divergence_cap=div_val.get("cap_applied"),
+        input_snapshot_id=input_snapshot_id,
+    )
+
+    # 4. 极端大面与流动性踩踏
+    sent_block = payload.get("sentiment") or {}
+    ext_in = sent_block.get("extreme_loss_inputs") or {}
+    extreme_loss_res = calculate_extreme_loss_effect(
+        limit_down_count=ext_in.get("limit_down_count", sent_block.get("dt_count")),
+        limit_down_sealed_amount_yi=ext_in.get("limit_down_sealed_amount_yi"),
+        nuclear_count=ext_in.get("nuclear_count", ext_in.get("nuclear_count_approx")),
+        big_face_count=ext_in.get("big_face_count"),
+        nuclear_sealed_max_yi=ext_in.get("nuclear_sealed_max_yi"),
+        input_snapshot_id=input_snapshot_id,
+    )
+    ext_val = extreme_loss_res.get("value") if isinstance(extreme_loss_res.get("value"), dict) else {}
+
+    # 5. 连板梯队健康度
+    ladder_block = payload.get("limit_up_ladder") or {}
+    ladder_res = calculate_ladder_health(
+        ladder_distribution=ladder_block.get("ladder_distribution"),
+        input_snapshot_id=input_snapshot_id,
+    )
+
+    # 6. 主线资金延续 & 收盘机会分
+    cont_map = payload.get("capital_continuity_inputs") or {}
+    qual_map = payload.get("mainline_limit_quality") or {}
+    qual_status = payload.get("mainline_limit_quality_status")
+    target_sector = mainline_sector
+    if not target_sector:
+        for s_name in list(qual_map) + list(cont_map):
+            target_sector = s_name
+            break
+    cont_in = cont_map.get(target_sector) or {}
+    if cont_in:
+        continuity_res = calculate_capital_continuity(
+            amount_ratio=cont_in.get("amount_ratio"),
+            break_rate=cont_in.get("break_rate"),
+            trigger_count=cont_in.get("trigger_count"),
+            input_snapshot_id=input_snapshot_id,
+        )
+    else:
+        continuity_res = result("N/A", "capital-continuity-v1", input_snapshot_id, ["capital_continuity_inputs"], "unavailable")
+
+    mainline_q = None
+    if qual_status == "ok" and target_sector and isinstance(qual_map.get(target_sector), dict):
+        mainline_q = qual_map[target_sector].get("seal_quality_q")
+    cont_val = continuity_res.get("value") if isinstance(continuity_res.get("value"), (int, float)) and continuity_res.get("usable_for_opportunity", True) else None
+    sent_val = sentiment_res.get("value") if isinstance(sentiment_res.get("value"), (int, float)) else None
+
+    opportunity_res = calculate_opportunity_score(
+        mode="close",
+        sentiment_score=sent_val,
+        mainline_quality=mainline_q,
+        capital_continuity=cont_val,
+        divergence_penalty=div_val.get("score_penalty"),
+        coverage=eff_coverage,
+        input_snapshot_id=input_snapshot_id,
+    )
+
+    # 7. 次日全局仓位预算
+    budget_res = calculate_tactical_position_budget(
+        sentiment_total=sent_val,
+        market_regime=market_regime,
+        divergence_level=div_val.get("divergence_type"),
+        extreme_loss_ratio=None,
+        short_term_veto=ext_val.get("short_term_veto") if ext_val else None,
+        input_snapshot_id=input_snapshot_id,
+    )
+
+    summary = {
+        "z_atr": atr_res.get("z_atr"),
+        "atr_state": atr_res.get("value"),
+        "fake_positive_trap": candle_val.get("is_fake_positive_trap"),
+        "market_divergence_type": div_val.get("divergence_type"),
+        "divergence_penalty": div_val.get("score_penalty"),
+        "sentiment_scored_weight": sub_val.get("scored_weight"),
+        "sentiment_total": sent_val,
+        "short_term_veto": ext_val.get("short_term_veto") if ext_val else None,
+        "ladder_score": (ladder_res.get("value") or {}).get("ladder_score") if isinstance(ladder_res.get("value"), dict) else None,
+        "mainline_sector": target_sector,
+        "capital_continuity": cont_val,
+        "opportunity_score": opportunity_res.get("value") if isinstance(opportunity_res.get("value"), (int, float)) else None,
+        "max_position_cap": (budget_res.get("value") or {}).get("max_position_cap") if isinstance(budget_res.get("value"), dict) else None,
+    }
+    value = {
+        "summary": summary,
+        "atr_state": atr_res,
+        "fake_positive_candle": candle_res,
+        "divergence": divergence_res,
+        "sentiment_subscores": subscores_res,
+        "sentiment_score": sentiment_res,
+        "extreme_loss": extreme_loss_res,
+        "ladder_health": ladder_res,
+        "capital_continuity": continuity_res,
+        "opportunity": opportunity_res,
+        "position_budget": budget_res,
+    }
+    missing = []
+    if sent_val is None:
+        missing.append("sentiment_total")
+    if market_regime is None:
+        missing.append("market_regime")
+    status = "partial" if missing else "complete"
+    return result(value, "daily-review-pipeline-v1", input_snapshot_id, missing, status)
+

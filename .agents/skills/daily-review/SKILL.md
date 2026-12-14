@@ -47,6 +47,7 @@ description: >-
    - `sector_fund_flow_status` / `sector_taxonomy`：资金流状态与口径；`partial`（同花顺兜底）仍保留榜单用于定性，但不得作为精确评分输入；
    - `mainline_limit_quality_status` / `mainline_limit_quality_coverage`：只有 `status=ok` 且 `seal_quality_q` 非空才可进入收盘机会分；`partial` / `no_q` 只作审计；
    - `mainline_sector_kline` / `capital_continuity_inputs`：主线板块 `amount_ratio_1d`、均线、净流入与 `core_trend_hint`，直接供资金延续与中军/龙头背离使用，**不得用净流入占比冒充 amount_ratio**。
+   - `candidate_snapshots`：自动附带最高板/主线领涨/龙虎榜核心股的现价、成交额、5/10/20 日均线与容量中军标签，直接支撑《次日实战候选作战池》。
 6. **强势板块口径**：`top_gainer_sectors`（涨幅）与 `top_fund_flow_sectors`（主力净流入）并列披露，报告必须注明本次“最强板块”采用哪个口径；封板质量优先涨幅榜前 2，Q 全部不可用时回退净流入榜前 2，并在 `mainline_limit_quality_basis` 与 `mainline_limit_quality_coverage` 中披露。
 
 ---
@@ -57,7 +58,8 @@ description: >-
 
 ### 1. 全市场情绪总分与二八撕裂审计
 $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) + \text{连板晋级率}(20) + \text{炸板率得分}(20) + \text{两市成交量能}(15)$$
-- **原始指标来源**：优先直接消费证据包 `sentiment_raw_inputs`（`up_ratio` / `break_rate` / `volume_dev` / `promotion` / `premium` 及其 `provenance`）。其中 `volume_dev` 由前 5 个交易日成交额回补推导、`promotion` 由今日与昨日连板天梯推导（`basis=count_proxy`）；`premium`（昨涨停溢价）需逐只昨日涨停股今日涨幅，公开网关无批量接口，恒为 `null` 且 `unavailable_reasons` 注明原因——**不得用指数涨跌幅或板块涨幅替代**。
+- **原始指标来源**：优先直接消费证据包 `sentiment_raw_inputs`（`up_ratio` / `break_rate` / `volume_dev` / `promotion` / `premium` 及其 `provenance`）。其中 `volume_dev` 由前 5 个交易日成交额回补推导、`promotion` 由今日与昨日连板天梯推导（`basis=count_proxy`）；`premium`（昨涨停溢价）在最近交易日由昨日涨停池批量行情相对基准超额推导（历史回溯日或批量行情不可得时保持 `null` 并注明原因——**不得用指数涨跌幅或板块涨幅替代**）。
+- **一键计算流水线**：优先调用 `calculate_daily_review_pipeline` 一次性完成 ATR 三态、假阳线、二八撕裂、情绪回灌、极端大面、梯队健康度、资金延续、机会分与仓位预算的串联计算，避免分步手动传参漏传。
 - **分项映射必须走纯函数**：先调用 `calculate_sentiment_subscores(up_ratio, premium, promotion, break_rate, volume_dev)` 得到五个 0–100 分项（映射表固化在函数内，报告不得自行发明分档），再调用 `calculate_market_sentiment_score(...)`。映射口径：
   - `breadth_score` = 红盘率；`limit_score` = 50 + 昨涨停溢价超额% × 10；`ladder_score` = 晋级率 / 80 × 100；`blown_score` = 100 − 全市场炸板率% × 2；`amount_score` = 50 + 量能偏离% × 2.5。
   - 四项可得时权重 = 25+20+20+15 = 80%（越过 70% 精确评分门禁）；若 `volume_dev` 或 `promotion` 也缺失，权重跌回 45%，情绪总分必须为 `N/A` 并把「不可用」如实写进首屏与数据审计，**严禁估算或补零**。
@@ -96,7 +98,7 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
 1. **首屏摘要卡（必须置顶）**：
    严格遵循公共 Agent 输出协议：结论、**时间基准行（日期 + 星期 + 目标交易日，由 `trading_calendar.py` 生成，不得手写）**、逻辑状态（市场状态）、当前位置（主线阶段）、置信度、覆盖率、数据状态、最大风险和下一步观察；同时附带 `next_actions`（查看证据、运行次日推演、生成报告）。
    同时输出机器可读 `summary_card`：`summary`、`time_basis`、`logic_health`、`structure_position`、`confidence`、`coverage`、`data_status`、`risk_flags`、`next_actions`。
-   存在前序交接时，紧随结论输出**较上次变化**：此前假设的确认/失效状态、结论变化原因、仍未变化但重要的风险；没有前序快照时明确标记「首次基准」，不得虚构变化。
+   存在前序交接时，紧随结论输出**较上次变化**：此前假设的确认/失效状态、结论变化原因、仍未变化但重要的风险；没有前序快照时明确标记「首次基准」，不得虚构变化。若当日存在盘前推演/竞价 Artifact（`artifact latest --type prediction --within-trading-days 1`），需同步输出**盘前推演 vs 收盘实况对账**（核验预测 Regime、R1/S1 空间命中与主线兑现度）。
 2. **白话速览（第一屏，无行话）**：解答“今天盘面整体怎么样（真涨还是假阳诱多）”、“最强板块在发生什么”、“明天要防什么陷阱”。
 3. **全市场情绪温度、二八割裂与极端大面防爆雷指数**：披露五项情绪分值、二八撕裂判定、跌停封死金额与大面率、Market Regime 状态。
 4. **领涨主线与中军龙头状态机**：主力资金流向、领航龙头与容量中军表现、连板梯队健康度。

@@ -443,6 +443,89 @@ def fetch_stock_quote(symbol: str) -> Dict[str, Any]:
         return {"error": f"解析个股行情出错: {str(e)}"}
 
 
+def _parse_tencent_quote_parts(symbol: str, ts_code: str, parts: List[str]) -> Optional[Dict[str, Any]]:
+    """解析腾讯 qt.gtimg.cn 单行波浪线分隔字段为标准快照字典。"""
+    if len(parts) < 38:
+        return None
+    current_price = safe_float(parts[3], 0.0)
+    yesterday_close = safe_float(parts[4], 0.0)
+    open_price = safe_float(parts[5], 0.0)
+    high_price = safe_float(parts[33], current_price) if len(parts) > 33 else current_price
+    low_price = safe_float(parts[34], current_price) if len(parts) > 34 else current_price
+    change_pct = safe_float(parts[32], None) if len(parts) > 32 else None
+    if change_pct is None and yesterday_close > 0 and current_price > 0:
+        change_pct = round((current_price - yesterday_close) / yesterday_close * 100.0, 2)
+    turnover_rate = safe_float(parts[38], 0.0) if len(parts) > 38 else 0.0
+    turnover_amount = safe_float(parts[37], 0.0) if len(parts) > 37 else 0.0
+    turnover_billion = round(turnover_amount / 10000.0, 2)
+    total_market_cap = safe_float(parts[45], None) if len(parts) > 45 else None
+    float_market_cap = safe_float(parts[44], None) if len(parts) > 44 else None
+    cap_val = float_market_cap if float_market_cap is not None else total_market_cap
+    is_capacity_core = bool(cap_val is not None and cap_val >= 200.0 and turnover_billion >= 15.0)
+    core_role_tag = "容量中军" if is_capacity_core else ("小盘高弹性" if cap_val is not None and cap_val < 50.0 else "常规标的")
+    raw_ts = parts[30].strip() if len(parts) > 30 else ""
+    quote_date = normalize_date(raw_ts[:8]) if len(raw_ts) >= 8 and raw_ts[:8].isdigit() else None
+    return {
+        "symbol": symbol,
+        "code": parts[2] if len(parts) > 2 else symbol,
+        "ts_code": ts_code,
+        "name": parts[1] if len(parts) > 1 else symbol,
+        "price": current_price,
+        "prev_close": yesterday_close,
+        "open": open_price,
+        "high": high_price,
+        "low": low_price,
+        "change_pct": change_pct,
+        "turnover_rate": round(turnover_rate, 2),
+        "turnover_billion": turnover_billion,
+        "total_market_cap_billion": total_market_cap,
+        "float_market_cap_billion": float_market_cap,
+        "is_capacity_core": is_capacity_core,
+        "core_role_tag": core_role_tag,
+        "date": quote_date,
+        "as_of": raw_ts or _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+
+
+def fetch_batch_quotes(symbols: List[str], chunk_size: int = 40) -> Dict[str, Dict[str, Any]]:
+    """通过腾讯 qt.gtimg.cn 批量接口一次获取多只个股最新行情快照。"""
+    results: Dict[str, Dict[str, Any]] = {}
+    if not symbols:
+        return results
+    unique_pairs: List[Tuple[str, str]] = []
+    seen: set = set()
+    for sym in symbols:
+        clean = str(sym or "").strip()
+        if not clean:
+            continue
+        ts_code = normalize_symbol(clean)
+        if ts_code in seen:
+            continue
+        seen.add(ts_code)
+        unique_pairs.append((clean, ts_code))
+
+    for idx in range(0, len(unique_pairs), max(1, chunk_size)):
+        batch = unique_pairs[idx:idx + max(1, chunk_size)]
+        code_to_sym = {ts: orig for orig, ts in batch}
+        url = f"https://qt.gtimg.cn/q={','.join(ts for _, ts in batch)}"
+        try:
+            raw = http_get(url, timeout=5, encoding="gbk")
+        except Exception:
+            continue
+        for line in raw.splitlines():
+            if "=" not in line or "~" not in line:
+                continue
+            prefix, body = line.split("=", 1)
+            ts_key = prefix.strip().removeprefix("v_")
+            parts = body.strip('";\n\r ').split("~")
+            orig_sym = code_to_sym.get(ts_key, ts_key)
+            parsed = _parse_tencent_quote_parts(orig_sym, ts_key, parts)
+            if parsed:
+                results[parsed["code"]] = parsed
+                results[ts_key] = parsed
+    return results
+
+
 def fetch_index_daily_bars(ts_code: str, count: int) -> List[Dict[str, Any]]:
     """
     拉取指数日K原始序列 (多取1根用于计算首日涨跌幅)
@@ -3490,6 +3573,29 @@ def _historical_turnovers_from_index(dates: List[str]) -> Optional[Tuple[Dict[st
     return mapping, "fetch_em_index_daily(沪深指数日K成交额)"
 
 
+def _extract_codes_from_ladder(ladder_obj: Any) -> List[str]:
+    """从连板天梯结构中提取去重后的 6 位股票代码列表。"""
+    if not isinstance(ladder_obj, dict):
+        return []
+    dist = ladder_obj.get("ladder_distribution")
+    if not isinstance(dist, list):
+        return []
+    codes: List[str] = []
+    seen: set = set()
+    for tier in dist:
+        if not isinstance(tier, dict):
+            continue
+        items = tier.get("all_leaders") or tier.get("leaders") or []
+        for entry in items:
+            match = re.search(r"(\d{6})", str(entry))
+            if match:
+                code = match.group(1)
+                if code not in seen:
+                    seen.add(code)
+                    codes.append(code)
+    return codes
+
+
 def collect_sentiment_raw_inputs(
     anchor_date: Optional[str],
     session_dates: Optional[List[str]] = None,
@@ -3498,6 +3604,7 @@ def collect_sentiment_raw_inputs(
     up_ratio: Optional[float] = None,
     break_rate: Optional[float] = None,
     ladder_today: Optional[Any] = None,
+    market_benchmark_pct: Optional[float] = None,
 ) -> Dict[str, Any]:
     """凑齐 `calculate_sentiment_subscores` 所需的五项原始指标，能确定性推导的就推导。
 
@@ -3506,7 +3613,7 @@ def collect_sentiment_raw_inputs(
 
     - `volume_dev`：当日成交额 vs 前 5 个交易日均量，用 `get_market_sentiment(date)` 历史回补；
     - `promotion`：今日 2 板及以上家数 / 昨日涨停家数（计数近似，`basis=count_proxy`）；
-    - `premium`：需逐只昨日涨停股今日涨幅，公开网关没有批量接口，保持 `None` 并注明原因。
+    - `premium`：昨日涨停股今日批量报价平均涨幅（相对市场基准超额%）；仅当日期核验与 `anchor` 一致时启用。
 
     返回值只承载「可核验的原始指标与其来源」，不做评分；分项由 `calculate_sentiment_subscores`
     统一映射，避免 MCP 与纯函数两套口径。
@@ -3587,6 +3694,7 @@ def collect_sentiment_raw_inputs(
         missing.append("volume_dev")
 
     previous_ladder_date = previous_dates[-1] if previous_dates else None
+    previous_ladder = None
     if ladder_today and previous_ladder_date:
         previous_ladder, exc = fetch_limit_up_ladder(previous_ladder_date), None
         if exc is None and isinstance(previous_ladder, dict) and normalize_data_status(
@@ -3609,18 +3717,65 @@ def collect_sentiment_raw_inputs(
     else:
         missing.append("promotion")
 
-    result["unavailable"].append("premium")
-    result["unavailable_reasons"]["premium"] = (
-        "昨涨停溢价需逐只昨日涨停股今日涨幅，公开网关无批量接口；"
-        "不得用指数涨跌幅或板块涨幅替代，缺此项按权重归一化并披露覆盖率"
-    )
-    missing.append("premium")
+    prev_zt_codes = _extract_codes_from_ladder(previous_ladder)
+    if anchor and prev_zt_codes:
+        try:
+            batch_quotes = fetch_batch_quotes(prev_zt_codes)
+        except Exception:
+            batch_quotes = {}
+        valid_quotes: List[Dict[str, Any]] = []
+        big_face_stocks: List[Dict[str, Any]] = []
+        for code in prev_zt_codes:
+            q = batch_quotes.get(code)
+            if not q or q.get("date") != anchor:
+                continue
+            prev_close = q.get("prev_close") or 0.0
+            price = q.get("price") or 0.0
+            chg = q.get("change_pct")
+            if prev_close <= 0 or price <= 0 or chg is None:
+                continue
+            valid_quotes.append(q)
+            high_p = q.get("high") or price
+            intraday_high_pct = (high_p - prev_close) / prev_close * 100.0
+            if intraday_high_pct >= 5.0 and chg <= -3.0:
+                big_face_stocks.append({
+                    "code": code,
+                    "name": q.get("name"),
+                    "intraday_high_pct": round(intraday_high_pct, 2),
+                    "change_pct": round(chg, 2),
+                })
+        min_required = max(1, min(len(prev_zt_codes), 5))
+        if len(valid_quotes) >= min_required and len(valid_quotes) / len(prev_zt_codes) >= 0.5:
+            avg_zt_pct = sum(q["change_pct"] for q in valid_quotes) / len(valid_quotes)
+            if market_benchmark_pct is not None:
+                result["premium"] = round(avg_zt_pct - float(market_benchmark_pct), 4)
+                premium_basis = "excess_over_benchmark"
+            else:
+                result["premium"] = round(avg_zt_pct, 4)
+                premium_basis = "raw_avg_change"
+            provenance["premium"] = {
+                "source": f"P3 qt.gtimg.cn 批量行情({len(valid_quotes)}/{len(prev_zt_codes)}只昨日涨停股)",
+                "avg_change_pct": round(avg_zt_pct, 4),
+                "benchmark_pct": market_benchmark_pct,
+                "basis": premium_basis,
+                "sample_date": anchor,
+            }
+            result["yesterday_zt_big_face_count"] = len(big_face_stocks)
+            result["yesterday_zt_big_face_stocks"] = big_face_stocks
+
+    if result["premium"] is None:
+        result["unavailable"].append("premium")
+        result["unavailable_reasons"]["premium"] = (
+            "昨涨停溢价需逐只昨日涨停股今日涨幅，公开网关无批量接口或当前日期未核验匹配；"
+            "不得用指数涨跌幅或板块涨幅替代，缺此项按权重归一化并披露覆盖率"
+        )
+        missing.append("premium")
 
     try:
         from tools.calculations.market import calculate_sentiment_subscores as _subscores
 
         subscores = _subscores(
-            up_ratio=result["up_ratio"], premium=None,
+            up_ratio=result["up_ratio"], premium=result["premium"],
             promotion=result["promotion"], break_rate=result["break_rate"],
             volume_dev=result["volume_dev"],
         )
@@ -3800,6 +3955,9 @@ def fetch_close_review_context(
         _session_dates_ending_at(payload.get("indices"), raw_anchor, SENTIMENT_VOLUME_WINDOW + 1)
         if raw_anchor else []
     )
+    indices_map = payload.get("indices") or {}
+    benchmark_info = indices_map.get("CSIALL") or indices_map.get("SHCI") or indices_map.get("sh000001")
+    benchmark_pct = _index_latest_change_pct(benchmark_info) if isinstance(benchmark_info, dict) else None
     payload["sentiment_raw_inputs"] = collect_sentiment_raw_inputs(
         raw_anchor,
         session_dates,
@@ -3808,6 +3966,7 @@ def fetch_close_review_context(
                   if snapshot_date == raw_anchor else None),
         break_rate=safe_float(str(sentiment_block.get("exact_break_rate", "")).rstrip("%"), None),
         ladder_today=payload.get("limit_up_ladder"),
+        market_benchmark_pct=benchmark_pct,
     )
 
     # 阶段2：领涨主线（涨幅榜优先，Q 不可用时回退主力净流入榜）前 2 个板块的封板质量并发抓取
@@ -4029,6 +4188,71 @@ def fetch_close_review_context(
                 )
             elif sh_chg < -0.6 and red_ratio > 60.0:
                 conflicts.append("指数明显下跌但红盘率超60%，呈现权重拖累中小题材活跃")
+
+    # 阶段4：核心作战池候选股轻量快照（最高板/主线龙头/龙虎榜前3的现价、成交额、均线与容量中军标签）
+    try:
+        cand_codes: List[str] = []
+        cand_roles: Dict[str, str] = {}
+
+        def _add_cand(code_raw: Any, role: str) -> None:
+            m = re.search(r"(\d{6})", str(code_raw or ""))
+            if not m:
+                return
+            c = m.group(1)
+            if c not in cand_roles:
+                cand_codes.append(c)
+                cand_roles[c] = role
+
+        ladder_dist = (payload.get("limit_up_ladder") or {}).get("ladder_distribution") or []
+        for tier in ladder_dist[:2]:
+            if isinstance(tier, dict):
+                for item in (tier.get("leaders") or [])[:2]:
+                    _add_cand(item, f"高标({tier.get('height', '')})")
+        for sec in (gainers[:2] + inflow[:2]):
+            if isinstance(sec, dict) and sec.get("leading_stock"):
+                _add_cand(sec.get("leading_stock"), f"主线领涨({sec.get('name', '')})")
+        lhb_stocks = (payload.get("longhubang") or {}).get("top_net_buy_stocks") or []
+        for item in lhb_stocks[:3]:
+            if isinstance(item, dict) and item.get("code"):
+                _add_cand(item.get("code"), "龙虎榜净买前3")
+
+        cand_codes = cand_codes[:6]
+        if cand_codes and (requested is None or raw_anchor == latest_session_date):
+            quotes_map = fetch_batch_quotes(cand_codes)
+            kline_cand_tasks = {
+                c: (lambda code=c: fetch_stock_kline(code, count=25, compact=True))
+                for c in cand_codes
+            }
+            kline_cand_res = _run_parallel_tasks(kline_cand_tasks, max_workers=3)
+            snapshots: List[Dict[str, Any]] = []
+            for c in cand_codes:
+                q = quotes_map.get(c)
+                if not q:
+                    continue
+                k_res, k_exc = kline_cand_res.get(c, (None, None))
+                k_data = k_res if (k_exc is None and isinstance(k_res, dict) and not k_res.get("error")) else {}
+                ma_block = k_data.get("moving_averages") or {}
+                snapshots.append({
+                    "code": c,
+                    "name": q.get("name"),
+                    "candidate_role": cand_roles.get(c),
+                    "price": q.get("price"),
+                    "change_pct": q.get("change_pct"),
+                    "turnover_billion": q.get("turnover_billion"),
+                    "turnover_rate": q.get("turnover_rate"),
+                    "float_market_cap_billion": q.get("float_market_cap_billion"),
+                    "is_capacity_core": q.get("is_capacity_core"),
+                    "core_role_tag": q.get("core_role_tag"),
+                    "ma5": ma_block.get("ma5") or k_data.get("ma5"),
+                    "ma10": ma_block.get("ma10") or k_data.get("ma10"),
+                    "ma20": ma_block.get("ma20") or k_data.get("ma20"),
+                    "recent_5d_return": k_data.get("recent_5d_return"),
+                    "quote_date": q.get("date"),
+                })
+            if snapshots:
+                payload["candidate_snapshots"] = snapshots
+    except Exception:
+        pass
 
     # 核心真实数据块显式判定；mainline_limit_quality / index_candle_audit 为派生块，不得掩盖核心缺失。
     core_keys = (

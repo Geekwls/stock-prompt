@@ -76,7 +76,7 @@ def stock_handoff(subject_id, name):
         "wyckoff_applicability": "applicable",
         "scenario_plans": [{"trigger": "站稳确认位", "evidence_meaning": "趋势延续", "conditional_action": "观察回踩承接"}],
         "microstructure": {"chip_structure": {"status": "unavailable"}, "seat_evidence": {"status": "partial"}},
-        "watchlist": [subject_id], "risk_flags": ["质押偏高"],
+        "watchlist": [subject_id], "risk_flags": ["风险提示"],
         "next_triggers": [{"id": "TRG-1", "condition": "站稳MA5", "status": "pending",
                            "deadline": "2026-09-10T15:00:00+08:00"}],
         "subject": {"type": "stock", "id": subject_id, "name": name},

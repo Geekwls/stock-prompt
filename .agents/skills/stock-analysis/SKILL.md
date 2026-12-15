@@ -44,7 +44,7 @@ description: >-
    - 调用 `select_stock_model` 匹配专属模型；不同生态模型分数禁止横向比较。
    - **`archetype_hints` 的来源必须可审计**：context 会回显 `archetype_hints.sources`（`caller` / `derived_quote` / `derived_weekly` / `derived_ma_alignment` / `derived_longhubang_org_seats` / `derived_financial` 等）。`caller` 项未经 MCP 独立核验，报告必须回指证据；不能凭印象传 `sector_role=核心龙头` 等标签。
 3. **第三层：公共底座与专属结构解释**：
-   - 公共底座一票否决：市场环境大势、板块地位、催化可信度、流动性约束与公司重大硬风险（退市、非标审计、造假、违规质押、大额减持）；
+   - 公共底座一票否决：市场环境大势、板块地位、催化可信度、流动性约束与公司重大硬风险（退市、非标审计、造假、大额减持）；
    - 结构解释器按需激活：先调用 `assess_wyckoff_applicability`。仅在存在充分交易区间时使用威科夫；情绪连板优先看身位梯队、封板换手、炸板承接与竞价量比，威科夫 N/A 不扣分。
    - **威科夫适用性不能由服务端标签替代**：`get_stock_diagnostic_context` 的 `wyckoff_applicability` 在未传 `range_days` 时恒为 `partial`（`wyckoff_range_days_source=not_provided`）。必须基于 `kline_structure.recent_60_bars` 自行判定交易区间天数，再把 `range_days` 传入重算；不得把 `trading_range_60d` 直接当作已确认区间。
 4. **第四层：用户状态与条件化方案**：
@@ -91,7 +91,7 @@ description: >-
    - **通用状态（unknown）**：通用条件情景，提示补充成本与持有周期。
 5. **模型专属证据表与三轴结论**：按所选模型输出专属证据、推断与反证。
 6. **结构双假设**：威科夫适用时输出威科夫假设；不适用时输出当前模型的主解释与竞争解释。
-7. **筹码、席位与合规排雷**：公开席位归类（不猜游资马甲）、质押双比例、解禁公告、审计意见。
+7. **筹码、席位与合规排雷**：公开席位归类（不猜游资马甲）、解禁公告、审计意见。
 8. **关键价位矩阵与触发器**：确认价、失效价、时间窗口与复核触发器。
 9. **跨 Skill 交接摘要**：输出下述 JSON（含 archetype、model_selected、data_mode、position_context、structure_position 与 Artifact 门禁字段）：
 

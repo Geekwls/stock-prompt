@@ -7,7 +7,7 @@ REQUIRED_FIELDS = {
     "prediction": {"title", "date", "time_basis", "regime", "sentiment_score", "position", "opportunity_score", "coverage", "data_status", "confidence", "probabilities", "top_sector", "evidence", "indices_full", "sectors_full", "chain_lines", "seat_lines", "trade_lines", "watchlist_full", "eval_summary", "risk_warning"},
     "daily": {"title", "date", "time_basis", "summary", "regime", "structure_position", "confidence", "coverage", "data_status", "risk_flags", "sentiment_total", "sentiment_raw_total", "shrinking_cap_applied", "sentiment_breakdown", "divergence", "extreme_loss", "position_budget", "mainline", "next_day_watchlist", "preopen_matrix", "data_audit"},
     "rotation": {"title", "date_range", "time_basis", "summary", "coverage", "data_status", "confidence", "sei_score", "volume_5d", "fund_flow", "institution_lines", "hotmoney_lines", "sei_breakdown", "chain_lines", "sentiment_5d", "zhongjun_anchor", "longtou_anchor", "watchlist"},
-    "stock": {"stock_name", "stock_code", "date", "time_basis", "price", "coverage", "data_status", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"},
+    "stock": {"stock_name", "stock_code", "date", "time_basis", "price", "coverage", "data_status", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"},
 }
 
 # 收盘复盘次日候选池的条目必填字段；与 report-card-daily / handoff 的嵌套 schema 对齐。
@@ -477,7 +477,5 @@ def validate_report_data(report_type, data):
         raise ValueError("coverage 与 coverage_breakdown 权重不一致")
     if data["audit_status"] not in {"标准无保留", "保留", "否定", "无法表示", "未经审计", "N/A"}:
         raise ValueError("audit_status 不符合允许的审计状态枚举")
-    if not isinstance(data["pledge_details"], list) or len(data["pledge_details"]) < 2:
-        raise ValueError("pledge_details 必须同时包含两类质押比例")
     if not isinstance(data["next_review_triggers"], list) or len(data["next_review_triggers"]) < 2:
         raise ValueError("next_review_triggers 至少包含两个可观察的复核条件")

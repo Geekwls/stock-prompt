@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Stock analysis report card input v1",
   "type": "object",
-  "required": ["stock_name", "stock_code", "date", "time_basis", "price", "coverage", "data_status", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "pledge_details", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"],
+  "required": ["stock_name", "stock_code", "date", "time_basis", "price", "coverage", "data_status", "archetype", "model_selected", "data_mode", "position_state", "wyckoff_applicability", "market_wind", "sector_role", "catalyst_level", "rs_rank", "wyckoff_phase", "position_status", "risk_reward_ratio", "logic_health", "structure_timing", "company_risk_status", "company_details", "hard_gate_status", "technical_layers_scored", "composite_score_status", "coverage_breakdown", "audit_status", "dilution_status", "confidence_level", "research_status", "core_logic", "market_details", "sector_details", "catalyst_details", "rs_details", "wyckoff_details", "position_table", "rr_details", "evidence_map", "fusion_scores", "trade_strategy", "exit_plan", "falsification_rule", "next_review_triggers", "evidence_freshness"],
   "properties": {
     "stock_name": {"type": "string"}, "stock_code": {"type": "string"}, "date": {"type": "string"},
     "time_basis": {"type": "string", "minLength": 1},
@@ -30,7 +30,6 @@
         ]
       }
     },
-    "pledge_details": {"type": "array", "minItems": 2},
     "next_review_triggers": {"type": "array", "minItems": 2},
     "audit_status": {"enum": ["标准无保留", "保留", "否定", "无法表示", "未经审计", "N/A"]}
   },

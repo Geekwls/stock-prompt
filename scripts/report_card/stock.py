@@ -173,7 +173,7 @@ def render_stock_analysis_card(data=None, output_path="stock_analysis_card.png",
         ("现金流", "N/A：待核验经营现金流与净利润匹配度"),
         ("资产负债", "N/A：待核验应收、存货、商誉与有息负债"),
         ("估值位置", "N/A：待补历史与行业可比估值分位"),
-        ("治理事件", "N/A：待检查减持、解禁、质押、问询与诉讼"),
+        ("治理事件", "N/A：待检查减持、解禁、问询与诉讼"),
     ])
     draw.text((60, curr_y), f"[公司风险定调] {data.get('company_risk_status', '暂不评级')}", fill=COLOR_WARN, font=font_h3)
     for c_i, item in enumerate(company_details):

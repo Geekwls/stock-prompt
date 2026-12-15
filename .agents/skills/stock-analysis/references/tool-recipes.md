@@ -17,7 +17,7 @@
    - 文档不再承诺 `sector_fund_flow` / `inherited_context` 字段；前序 L1/L2 证据由 Router 交接摘要单独传入。
 
 2. **公司质量与重大风险补数**：
-   - 定期报告、解禁流通公告（必须有流通日与占总股本比）、股权质押明细（质押占总股本比与占大股东比）、审计意见与商誉减值。
+   - 定期报告、解禁流通公告（必须有流通日与占总股本比）、审计意见与商誉减值。
 
 ---
 
@@ -65,7 +65,7 @@ cat << 'JSON' | python scripts/handoff_store.py write --stdin
   "structure_position": "吸筹观察",
   "primary_sectors": ["农业种植"],
   "watchlist": ["600371"],
-  "risk_flags": ["硬门槛正常", "无违规质押"],
+  "risk_flags": ["硬门槛正常", "无违规减持"],
   "next_triggers": [{"id": "TRG-600371-01", "condition": "放量突破 16.20 确认SOS；跌破 14.30 证伪", "status": "pending"}]
 }
 JSON

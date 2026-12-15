@@ -3066,7 +3066,7 @@ def fetch_company_quality(symbol: str) -> Dict[str, Any]:
         else:
             risk_reasons.append("资产负债数据缺失，商誉筛查未执行")
         if not risk_reasons:
-            risk_reasons.append("仅完成负债率与商誉占比筛查；现金流、质押、减持、监管、诉讼及审计意见未覆盖")
+            risk_reasons.append("仅完成负债率与商誉占比筛查；现金流、减持、监管、诉讼及审计意见未覆盖")
 
         res = {
             "source": "P3_Eastmoney_Company_Quality_Gateway",
@@ -3080,7 +3080,7 @@ def fetch_company_quality(symbol: str) -> Dict[str, Any]:
             "audit_opinion_status": audit_opinion_status,
             "company_risk_level": risk_level,
             "company_risk_assessment": "；".join(risk_reasons),
-            "uncovered_risks": ["审计意见", "股权质押", "股东减持", "监管问询/处罚", "诉讼仲裁", "退市风险"],
+            "uncovered_risks": ["审计意见", "股东减持", "监管问询/处罚", "诉讼仲裁", "退市风险"],
         }
         if restricted_note:
             res["restricted_shares_lifting_note"] = restricted_note

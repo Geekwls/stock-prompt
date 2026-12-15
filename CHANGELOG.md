@@ -1,5 +1,18 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.17] - 2026-12-15
+
+### 🧹 移除个股诊断的股权质押要求
+
+- 公开网关无「控股股东质押/其持股」批量来源，该排雷项长期只能输出 `N/A` 并制造噪声，
+  按需求整体移除：个股诊断 SKILL 与诊断规则不再要求「质押双比例」；`data-contract` /
+  `tool-recipes` / `report-card-schema` / 示例中的质押引用同步清理。
+- 报告卡：`pledge_details` 从 `REQUIRED_FIELDS["stock"]`、Schema `required` 与属性、
+  parity 预期中移除；校验器不再要求两类质押比例。
+- MCP `company_quality` 的 `uncovered_risks` 与风险说明移除「股权质押」。
+- README「数据边界」章节删除该行。
+- 全量 554 项测试全绿，prompt / 契约 / 安装 / Schema / 版本门禁通过。
+
 ## [v8.1.16] - 2026-12-10
 
 ### 🧩 SEI 最后一公里：板块成交额占比与「可推导子项」披露

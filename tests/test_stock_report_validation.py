@@ -46,7 +46,6 @@ def valid_stock_data():
             )
         ],
         "audit_status": "未经审计",
-        "pledge_details": [["占总股本", "13.5%"], ["占控股股东持股", "84.1%"]],
         "company_details": [["财务", "已核验"]],
         "next_review_triggers": ["突破结构位", "发布定期报告"],
     })

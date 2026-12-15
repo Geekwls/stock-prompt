@@ -182,7 +182,6 @@ def build_expectations(registry):
         add(stock_path, f"/properties/{field}", f"report_card.validation.{field}", enum=list(values))
     add(stock_path, "/properties/technical_layers_scored", "report_card.validation isinstance(bool)", type="boolean")
     add(stock_path, "/properties/coverage_breakdown", "report_card.validation len(breakdown)", minItems=min_items.get("breakdown", 7))
-    add(stock_path, "/properties/pledge_details", "report_card.validation len(pledge_details)", minItems=min_items.get("pledge_details", 2))
     add(stock_path, "/properties/next_review_triggers", "report_card.validation len(next_review_triggers)", minItems=min_items.get("next_review_triggers", 2))
     coverage_pattern = literals.get("coverage_pattern")
     if coverage_pattern:

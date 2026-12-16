@@ -6,7 +6,7 @@
 
 - 分别调用 `get_index_kline`、`get_market_breadth`、`get_market_sentiment`、`get_sector_fund_flow`，必要时用 `get_stock_quote` 核验异动标的。
 - 所有结论以当前 `as_of` 为截止点，`status=partial`；调用 `filter_intraday_impulse` 识别 10:00 分水岭真伪脉冲；不写 `result` / `record-daily` 收盘台账。
-- 收盘作战池写入 `next_day_watchlist`；次日由 `reconcile_watchlist_triggers` 按触发器和观测证据核销，不将自然语言建议当作已执行状态。
+- 收盘作战池写入 `next_day_watchlist`；次日由 `reconcile_watchlist_triggers` 按触发器和观测证据核销，不将自然语言建议当作已执行状态；`reconciled_phase` 记录终态核销阶段（`auction` / `close_review`），另一阶段只读继承。
 
 ### 收盘事实（15:00 后）
 
@@ -16,7 +16,7 @@
    - **partial 资金流**：东财抖动走同花顺兜底时 `sector_fund_flow_status=partial`，榜单仍保留用于定性分析，但不得作为精确评分输入；`sector_taxonomy` 会显式标注口径；
    - **封板质量门禁**：`mainline_limit_quality_status=ok` 且 `seal_quality_q` 非空才可用于机会分；`mainline_limit_quality_partial` / `mainline_limit_quality_no_q` 只作审计；`mainline_limit_quality_coverage` 披露采样/可用/失败；
    - 派生确定性块：`index_candle_audit.SHCI`（假阳线与日内回落幅度）、`divergence_inputs`（撕裂指数全部入参）与 `sentiment_raw_inputs`（情绪五项分原始指标 + `subscores` + `scored_weight`），直接透传纯函数，不要重新心算；
-   - `sentiment_raw_inputs` 中 `volume_dev` / `promotion` 为确定性推导（附 `provenance` 与失败日期），`premium` 在最新交易日由昨日涨停池批量行情相对基准超额推导（可达 100% 权重；历史日期或批量不可得时为 `null`），四项可得时权重 80% 亦可越过 70% 门禁。
+   - `sentiment_raw_inputs` 中 `volume_dev` / `promotion` 为确定性推导（附 `provenance` 与失败日期），`premium` 在最新交易日由昨日涨停池批量行情相对基准超额推导（可达 100% 权重；历史日期或批量不可得时为 `null`），四项可得时权重 80% 亦可越过 70% 门禁；`calculate_market_sentiment_score` 按可得权重归一化并返回 `normalized_from_weight`（如 `0.80`）。
    - `candidate_snapshots`：自动汇总高标、主线领涨与龙虎榜前 3 的现价、成交额、5/10/20 日均线与容量中军标签，供作战池直接引用。
    - **日期一致性门禁**：`date_str` 只对情绪 / 天梯 / 龙虎榜 / 板块封板质量生效；指数、广度、资金流网关无历史日期参数。请求日期与子块真实日期不一致或无法核验时，该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`。复盘更早历史日期时二八撕裂与资金延续审计不可执行，必须降级为定性结论。
 2. **多日资金延续性核验**：
@@ -38,7 +38,7 @@
 | **情绪五项分映射（必经）** | `python scripts/calculate.py calculate_sentiment_subscores --json '{"up_ratio": 33.19, "premium": 2.4, "promotion": 55, "break_rate": 19.5, "volume_dev": -8}'` | 五项原始指标（%）；缺失项留 `null`，函数返回 `missing` 与 `scored_weight`，映射表见函数 `mapping` 字段 |
 | **假阳线与日内回落（必经）** | `python scripts/calculate.py calculate_fake_positive_candle --json '{"open_price": 3960, "high": 3975, "low": 3930, "close": 3940, "previous_close": 3932}'` | 指数 OHLC + 昨收；输出 `is_fake_positive` / `is_fake_positive_trap` / `intraday_pullback_pct`（占昨收百分比） |
 | **二八撕裂与假阳线审计** | `python scripts/calculate.py calculate_market_divergence_index --json '{"index_pct": 0.45, "breadth_ratio": 24.5, "median_pct": -1.8, "fake_positive_trap": true, "intraday_pullback_pct": 1.9}'` | `index_pct` / `breadth_ratio` / `median_pct` **必填**；假阳线证据优先用 `fake_positive_trap` + `intraday_pullback_pct`（历史别名 `high_low_spread` 同为百分比）。两者都缺时返回 `trap_unverified=true` 与 `status=partial` |
-| **情绪五项加权分** | `python scripts/calculate.py calculate_market_sentiment_score --json '{"breadth_score": 33.19, "limit_score": 74, "ladder_score": 68.75, "blown_score": 61, "amount_score": 30, "volume_dev": -8, "up_ratio": 33.19, "coverage": "85%", "divergence_penalty": 20, "divergence_cap": true}'` | 五个分项取自 `calculate_sentiment_subscores`；`divergence_penalty` / `divergence_cap` **必填**（缺任一即 `N/A`）；`coverage` 接受数值或 `"85%"`；缩量且红盘占优时自动封顶 60；顺序为缩量封顶 → 扣分 → 撕裂封顶 |
+| **情绪五项加权分** | `python scripts/calculate.py calculate_market_sentiment_score --json '{"breadth_score": 33.19, "limit_score": 74, "ladder_score": 68.75, "blown_score": 61, "amount_score": 30, "volume_dev": -8, "up_ratio": 33.19, "coverage": "85%", "divergence_penalty": 20, "divergence_cap": true}'` | 五个分项取自 `calculate_sentiment_subscores`；`divergence_penalty` / `divergence_cap` **必填**（缺任一即 `N/A`）；`coverage` 接受数值或 `"85%"`；按可得权重归一化并返回 `normalized_from_weight`；顺序固定为「分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)」，缩量与撕裂封顶只统一生效一次 |
 | **极端大面与流动性踩踏** | `python scripts/calculate.py calculate_extreme_loss_effect --json '{"limit_down_count": 12, "limit_down_sealed_amount_yi": 12.0, "nuclear_count": 1, "nuclear_sealed_max_yi": 3.2}'` | 优先取证据包 `sentiment.extreme_loss_inputs`；`big_face_count` 公开网关不提供，保持 `null`；封单/核按钮/单只最大封单全缺时返回 `N/A`，不得输出「安全区间」 |
 | **次日全局仓位预算** | `python scripts/calculate.py calculate_tactical_position_budget --json '{"sentiment_total": 33.55, "market_regime": "S5", "divergence_level": "extreme_polarization", "short_term_veto": false, "extreme_loss_ratio": null}'` | `sentiment_total` / `market_regime`（S0–S6）/ `divergence_level` **必填**；`short_term_veto` 为真时单票先锋额度归零且总仓位 ≤30%；`extreme_loss_ratio` 口径 `big_face_count / max(涨停+炸板, 1) × 100`，缺失时输出 `extreme_loss_unverified=true` |
 | **连板梯队健康度** | `python scripts/calculate.py calculate_ladder_health --json '{"ladder_distribution": [{"height": "4 连板", "count": 1}, {"height": "1 连板", "count": 15}]}'` | 直接透传 MCP `limit_up_ladder.ladder_distribution`（列表或 `{层级: 家数}` 均可）；最高板 ≥4 且断层 ≥2 触发孤桩龙头预警 |
@@ -54,8 +54,22 @@
 1. 先调用 `calculate_market_divergence_index` 得到 `score_penalty` / `cap_applied`；
 2. 再调用 `calculate_market_sentiment_score(..., divergence_penalty=<score_penalty>, divergence_cap=<cap_applied>)`——**两个参数必填**，漏传直接返回 `N/A`；
 3. 报告、`record-daily --sentiment-total` 与仓位预算全部使用**回灌后**的最终分。
-   `cap_applied=true` 时最终分必须 $\le 60$。只展示「二八撕裂预警」却把未扣分的原始加权分写进总分，视为口径造假。
+   顺序为「分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)」；`shrinking_cap_applied` 或 `divergence_cap_applied` 任一为真时最终分必须 $\le 60$。只展示「二八撕裂预警」却把未扣分的原始加权分写进总分，视为口径造假。
 4. 台账字段分离：全市场撕裂写入 `record-daily --market-divergence-type`，中军/龙头背离写入 `--divergence-type`，二者不可互相替代。
+
+### 触发器阶段锁（必须）
+
+```bash
+python scripts/calculate.py reconcile_watchlist_triggers --json '{
+  "triggers": [{"id": "T1", "trigger_type": "竞价强弱", "condition": "竞价高开>2.5%", "status": "pending"}],
+  "observations": {"T1": {"met": true, "observed_value": "高开+3.8%"}},
+  "phase": "auction"
+}'
+```
+
+- `trigger_type=竞价强弱`：仅 `phase="auction"`（9:25）终态核销；`phase="close_review"` 调用只读继承原状态与 `reconciled_phase`，不得改写。
+- `trigger_type=分时均线` / `中军承接`：9:25 调用保持 `pending`，由 15:00 `phase="close_review"` 终态核销。
+- 核销输出行必须回写 `reconciled_phase: "auction" | "close_review"`；另一阶段不得覆盖已核销状态。
 
 ---
 
@@ -69,7 +83,7 @@ python scripts/stock_prompt.py eval result --date YYYY-MM-DD --z-atr 0.22 \
 
 # 记录每日情绪与主线状态（自动双写 daily_score Artifact）
 python scripts/stock_prompt.py eval record-daily --date YYYY-MM-DD \
-    --sentiment-total 33.55 --capital-continuity 70 --opportunity 41 \
+    --sentiment-total 33.55 --normalized-from-weight 0.80 --capital-continuity 70 --opportunity 41 \
     --mainline-sector 农业种植 --mainline-state 分歧 --market-divergence-type extreme_polarization \
     --coverage 85% --coverage-band high --data-status ok --as-of "YYYY-MM-DD 15:00 +08:00"
 

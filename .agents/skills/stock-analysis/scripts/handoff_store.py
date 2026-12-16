@@ -30,6 +30,12 @@ CONFIDENCE_LEVELS = {"高", "中", "低", "数据不足"}
 # abandoned/stop_loss 是 reconcile_watchlist_triggers 的核销输出（达标执行/失效放弃/破位止损），
 # 历史实现两套枚举互不相通，market-prediction 核销后写回 Handoff 会被直接拒绝。
 TRIGGER_STATUSES = {"pending", "confirmed", "failed", "expired", "unverifiable", "abandoned", "stop_loss"}
+TRIGGER_PHASE_OWNERS = {
+    "竞价强弱": "auction",
+    "分时均线": "close_review",
+    "中军承接": "close_review",
+}
+TRIGGER_RECONCILE_PHASES = {"auction", "close_review"}
 HANDOFF_STATUSES = {"complete", "partial", "degraded", "failed", "emitted_only"}
 REGIME_NAMESPACES = {"market-s0-s6", "rotation-state-1-4", "stock-structure", "not-applicable"}
 REPORT_TYPE_ALIASES = {"close_review": "daily"}
@@ -200,6 +206,15 @@ def validate_handoff(payload, *, require_review_delta=False):
                 errors.append(f"next_triggers[{index}].{field} 必须是非空字符串")
         if trigger.get("status") not in TRIGGER_STATUSES:
             errors.append(f"next_triggers[{index}].status 不在允许枚举内")
+        trigger_type = trigger.get("trigger_type")
+        reconciled_phase = trigger.get("reconciled_phase")
+        if "reconciled_phase" in trigger and reconciled_phase not in (TRIGGER_RECONCILE_PHASES | {None}):
+            errors.append(f"next_triggers[{index}].reconciled_phase 必须为 auction / close_review / null")
+        owner = TRIGGER_PHASE_OWNERS.get(trigger_type)
+        if owner and reconciled_phase in TRIGGER_RECONCILE_PHASES and reconciled_phase != owner:
+            errors.append(
+                f"next_triggers[{index}] 的 trigger_type={trigger_type} 只能由 {owner} 阶段核销"
+            )
     if require_review_delta:
         # 写入路径：门禁字段取值必须规范，否则镜像 Artifact 会被归一为 unavailable / unknown。
         if payload.get("data_status") is not None and payload["data_status"] not in GATE_DATA_STATUS:

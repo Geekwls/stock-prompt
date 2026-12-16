@@ -87,7 +87,7 @@ class MarketPredictionTacticsTest(unittest.TestCase):
         self.assertEqual(res["status"], "unavailable")
 
     def test_sentiment_opportunity_missing_premium_is_na(self):
-        # 昨涨停溢价公开网关无直接接口：缺失即 N/A，不得估算一个 80 分
+        # 昨涨停溢价盘前尚未形成：缺失即 N/A，不得估算一个 80 分
         res = calculate_sentiment_opportunity_score(
             ladder_health_score=80,
             leader_premium=None,

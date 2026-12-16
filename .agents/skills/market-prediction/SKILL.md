@@ -72,7 +72,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 - **贝叶斯后验概率**：模型输入似然比（每项带 `cluster` 标签：`E1`/`E2`/`E3`/`E4`），调用 `calculate_bayesian_posterior` 计算归一化后验概率；先验必须是合法三态分布（合计 100±0.05 或 1±0.0005），非法先验返回 `N/A`，不得静默归一化。相关性折扣与 90% 上限规则见上文证据簇说明。
 - **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。Pivot 口径唯一：优先 `(high + low + close) / 3`，缺 high/low 时用 `previous_close`；两者均缺失时 `pivot="N/A"` 且 `missing` 含 `pivot_ohlc`，**禁止模型心算或拿 MA5/MA20 顶替**。`current_price`/`ma5`/`ma20` 仅为兼容旧调用保留，不再作为 Pivot 依据。
 - **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。**`coverage` 必填**：漏传或 <70% 一律返回 `N/A`，不得输出精确机会分；`missing` 含 `direction` 时只是残缺偏置分（`status=partial`），不得作为正式机会评分引用。将 `assess_catalyst_exhaustion` 输出的 `exhaustion_risk` 作为可选入参 `exhaustion_level` 传入：判定 `high` 时趋势机会分乘 0.75 并封顶 60（输出 `exhaustion_penalty_applied=true`），与看多概率冲突时以该门禁为准。
-- **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），`coverage` 必填。**昨涨停溢价 `leader_premium` 公开网关无直接接口**：取不到就留 `null` 并接受 `N/A`，只输出趋势机会分，**严禁估算一个 80 分**；`nuclear_count` 与 `emotion_cycle` 同样是必填证据。
+- **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），`coverage` 必填。**盘前时点昨涨停溢价 `leader_premium` 需昨日涨停股今日行情，盘前尚未形成且公开盘前证据包不提供**：取不到就留 `null` 并接受 `N/A`，只输出趋势机会分，**严禁用指数涨跌幅或估算值补一个 80 分**；`leader_premium` 是 0–100 映射分而非原始百分比，收盘后只能取 `get_close_review_context` 的 `sentiment_raw_inputs.subscores.value.limit_score`（由 `premium` 经 `calculate_sentiment_subscores` 映射），盘前不得冒用未收盘口径。`nuclear_count` 与 `emotion_cycle` 同样是必填证据。
 - **利好透支审计**：调用 `assess_catalyst_exhaustion`，`catalyst_level` / `yesterday_gain` / `expected_gap` / `consecutive_up_days` **四项必填**。缺任一即 `N/A`：不得据此输出「低透支、支持跟进」，也不得对上涨似然加成/扣减，按未调整处理并披露证据不足。
 - **9:25 竞价极速红绿灯**：调用 `calculate_auction_traffic_light`，`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count` **四项必填**，缺任一即 `N/A`。红绿灯为 `N/A` 时输出「⚪ 数据不足，放弃开仓」，**不得降级成黄灯低吸**。若 `exhaustion_level=high`，即使竞价亮绿灯、命中剧本 A，也强制将执行动作降级为「禁止竞价/开盘追高，仅限分歧回踩 S1 或 Pivot 承接低吸」（`scenario_downgraded=true`）。`get_preopen_context` 的 `volume.ratio_5d` 是 T-1 量能比，不得当作当日竞价量比。
 - **9:25 竞价抓取**：直接执行捆绑脚本 `python scripts/auction_capture.py --symbols 龙头,中军 --exhaustion-level <high|medium|low>`；脚本按 09:25:05 → 09:25:15 → 09:25:30 阶梯重试、09:25:45 截止，`leader_gap`/`leader_amount_ratio` 分时与实时行情互为备源，`nuclear_count` 以情绪包核按钮近似为主源、跌停池 09:25 封死计数为备源；字段仍缺失才返回 `⚪`，并给出 `abort_reason`（`API_TIMEOUT` / `FIELD_MISSING` / `MARKET_EXTREME`）。
@@ -95,6 +95,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
    | 标的 A | 浮盈中 | 突破前高逢高止盈 | 5日均线不破持有 | 跌破开盘价-2%清仓 |
 3. **第二优先级：昨日复盘预案与自选池竞价对账 (Yesterday Plan Reconciliation)**：
    强制读取昨日 `daily-review` 或 `sector-rotation` 交接的 `next_triggers` 与自选池，在 9:25 窗口进行基准对账核销，杜绝孤立推演开盲盒：
+   - 调用 `reconcile_watchlist_triggers(..., phase="auction")`：`trigger_type="竞价强弱"` 在本窗口终态核销并写入 `reconciled_phase="auction"`；`trigger_type="分时均线"` / `"中军承接"` 保持 `pending`，由 15:00 收盘复盘终态核销，**不得在本窗口改写其状态**。
    | 昨日重点标的 | 昨日预定触发条件 | 今早竞价状态 (9:25后核销) | 状态裁决 | 对应行动 |
    |:---|:---|:---:|:---:|:---|
    | 候选龙头 A | 竞价高开>2.5%且量比>1.5 | 竞价高开+3.8% 量比2.1 | [已达标] | 执行【剧本 A】开盘先锋打板 |
@@ -156,6 +157,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
       "trigger_type": "竞价强弱",
       "condition": "核心龙头竞价高开>3%且金额比>1.2",
       "status": "pending",
+      "reconciled_phase": null,
       "condition_above": "龙头竞价>5%且量比>2.0",
       "action_above": "触发【剧本A超预期强攻】，开盘直接打板第一身位先锋",
       "condition_as_expected": "龙头平开到+2%之间",
@@ -175,7 +177,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 
 ### 模式 B：9:25–9:30 集合竞价 300 秒极速决策卡 (Auction Fast-Path)
 
-> 🚨 **实战铁律**：9:25–9:30 窗口禁止输出长篇研报与多屏长文，模型必须在 20 秒内输出以下 **极简 5 行红绿灯决策卡**，供交易员 3 秒内扫视完毕并执行挂单：
+> 🚨 **实战铁律**：9:25–9:30 窗口禁止输出长篇研报与多屏长文，模型必须在 30 秒内输出以下 **极简 5 行红绿灯决策卡**，供交易员 3 秒内扫视完毕并执行挂单：
 
 ```text
 🚦【竞价红绿灯】[🟢 积极进攻 (绿灯) / 🟡 谨慎分歧 (黄灯) / 🔴 全面防守 (红灯)] ｜ 命中【剧本 X: 名称】

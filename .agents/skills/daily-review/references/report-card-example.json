@@ -46,7 +46,7 @@
     "type": "extreme_polarization",
     "penalty": 20.0,
     "cap_applied": true,
-    "note": "calculate_market_divergence_index 判定极端二八撕裂，扣 20 分并封顶 60；情绪总分已回灌为 33.55"
+    "note": "calculate_market_divergence_index 判定极端二八撕裂，先扣 20 分再统一封顶 60；情绪总分已回灌为 33.55"
   },
   "sentiment_total": 33.55,
   "extreme_loss": {

@@ -168,10 +168,12 @@ def mirror_daily_record(record):
         key: record[key]
         for key in ("up_ratio", "premium", "promotion", "break_rate", "volume_dev",
                     "sentiment_total", "capital_continuity", "opportunity",
-                    "mainline_sector", "mainline_state", "sei")
+                    "mainline_sector", "mainline_state", "sei", "normalized_from_weight")
         if record.get(key) is not None
     }
     common.update({"metrics": metrics, "top_sector": record.get("top_sector")})
+    if record.get("normalized_from_weight") is not None:
+        common["normalized_from_weight"] = record["normalized_from_weight"]
     return common
 
 

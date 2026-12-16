@@ -266,6 +266,22 @@ class AllTypesValidationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "single_leader_cap"):
             REPORT.validate_report_data("daily", data)
 
+    def test_daily_unified_cap_after_penalty(self):
+        """缩量+撕裂双触发：90 - 20 = 70 -> 统一封顶 60；不得先封顶再扣成 40。"""
+        data = valid_daily_data()
+        delta = 90.0 - sum(float(row[2]) for row in data["sentiment_breakdown"])
+        data["sentiment_breakdown"][0][2] = round(float(data["sentiment_breakdown"][0][2]) + delta, 2)
+        data["sentiment_raw_total"] = 90.0
+        data["shrinking_cap_applied"] = True
+        data["divergence"]["penalty"] = 20.0
+        data["divergence"]["cap_applied"] = True
+        data["sentiment_total"] = 60.0
+        REPORT.validate_report_data("daily", data)
+
+        data["sentiment_total"] = 40.0
+        with self.assertRaisesRegex(ValueError, "回灌"):
+            REPORT.validate_report_data("daily", data)
+
     def test_daily_low_coverage_cannot_claim_complete_data(self):
         data = valid_daily_data()
         data["coverage"] = "65%"

@@ -10,7 +10,8 @@
     "data_status": {"enum": ["ok", "partial", "unavailable"]}, "coverage": {"type": "string"},
     "evidence_ids": {"type": "array"}, "formula_version": {"type": "string"},
     "status": {"enum": ["complete", "partial", "degraded", "failed", "emitted_only"]},
-    "metrics": {"type": "object"}, "top_sector": {"type": ["string", "null"]}
+    "metrics": {"type": "object"}, "top_sector": {"type": ["string", "null"]},
+    "normalized_from_weight": {"type": ["number", "null"], "minimum": 0, "maximum": 1}
   },
   "additionalProperties": true
 }

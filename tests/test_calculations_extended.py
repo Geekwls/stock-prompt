@@ -66,13 +66,15 @@ class CalculationAliasesTest(unittest.TestCase):
         )
         self.assertEqual(capped["value"], 60.0)
         self.assertTrue(capped["divergence_cap_applied"])
-        # 缩量上涨封顶先执行，之后扣分与撕裂封顶仍不得越过 60。
+        # 先扣撕裂分，再统一封顶：90 - 20 = 70 -> min(70, 60) = 60，不得叠加成 40。
         shrinking = calculate_market_sentiment_score(
             90, 90, 90, 90, 90, volume_dev=-5, up_ratio=60,
             divergence_penalty=20, divergence_cap=True,
         )
-        self.assertEqual(shrinking["value"], 40.0)
+        self.assertEqual(shrinking["value"], 60.0)
         self.assertTrue(shrinking["cap_applied"])
+        self.assertTrue(shrinking["shrinking_cap_applied"])
+        self.assertTrue(shrinking["unified_cap_applied"])
         with self.assertRaisesRegex(ValueError, "divergence_penalty"):
             calculate_market_sentiment_score(90, 90, 90, 90, 90, divergence_penalty=21)
 

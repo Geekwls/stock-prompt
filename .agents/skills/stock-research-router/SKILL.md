@@ -48,7 +48,7 @@ description: >-
    - 当用户从复盘或轮动报告通过 `诊断 [代码/名称]` 穿透至 `stock-analysis` 时，Router 必须将前序报告中的 `primary_sectors`、`sector_lifecycle_state` 与操作禁忌一并打包传导；
    - `stock-analysis` 执行 `validate_stock_hard_gate` 时，若所属板块处于 `退潮`（含退潮期/retreat）或 `加速`（含加速期/acceleration）且属于后排跟风，强制触发战术拦截（`tactical_gate_blocked: true`），严禁逆势提示买入，消除上下游逻辑撕裂。
 2. **盘前强制对账昨日预案**：
-   - `market-prediction` 启动时，必须读取昨日 `daily-review` 输出的 `next_triggers` 与自选池，在 9:25 窗口逐条对账核销，标明【达标执行 / 失效放弃 / 破位止损】，杜绝孤立推演开盲盒。
+   - `market-prediction` 启动时，必须读取昨日 `daily-review` 输出的 `next_triggers` 与自选池，在 9:25 窗口调用 `reconcile_watchlist_triggers(..., phase="auction")`：`竞价强弱` 终态核销并标明【达标执行 / 失效放弃 / 破位止损】，`分时均线` / `中军承接` 保持 `pending` 留待 15:00 由 `daily-review` 以 `phase="close_review"` 终态核销；结果必须带 `reconciled_phase`，后一阶段只读继承已核销项，杜绝孤立推演开盲盒。
 
 ---
 

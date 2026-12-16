@@ -151,7 +151,7 @@ def render_daily_review_card(data=None, output_path="daily_review_card.png", the
         ("情绪总分(回灌后)", f"{data.get('sentiment_total', 'N/A')}/100", COLOR_UP),
         ("分项加权合计", f"{data.get('sentiment_raw_total', 'N/A')}/100", TEXT_MAIN),
         ("二八撕裂判定", divergence.get("type", "N/A"), COLOR_WARN),
-        ("撕裂扣分/封顶", f"-{divergence.get('penalty', 0)} / {'封顶60' if divergence.get('cap_applied') else '不封顶'}", COLOR_WARN),
+        ("撕裂扣分/统一封顶", f"-{divergence.get('penalty', 0)} / {'封顶60' if divergence.get('cap_applied') else '不封顶'}", COLOR_WARN),
         ("大面等级", extreme.get("level", "N/A"), COLOR_UP if extreme.get("short_term_veto") else TEXT_MAIN),
     ]
     draw_metric_cards(draw, top_metrics, W, curr_y, BG_SECTION, BORDER_LIGHT, TEXT_MUTED, font_micro)
@@ -167,9 +167,10 @@ def render_daily_review_card(data=None, output_path="daily_review_card.png", the
     curr_y += 6
     wire_line = (
         f"回灌链路：分项合计 {data.get('sentiment_raw_total', 'N/A')} -> "
-        f"缩量封顶 {'是' if data.get('shrinking_cap_applied') else '否'} -> "
         f"扣撕裂 {divergence.get('penalty', 0)} -> "
-        f"撕裂封顶 {'是' if divergence.get('cap_applied') else '否'} => "
+        f"统一封顶 {'是' if (data.get('shrinking_cap_applied') or divergence.get('cap_applied')) else '否'} "
+        f"（缩量规则 {'是' if data.get('shrinking_cap_applied') else '否'} / "
+        f"撕裂规则 {'是' if divergence.get('cap_applied') else '否'}）=> "
         f"最终 {data.get('sentiment_total', 'N/A')}"
     )
     draw.text((60, curr_y), _truncate(draw, wire_line, font_micro, content_width), fill=TEXT_MAIN, font=font_micro)

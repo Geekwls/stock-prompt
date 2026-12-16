@@ -83,6 +83,14 @@ AUCTION_RETRY_TIMES = ("09:25:05", "09:25:15", "09:25:30")
 AUCTION_ABORT_DEADLINE = "09:25:45"
 AUCTION_ABORT_REASONS = ("API_TIMEOUT", "FIELD_MISSING", "MARKET_EXTREME")
 
+# 触发器核销权属：竞价强弱在 9:25 竞价窗口终态核销，分时均线/中军承接在收盘复盘终态核销。
+TRIGGER_PHASE_OWNERS = {
+    "竞价强弱": "auction",
+    "分时均线": "close_review",
+    "中军承接": "close_review",
+}
+TRIGGER_RECONCILE_PHASES = ("auction", "close_review")
+
 
 def _band_match(value, low, high, tolerance):
     """0-1 区间匹配度：落在理想区间得 1，越界按容差线性衰减。"""
@@ -270,14 +278,20 @@ def calculate_market_sentiment_score(
         amount_score=None, shrinking_rise=False, amount_ratio=None,
         breadth_ratio=None, volume_dev=None, up_ratio=None, coverage=None, input_snapshot_id=None,
         divergence_penalty=None, divergence_cap=None):
-    """计算收盘五项情绪分，并对缩量上涨执行 60 分封顶。
+    """计算收盘五项情绪分：有效权重归一化 -> 撕裂扣分 -> 统一封顶 60。
 
     二八撕裂接线：`divergence_penalty` / `divergence_cap` 为**必填**，必须把
     `calculate_market_divergence_index` 的 `score_penalty` / `cap_applied` 原样透传。
     历史实现默认 0/False，漏传时静默输出未扣分的原始加权分（口径造假），现已移除：
     缺任一项即返回 `N/A`。
 
-    顺序固定为「缩量封顶 -> 扣分 -> 撕裂封顶」，确保最终分不超过 60。
+    有效权重归一化：缺失分项时按可得权重合计归一化（`score = Σ分项×权重 / 可得权重`），
+    并非把缺失项当 0 分直接累加；返回 `normalized_from_weight`（如 0.80）与
+    `scored_weight` 百分比，便于台账区分 80% 权重日与 100% 权重日。
+
+    惩罚顺序固定为「分项合计 → 撕裂扣分 → 统一封顶 min(当前分, 60)」：
+    缩量上涨与二八撕裂任一触发时只在扣分后统一封顶一次，避免「先封顶再扣 20」
+    把存量防守日过度压到 40 分。
     `coverage` 接受数值或百分比字符串（如 "85%"），便于直接透传 Handoff/Artifact 字段。
     """
     # 先做取值域校验（越界必须显式报错），再做必填校验。
@@ -287,7 +301,7 @@ def calculate_market_sentiment_score(
         if value is None
     ]
     if missing_divergence:
-        return result("N/A", "market-sentiment-v1", input_snapshot_id, missing_divergence, "unavailable")
+        return result("N/A", "market-sentiment-v2", input_snapshot_id, missing_divergence, "unavailable")
     weights = dict(SENTIMENT_WEIGHTS)
     values = {
         "breadth_score": breadth_score,
@@ -299,7 +313,7 @@ def calculate_market_sentiment_score(
     missing = [name for name, value in values.items() if value is None]
     available = {name: value for name, value in values.items() if value is not None}
     if not available:
-        return result("N/A", "market-sentiment-v1", input_snapshot_id, missing, "unavailable")
+        return result("N/A", "market-sentiment-v2", input_snapshot_id, missing, "unavailable")
     for name, value in available.items():
         require_range(name, value)
     scored_weight = sum(weights[name] for name in available)
@@ -308,10 +322,12 @@ def calculate_market_sentiment_score(
     if coverage is not None:
         effective_coverage = min(effective_coverage, coverage)
     if effective_coverage < 70:
-        return result("N/A", "market-sentiment-v1", input_snapshot_id,
+        return result("N/A", "market-sentiment-v2", input_snapshot_id,
                       missing + ["coverage>=70"], "unavailable",
-                      scored_weight=round(scored_weight * 100, 2), coverage=round(effective_coverage, 2))
-    score = sum(float(value) * weights[name] for name, value in available.items()) / scored_weight
+                      scored_weight=round(scored_weight * 100, 2),
+                      normalized_from_weight=round(scored_weight, 4),
+                      coverage=round(effective_coverage, 2))
+    raw_score = sum(float(value) * weights[name] for name, value in available.items()) / scored_weight
     shrinking_rise = bool(shrinking_rise) or (
         amount_ratio is not None and float(amount_ratio) < 1
         and breadth_ratio is not None and float(breadth_ratio) > 50
@@ -319,21 +335,26 @@ def calculate_market_sentiment_score(
         volume_dev is not None and float(volume_dev) < 0
         and up_ratio is not None and float(up_ratio) > 50
     )
-    cap_applied = shrinking_rise and score > 60
-    if cap_applied:
-        score = 60.0
+    shrinking_cap_applied = shrinking_rise and raw_score > 60
     penalty_applied = float(divergence_penalty)
-    score = clamp(score - penalty_applied)
+    score = clamp(raw_score - penalty_applied)
     divergence_cap_applied = bool(divergence_cap)
-    if divergence_cap_applied:
+    unified_cap_applied = bool(shrinking_cap_applied or divergence_cap_applied)
+    if unified_cap_applied:
         score = min(score, 60.0)
     return result(
-        round(score, 4), "market-sentiment-v1", input_snapshot_id, missing,
+        round(score, 4), "market-sentiment-v2", input_snapshot_id, missing,
         scored_weight=round(scored_weight * 100, 2),
+        normalized_from_weight=round(scored_weight, 4),
         coverage=round(effective_coverage, 2),
-        shrinking_rise=shrinking_rise, cap_applied=cap_applied,
+        shrinking_rise=shrinking_rise,
+        cap_applied=shrinking_cap_applied,
+        shrinking_cap_applied=shrinking_cap_applied,
         divergence_penalty_applied=penalty_applied,
         divergence_cap_applied=divergence_cap_applied,
+        unified_cap_applied=unified_cap_applied,
+        pre_cap_score=round(score if not unified_cap_applied else clamp(raw_score - penalty_applied), 4),
+        penalty_order="divergence_penalty_then_unified_cap",
     )
 
 
@@ -1529,18 +1550,95 @@ def filter_intraday_impulse(
     return result(value, "intraday-impulse-v2", input_snapshot_id)
 
 
-def reconcile_watchlist_triggers(triggers, observations, input_snapshot_id=None):
-    """按昨日触发器与 9:25 观测值逐条核销，禁止模型凭空推断状态。"""
+def reconcile_watchlist_triggers(
+    triggers,
+    observations,
+    input_snapshot_id=None,
+    phase=None,
+    reconcile_phase=None,
+    **aliases,
+):
+    """按昨日触发器与观测值逐条核销，并按 trigger_type 加阶段锁。
+
+    - `竞价强弱` 由 `phase="auction"`（9:25 竞价窗口）终态核销；收盘复盘读取时
+      只读继承原状态与 `reconciled_phase`，不得改写。
+    - `分时均线` / `中军承接` 在 9:25 保持 `pending`，由 `phase="close_review"`
+      在 15:00 收盘复盘终态核销。
+    - 核销结果行带 `reconciled_phase: "auction" | "close_review"`；
+      已由另一阶段核销的触发器不得被后一阶段覆盖。
+    - 兼容旧调用：未传 `phase` 且触发器无阶段归属时维持原核销行为。
+    """
+    if phase is None:
+        phase = reconcile_phase
+    if phase is None:
+        for key in ("reconciled_phase", "stage", "current_phase"):
+            if aliases.get(key) is not None:
+                phase = aliases.get(key)
+                break
+    if phase is not None:
+        phase = str(phase).strip().lower()
+        phase = {"close": "close_review", "daily_review": "close_review"}.get(phase, phase)
+        if phase not in TRIGGER_RECONCILE_PHASES:
+            return result("N/A", "watchlist-reconcile-v2", input_snapshot_id, ["phase"], "unavailable")
+    current_phase = phase
     if not isinstance(triggers, list) or not isinstance(observations, dict):
-        return result("N/A", "watchlist-reconcile-v1", input_snapshot_id, ["triggers_and_observations"], "unavailable")
+        return result("N/A", "watchlist-reconcile-v2", input_snapshot_id, ["triggers_and_observations"], "unavailable")
     rows = []
     for index, trigger in enumerate(triggers):
         if not isinstance(trigger, dict) or not trigger.get("id"):
             rows.append({"id": f"unknown-{index + 1}", "status": "unverifiable", "reason": "invalid_trigger"})
             continue
         trigger_id = str(trigger["id"])
+        trigger_type = trigger.get("trigger_type")
+        owner = TRIGGER_PHASE_OWNERS.get(trigger_type) if isinstance(trigger_type, str) else None
+        existing_phase = trigger.get("reconciled_phase")
+        if existing_phase not in (None,) + TRIGGER_RECONCILE_PHASES:
+            existing_phase = None
+        base_row = {
+            "id": trigger_id,
+            "trigger_type": trigger_type,
+            "observed_value": trigger.get("observed_value"),
+            "evidence_id": trigger.get("evidence_id"),
+            "reconciled_phase": existing_phase,
+        }
+        if "condition" in trigger:
+            base_row["condition"] = trigger.get("condition")
+
+        locked_reason = None
+        if current_phase is not None:
+            if owner is not None and owner != current_phase:
+                locked_reason = (
+                    "phase_locked_read_only"
+                    if current_phase == "close_review" and owner == "auction"
+                    else "awaiting_close_review"
+                )
+            elif existing_phase in TRIGGER_RECONCILE_PHASES and existing_phase != current_phase:
+                locked_reason = "phase_locked_read_only"
+        if locked_reason:
+            inherited_status = trigger.get("status")
+            if inherited_status not in {"pending", "confirmed", "failed", "expired",
+                                        "unverifiable", "abandoned", "stop_loss"}:
+                inherited_status = "pending"
+            row = dict(base_row)
+            row.update({
+                "status": inherited_status,
+                "phase_locked": True,
+                "reason": locked_reason,
+            })
+            if (
+                current_phase == "close_review"
+                and owner == "auction"
+                and row["reconciled_phase"] is None
+                and inherited_status != "pending"
+            ):
+                row["reconciled_phase"] = "auction"
+            rows.append(row)
+            continue
+
         observed = observations.get(trigger_id)
-        row = {"id": trigger_id, "status": "unverifiable", "observed_value": None, "evidence_id": None}
+        row = dict(base_row)
+        row.update({"status": "unverifiable", "observed_value": None, "evidence_id": None})
+        row["phase_locked"] = False
         if isinstance(observed, dict):
             row["observed_value"] = observed.get("observed_value")
             row["evidence_id"] = observed.get("evidence_id")
@@ -1560,11 +1658,24 @@ def reconcile_watchlist_triggers(triggers, observations, input_snapshot_id=None)
             elif observed.get("met") is False:
                 # 条件被证伪记 failed；abandoned 只用于「主动放弃执行」，二者不得混用。
                 row["status"] = "failed"
+        if current_phase is not None:
+            row["reconciled_phase"] = current_phase
         rows.append(row)
     statuses = ("confirmed", "failed", "expired", "abandoned", "stop_loss", "unverifiable")
     counts = {status: sum(row["status"] == status for row in rows) for status in statuses}
-    return result({"items": rows, "counts": counts, "decision": "actionable" if rows and counts["unverifiable"] == 0 else "conditional"},
-                  "watchlist-reconcile-v1", input_snapshot_id, [] if rows else ["non_empty_triggers"], "complete" if rows else "unavailable")
+    pending_count = sum(row["status"] == "pending" for row in rows)
+    decision = "actionable" if rows and counts["unverifiable"] == 0 and pending_count == 0 else "conditional"
+    value = {
+        "items": rows,
+        "counts": counts,
+        "pending_count": pending_count,
+        "phase": current_phase,
+        "decision": decision,
+    }
+    return result(
+        value, "watchlist-reconcile-v2", input_snapshot_id,
+        [] if rows else ["non_empty_triggers"], "complete" if rows else "unavailable",
+    )
 
 
 def calculate_tactical_position_budget(
@@ -1990,6 +2101,7 @@ def calculate_daily_review_pipeline(
         "market_divergence_type": div_val.get("divergence_type"),
         "divergence_penalty": div_val.get("score_penalty"),
         "sentiment_scored_weight": sub_val.get("scored_weight"),
+        "sentiment_normalized_from_weight": sentiment_res.get("normalized_from_weight"),
         "sentiment_total": sent_val,
         "short_term_veto": ext_val.get("short_term_veto") if ext_val else None,
         "ladder_score": (ladder_res.get("value") or {}).get("ladder_score") if isinstance(ladder_res.get("value"), dict) else None,
@@ -2022,4 +2134,4 @@ def calculate_daily_review_pipeline(
     if market_regime is None:
         missing.append("market_regime")
     status = "partial" if missing else "complete"
-    return result(value, "daily-review-pipeline-v1", input_snapshot_id, missing, status)
+    return result(value, "daily-review-pipeline-v2", input_snapshot_id, missing, status)

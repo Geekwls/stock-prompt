@@ -9,6 +9,22 @@
 - **透支审计联动 (`opportunity-preopen-v3` / `auction-traffic-light-v3`)**：`calculate_opportunity_score` 接受 `exhaustion_level`，`high` 时乘 0.75 并封顶 60；`calculate_auction_traffic_light` 在绿灯剧本 A 下遇 `high` 自动降级为「禁止竞价/开盘追高，仅限分歧回踩 S1 或 Pivot 承接低吸」，输出 `scenario_downgraded=true`。
 - **9:25 竞价重试与 ⚪ 归因**：新增 `scripts/auction_capture.py`（09:25:05/15/30 阶梯重试，09:25:45 截止；`leader_gap`/`leader_amount_ratio` 分时↔实时行情互为备源，`nuclear_count` 情绪包↔跌停池 09:25 封死计数互为备源）；新增 `resolve_auction_capture` 纯函数与 `eval record --market-phase auction --abort-reason API_TIMEOUT|FIELD_MISSING|MARKET_EXTREME`；`eval report` 输出放弃开仓归因及 API_TIMEOUT 样本的实际上涨日统计。
 
+### 🛠️ daily-review 边界收口：预算豁免、权重归一化、触发器阶段锁与统一封顶
+
+- **仓位预算豁免**：daily-review 的《次日实战全局仓位总控预算卡》为市场级战术敞口上限（非个人账户持仓指令），明确不受公共契约个性化仓位前置条件限制；公共契约同步补充该口径。
+- **情绪有效权重归一化落盘**：`calculate_market_sentiment_score` 返回 `normalized_from_weight`（如 0.80）并明确“按可得分项权重合计归一化，不把缺失项当 0 分累加”；`record-daily --normalized-from-weight` 写入台账，`daily_score` Artifact 同时写入 `metrics.normalized_from_weight` 与顶层字段。
+- **触发器阶段锁**：`reconcile_watchlist_triggers` 新增 `phase="auction" | "close_review"`，`竞价强弱` 由 9:25 终态核销、收盘只读继承；`分时均线`/`中军承接` 在 9:25 保持 pending、收盘终态核销；核销结果带 `reconciled_phase`，Handoff 校验与 Schema 同步支持。
+- **统一封顶顺序**：`calculate_market_sentiment_score` 改为「分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)」，双触发不再先封顶再扣成 40 分；报告卡校验器与长图渲染链路同步复算新顺序。
+
+### 📜 提示词一致性审计
+
+- 修正公共契约中 `premium`「无批量接口恒为 null」的过期描述，并补充有效权重归一化与统一封顶口径。
+- 统一盘前时段为 `08:30–09:25`（工具配方、README、ROADMAP），将 9:25 极速决策卡时限统一为 30 秒。
+- 修正 `leader_premium` 口径：0–100 映射分而非原始百分比，盘前尚未形成、收盘后取 `limit_score`；同步工具配方。
+- 修正 SEI 分档区间表述为右闭左开 `(lower, upper]`（首档额外含 0）；同步 stock-research-router 阶段锁说明。
+- 修正打包用 `agents/stock-research-router.md` 中过期的仓位/容量阈值与时间窗口，改为以确定性计算函数输出为准；移除不可核验的 DeepMind 身份背书。
+- Handoff Schema 补齐个股触发器类型 `结构确认` / `板块承接`，消除提示词示例与 Schema 枚举不一致。
+
 ## [v8.1.17] - 2026-12-15
 
 ### 🧹 移除个股诊断的股权质押要求

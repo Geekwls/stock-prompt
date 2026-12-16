@@ -556,13 +556,17 @@ def cmd_record_daily(args):
     rotation_type = getattr(args, "rotation_type", None)
     divergence_type = getattr(args, "divergence_type", None)
     market_divergence_type = getattr(args, "market_divergence_type", None)
+    normalized_from_weight = getattr(args, "normalized_from_weight", None)
+    if normalized_from_weight is not None and not 0 <= normalized_from_weight <= 1:
+        sys.exit("[ERR] --normalized-from-weight 必须位于 0-1（如 0.80 表示有效权重 80%）")
     if mainline_state and not mainline_sector:
         sys.exit("[ERR] --mainline-state 必须同时提供 --mainline-sector")
     if sei is not None and not mainline_sector:
         sys.exit("[ERR] --sei 必须同时提供 --mainline-sector")
     if sei is not None and not 0 <= sei <= 100:
         sys.exit("[ERR] --sei 必须位于 0-100")
-    if (all(v is None for v in metrics.values()) and not mainline_sector
+    if (all(v is None for v in metrics.values()) and normalized_from_weight is None
+            and not mainline_sector
             and not rotation_type and not divergence_type and not market_divergence_type):
         sys.exit("[ERR] 至少提供一项评分指标 (--up-ratio / --premium / --promotion / --break-rate / --volume-dev / --sentiment-total / --capital-continuity / --opportunity / --mainline-sector / --rotation-type / --divergence-type / --market-divergence-type)")
     for key in ("up_ratio", "promotion", "break_rate", "sentiment_total", "capital_continuity", "opportunity"):
@@ -599,6 +603,8 @@ def cmd_record_daily(args):
         rec["divergence_type"] = divergence_type
     if market_divergence_type:
         rec["market_divergence_type"] = market_divergence_type
+    if normalized_from_weight is not None:
+        rec["normalized_from_weight"] = round(float(normalized_from_weight), 4)
     append_record(args.daily_ledger, rec)
     print(f"[OK] 已记录 {args.date} 每日评分 -> {args.daily_ledger}")
     outcome = dual_write_artifact(
@@ -1396,6 +1402,8 @@ def main():
                         help="当日中军/龙头背离判定（来自 calculate_leader_core_divergence）")
     p_drec.add_argument("--market-divergence-type", choices=MARKET_DIVERGENCE_TYPES,
                         help="当日全市场二八撕裂判定（来自 calculate_market_divergence_index，与 --divergence-type 分开记录）")
+    p_drec.add_argument("--normalized-from-weight", type=float, default=None,
+                        help="情绪总分有效权重归一化基数（0-1，如 0.80 表示按可得权重 80%% 归一化）")
     p_drec.add_argument("--model-version", default=discover_model_version(), help="模型版本，默认读取当前项目版本")
     p_drec.add_argument("--formula-version", default=DAILY_FORMULA_VERSION, help="每日评分公式版本")
     p_drec.add_argument("--source-snapshot", help="关联的来源快照或 Handoff ID")

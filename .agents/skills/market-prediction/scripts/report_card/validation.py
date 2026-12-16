@@ -79,7 +79,7 @@ def _validate_daily(data):
     """收盘复盘卡的跨字段自洽校验（现行 8 段报告结构）。
 
     情绪总分会按 `calculate_market_sentiment_score` 的口径复算：
-    分项加权合计 -> 缩量封顶 60 -> 扣撕裂分 -> 撕裂封顶 60。
+    分项加权合计 -> 扣撕裂分 -> 统一封顶 min(当前分, 60)（缩量上涨或撕裂封顶任一触发）。
     「只展示撕裂提示而总分仍用未扣分原始分」会在这里被直接拒绝。
     """
     errors = []
@@ -132,9 +132,8 @@ def _validate_daily(data):
                     f"sentiment_breakdown 分项合计 {parts:.2f} 与 sentiment_raw_total {raw_total} 不一致"
                     f"（容差 {DAILY_SENTIMENT_TOLERANCE}）"
                 )
-            expected = min(float(raw_total), DAILY_SHRINKING_CAP) if data["shrinking_cap_applied"] else float(raw_total)
-            expected -= float(divergence.get("penalty", 0) or 0)
-            if divergence.get("cap_applied"):
+            expected = float(raw_total) - float(divergence.get("penalty", 0) or 0)
+            if data["shrinking_cap_applied"] or divergence.get("cap_applied"):
                 expected = min(expected, DAILY_SHRINKING_CAP)
             expected = max(0.0, min(100.0, expected))
             if abs(expected - float(total)) > DAILY_SENTIMENT_TOLERANCE:
@@ -142,7 +141,7 @@ def _validate_daily(data):
                     f"sentiment_total {total} 与复算值 {expected:.2f} 不一致"
                     f"（分项合计 {raw_total}，缩量封顶={data['shrinking_cap_applied']}，"
                     f"撕裂扣分={divergence.get('penalty')}，撕裂封顶={divergence.get('cap_applied')}）；"
-                    f"总分必须是回灌扣分后的最终值"
+                    f"总分必须是回灌（扣撕裂分后再统一封顶）后的最终值"
                 )
             if divergence.get("cap_applied") and float(total) > DAILY_SHRINKING_CAP:
                 errors.append("divergence.cap_applied=true 时 sentiment_total 必须 ≤ 60（撕裂封顶已回灌）")

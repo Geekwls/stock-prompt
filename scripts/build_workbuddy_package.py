@@ -79,10 +79,14 @@ def build_workbuddy_zip(version=None, output_dir=None):
             }
         ],
         "defaultInitPrompt": {
-            "zh": "分析今日A股大盘走势与主线机会",
-            "en": "Analyze today's A-share market trends and opportunities"
+            "zh": "复盘今日A股收盘走势，计算情绪分与次日实战作战池",
+            "en": "Review today's A-share close, sentiment score, and next-day watchlist"
         },
         "quickPrompts": [
+            {
+                "zh": "复盘今日A股收盘走势，计算情绪分与次日实战作战池",
+                "en": "Review today's A-share close, sentiment score, and next-day watchlist"
+            },
             {
                 "zh": "分析今日A股大盘走势与主线机会",
                 "en": "Analyze today's A-share market trends and opportunities"
@@ -191,12 +195,17 @@ def build_workbuddy_zip(version=None, output_dir=None):
                 if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
                     zf.write(f, str(f.relative_to(ROOT)))
 
-        # 10. 写入 docs/ 目录 (README 与安装器引用的安装排障文档)
-        docs_root = ROOT / "docs"
-        if docs_root.is_dir():
-            for f in sorted(docs_root.rglob("*")):
-                if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
-                    zf.write(f, str(f.relative_to(ROOT)))
+        # 10. 写入 docs/、schemas/ 与 contracts/ 目录（过滤平台禁用的路径关键字）
+        forbidden_tokens = ("WORKBUDDYPAY_", "_SKILL", "_EXPERT", "[", "]")
+        for extra_dir in ("docs", "schemas", "contracts"):
+            extra_root = ROOT / extra_dir
+            if extra_root.is_dir():
+                for f in sorted(extra_root.rglob("*")):
+                    if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                        rel_str = str(f.relative_to(ROOT)).replace("\\", "/")
+                        if any(tok in rel_str for tok in forbidden_tokens):
+                            continue
+                        zf.write(f, rel_str)
 
     print(f"[OK] WorkBuddy 专用专家包构建成功: {target_zip}")
     print(f"     文件大小: {target_zip.stat().st_size} 字节 ({round(target_zip.stat().st_size / 1024, 1)} KB)")

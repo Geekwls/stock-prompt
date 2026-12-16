@@ -1202,6 +1202,7 @@ def calculate_daily_review_pipeline(
     context=None,
     market_regime=None,
     mainline_sector=None,
+    previous_mainline=None,
     coverage=None,
     input_snapshot_id=None,
 ):
@@ -1214,7 +1215,7 @@ def calculate_daily_review_pipeline(
     4. 情绪五项分项映射与加权回灌总分（`calculate_sentiment_subscores` → `calculate_market_sentiment_score`）
     5. 极端大面与流动性踩踏审计（`calculate_extreme_loss_effect`）
     6. 连板梯队健康度（`calculate_ladder_health`）
-    7. 主线资金延续评分（`calculate_capital_continuity`）
+    7. 主线资金延续评分、容量门槛校验（`validate_sector_capacity`）与昨日主线演变验证（`calculate_mainline_evolution`）
     8. 收盘机会分（`calculate_opportunity_score(mode="close", ...)`）
     9. 次日全局仓位预算（`calculate_tactical_position_budget`，未传 `market_regime` 时如实返回 N/A）
     """
@@ -1222,7 +1223,12 @@ def calculate_daily_review_pipeline(
         return result("N/A", "daily-review-pipeline-v1", input_snapshot_id, ["context"], "unavailable")
 
     payload = context.get("payload") if isinstance(context.get("payload"), dict) else context
-    from .sector import calculate_capital_continuity, calculate_ladder_health
+    from .sector import (
+        calculate_capital_continuity,
+        calculate_ladder_health,
+        calculate_mainline_evolution,
+        validate_sector_capacity,
+    )
 
     # 1. 上证指数 ATR 三态 & 假阳线
     indices = payload.get("indices") or {}
@@ -1353,6 +1359,38 @@ def calculate_daily_review_pipeline(
         input_snapshot_id=input_snapshot_id,
     )
 
+    # 8. 主线成交容量门槛 & 昨日主线今日演变验证
+    kline_sectors = (payload.get("mainline_sector_kline") or {}).get("sectors") or {}
+    target_kline = kline_sectors.get(target_sector) or {}
+    market_total_yi = sent_block.get("total_turnover_billion")
+    sector_turnover_yi = target_kline.get("turnover_billion")
+    if sector_turnover_yi is not None and market_total_yi:
+        capacity_res = validate_sector_capacity(
+            sector_amount_yi=sector_turnover_yi,
+            market_total_amount_yi=market_total_yi,
+            market_amount_baseline_yi=market_total_yi,
+            input_snapshot_id=input_snapshot_id,
+        )
+    else:
+        capacity_res = result("N/A", "sector-capacity-v1", input_snapshot_id, ["sector_turnover_or_market_total"], "unavailable")
+
+    prev_name = previous_mainline.get("sector") if isinstance(previous_mainline, dict) else previous_mainline
+    prev_kline = kline_sectors.get(prev_name) or {} if prev_name else {}
+    prev_dim = (payload.get("sector_quality_dimensions") or {}).get(prev_name) or {} if prev_name else {}
+    evolution_res = calculate_mainline_evolution(
+        previous_mainline=previous_mainline,
+        today_change_pct=prev_kline.get("latest_change_pct"),
+        today_net_inflow_yi=prev_kline.get("net_inflow_billion"),
+        amount_ratio_1d=prev_kline.get("amount_ratio_1d"),
+        amount_ratio_3d_vs_10d=prev_kline.get("amount_ratio_3d_vs_10d"),
+        core_trend=prev_kline.get("core_trend_hint"),
+        seal_stability_q=prev_dim.get("seal_stability_q"),
+        sealed_count=(prev_dim.get("limit_up_diffusion") or {}).get("sealed_count"),
+        input_snapshot_id=input_snapshot_id,
+    )
+    cap_val = capacity_res.get("value") if isinstance(capacity_res.get("value"), dict) else {}
+    evo_val = evolution_res.get("value") if isinstance(evolution_res.get("value"), dict) else {}
+
     summary = {
         "z_atr": atr_res.get("z_atr"),
         "atr_state": atr_res.get("value"),
@@ -1364,9 +1402,12 @@ def calculate_daily_review_pipeline(
         "short_term_veto": ext_val.get("short_term_veto") if ext_val else None,
         "ladder_score": (ladder_res.get("value") or {}).get("ladder_score") if isinstance(ladder_res.get("value"), dict) else None,
         "mainline_sector": target_sector,
+        "mainline_capacity_tier": cap_val.get("capacity_type"),
         "capital_continuity": cont_val,
         "opportunity_score": opportunity_res.get("value") if isinstance(opportunity_res.get("value"), (int, float)) else None,
         "max_position_cap": (budget_res.get("value") or {}).get("max_position_cap") if isinstance(budget_res.get("value"), dict) else None,
+        "previous_mainline_verdict": evo_val.get("continuity_verdict"),
+        "previous_mainline_lifecycle": evo_val.get("lifecycle_stage"),
     }
     value = {
         "summary": summary,
@@ -1378,6 +1419,8 @@ def calculate_daily_review_pipeline(
         "extreme_loss": extreme_loss_res,
         "ladder_health": ladder_res,
         "capital_continuity": continuity_res,
+        "sector_capacity": capacity_res,
+        "mainline_evolution": evolution_res,
         "opportunity": opportunity_res,
         "position_budget": budget_res,
     }

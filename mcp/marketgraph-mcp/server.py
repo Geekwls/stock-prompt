@@ -1979,6 +1979,23 @@ def _sector_return(closes: List[float], window: int) -> str:
     return f"{((closes[-1] - base) / base * 100):+.2f}%" if base > 0 else "N/A"
 
 
+def _compute_sector_volume_horizon(amounts: List[float]) -> Dict[str, Any]:
+    """计算板块 3/5/10 日成交额均值与活跃度斜率，补齐资金延续时间维度。"""
+    n = len(amounts)
+    if n == 0:
+        return {}
+    avg_3 = round(sum(amounts[-min(3, n):]) / min(3, n), 2)
+    avg_5 = round(sum(amounts[-min(5, n):]) / min(5, n), 2)
+    avg_10 = round(sum(amounts[-min(10, n):]) / min(10, n), 2)
+    return {
+        "avg_amount_3d_billion": avg_3,
+        "avg_amount_5d_billion": avg_5,
+        "avg_amount_10d_billion": avg_10,
+        "amount_ratio_3d_vs_10d": round(avg_3 / avg_10, 2) if avg_10 > 0 else None,
+        "amount_ratio_5d_vs_10d": round(avg_5 / avg_10, 2) if avg_10 > 0 else None,
+    }
+
+
 def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
     """
     获取东财行业板块指数日K序列、均线体系、区间涨幅与资金证据
@@ -2055,7 +2072,9 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
                 "ma10": _sector_ma(closes, 10),
                 "ma20": _sector_ma(closes, 20),
                 "ma60": _sector_ma(closes, 60),
+                "recent_3d_return": _sector_return(closes, 3),
                 "recent_5d_return": _sector_return(closes, 5),
+                "recent_10d_return": _sector_return(closes, 10),
                 "recent_20d_return": _sector_return(closes, 20),
                 "recent_60d_return": _sector_return(closes, 60),
                 "high_20d": max(r["high"] for r in rows[-min(20, n):]),
@@ -2065,7 +2084,7 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
                 "latest_amount_billion": amounts[-1],
                 "prev_amount_billion": prev_amount,
                 "amount_ratio_1d": round(amounts[-1] / prev_amount, 2) if prev_amount and prev_amount > 0 else None,
-                "avg_amount_5d_billion": round(sum(amounts[-min(5, n):]) / min(5, n), 2),
+                **_compute_sector_volume_horizon(amounts),
                 "note": "完整OHLCV+成交额口径 (东财板块标准K线)；amount_ratio_1d 即板块资金延续评分 (Capital Continuity) 成交连续度 V 项的直接输入",
             }
             if n < count:
@@ -2124,7 +2143,9 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
                         "ma10": _sector_ma(closes, 10),
                         "ma20": _sector_ma(closes, 20),
                         "ma60": _sector_ma(closes, 60),
+                        "recent_3d_return": _sector_return(closes, 3),
                         "recent_5d_return": _sector_return(closes, 5),
+                        "recent_10d_return": _sector_return(closes, 10),
                         "recent_20d_return": _sector_return(closes, 20),
                         "recent_60d_return": _sector_return(closes, 60),
                         "high_20d": max(r["high"] for r in rows[-min(20, n):]),
@@ -2134,7 +2155,7 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
                         "latest_amount_billion": amounts[-1],
                         "prev_amount_billion": prev_amount,
                         "amount_ratio_1d": round(amounts[-1] / prev_amount, 2) if prev_amount and prev_amount > 0 else None,
-                        "avg_amount_5d_billion": round(sum(amounts[-min(5, n):]) / min(5, n), 2),
+                        **_compute_sector_volume_horizon(amounts),
                         "note": "东财标准K线不可用，已自动切换同花顺行业原生日K网关(完整OHLCV+真实成交额口径)；同花顺源日更时点可能滞后，使用前核对 latest_date；amount_ratio_1d 即板块资金延续评分成交连续度 V 项的直接输入",
                     }
                     if n < count:
@@ -4057,7 +4078,61 @@ def fetch_close_review_context(
             "封板质量按东财行业板块名匹配，存在口径差异，不得把两者当作同一板块直接拼接"
         )
 
-    # 阶段3：主线板块量价（amount_ratio_1d / 均线 / 净流入），为资金延续与 core_trend 提供确定性输入
+    # 多维候选板块池（涨幅榜前3 ∪ 净流入前3 ∪ 天梯涨停最多行业前2）：消除仅看涨幅前2的入口偏差
+    ladder_top_names: List[str] = []
+    for tier in (payload.get("limit_up_ladder") or {}).get("ladder_distribution") or []:
+        if not isinstance(tier, dict):
+            continue
+        for ind_raw in tier.get("industry_distribution") or []:
+            ind_name = re.sub(r"\(\d+家\)$", "", str(ind_raw or "")).strip()
+            if ind_name and ind_name not in ladder_top_names:
+                ladder_top_names.append(ind_name)
+            if len(ladder_top_names) >= 2:
+                break
+        if len(ladder_top_names) >= 2:
+            break
+
+    multi_pool_names: List[str] = []
+    for name in _sector_names(gainers, limit=3) + _sector_names(inflow, limit=3) + ladder_top_names:
+        if name not in multi_pool_names:
+            multi_pool_names.append(name)
+    multi_pool_names = multi_pool_names[:6]
+    extra_candidates = [n for n in multi_pool_names if n not in attempted_names]
+    extra_ok, extra_no_q, extra_partial, _ = _fetch_quality(extra_candidates)
+
+    all_quality_records: Dict[str, Dict[str, Any]] = {}
+    for bucket in (usable_quality, no_q_quality, partial_quality, extra_ok, extra_no_q, extra_partial):
+        for s_name, q_obj in bucket.items():
+            if s_name not in all_quality_records and isinstance(q_obj, dict):
+                all_quality_records[s_name] = q_obj
+
+    if all_quality_records:
+        quality_dimensions: Dict[str, Any] = {}
+        for s_name, q_obj in all_quality_records.items():
+            zt_stocks = q_obj.get("limit_up_stocks") or []
+            heights = [int(st.get("height") or 1) for st in zt_stocks if isinstance(st, dict)]
+            max_h = max(heights) if heights else 0
+            consecutive_cnt = sum(1 for h in heights if h >= 2)
+            first_cnt = sum(1 for h in heights if h == 1)
+            quality_dimensions[s_name] = {
+                "seal_stability_q": q_obj.get("seal_quality_q"),
+                "limit_up_diffusion": {
+                    "sealed_count": q_obj.get("sealed_count"),
+                    "broken_count": q_obj.get("broken_count"),
+                    "touched_count": q_obj.get("touched_count"),
+                    "break_rate": q_obj.get("sector_break_rate"),
+                },
+                "ladder_completeness": {
+                    "max_height": max_h,
+                    "consecutive_count": consecutive_cnt,
+                    "first_board_count": first_cnt,
+                    "has_tier_structure": bool(consecutive_cnt >= 1 and first_cnt >= 2),
+                },
+                "data_status": normalize_data_status(q_obj.get("data_status")),
+            }
+        payload["sector_quality_dimensions"] = quality_dimensions
+
+    # 阶段3：主线板块量价（1d/3d/5d/10d 成交与涨幅 + 均线 + 净流入），为资金延续与演变提供确定性输入
     def _flow_yi(value):
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             return float(value)
@@ -4065,13 +4140,16 @@ def fetch_close_review_context(
         return float(match.group(0)) if match else None
 
     flow_map = {}
+    turnover_map = {}
     for item in inflow + gainers:
         if isinstance(item, dict) and item.get("name"):
             flow_map[item["name"]] = _flow_yi(
                 item.get("net_inflow_billion") or item.get("net_inflow") or item.get("inflow")
             )
+            if item.get("turnover_billion") is not None:
+                turnover_map[item["name"]] = _flow_yi(item.get("turnover_billion"))
 
-    mainline_names = list(dict.fromkeys(list(usable_quality) + list(partial_quality) + attempted_names))
+    mainline_names = list(dict.fromkeys(list(usable_quality) + list(partial_quality) + attempted_names + multi_pool_names))
     mainline_kline = {}
     kline_failed = []
     if mainline_names:
@@ -4100,12 +4178,20 @@ def fetch_close_review_context(
                 "data_status": normalize_data_status(k.get("data_status")),
                 "latest_date": normalize_date(k.get("latest_date")),
                 "latest_close": close,
+                "latest_change_pct": k.get("latest_change_pct"),
+                "turnover_billion": turnover_map.get(name) or k.get("latest_amount_billion"),
                 "amount_ratio_1d": k.get("amount_ratio_1d"),
+                "amount_ratio_3d_vs_10d": k.get("amount_ratio_3d_vs_10d"),
+                "amount_ratio_5d_vs_10d": k.get("amount_ratio_5d_vs_10d"),
+                "avg_amount_3d_billion": k.get("avg_amount_3d_billion"),
                 "avg_amount_5d_billion": k.get("avg_amount_5d_billion"),
+                "avg_amount_10d_billion": k.get("avg_amount_10d_billion"),
                 "ma5": ma5,
                 "ma20": ma20,
                 "ma60": k.get("ma60"),
+                "recent_3d_return": k.get("recent_3d_return"),
                 "recent_5d_return": k.get("recent_5d_return"),
+                "recent_10d_return": k.get("recent_10d_return"),
                 "net_inflow_billion": flow_map.get(name),
                 "core_trend_hint": core_trend_hint,
             }

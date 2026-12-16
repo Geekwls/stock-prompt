@@ -48,7 +48,10 @@ description: >-
    - `mainline_limit_quality_status` / `mainline_limit_quality_coverage`：只有 `status=ok` 且 `seal_quality_q` 非空才可进入收盘机会分；`partial` / `no_q` 只作审计；
    - `mainline_sector_kline` / `capital_continuity_inputs`：主线板块 `amount_ratio_1d`、均线、净流入与 `core_trend_hint`，直接供资金延续与中军/龙头背离使用，**不得用净流入占比冒充 amount_ratio**。
    - `candidate_snapshots`：自动附带最高板/主线领涨/龙虎榜核心股的现价、成交额、5/10/20 日均线与容量中军标签，直接支撑《次日实战候选作战池》。
-6. **强势板块口径**：`top_gainer_sectors`（涨幅）与 `top_fund_flow_sectors`（主力净流入）并列披露，报告必须注明本次“最强板块”采用哪个口径；封板质量优先涨幅榜前 2，Q 全部不可用时回退净流入榜前 2，并在 `mainline_limit_quality_basis` 与 `mainline_limit_quality_coverage` 中披露。
+6. **强势板块多维取样与三维质量拆解**：
+   - 证据包自动合并「涨幅榜前 3 ∪ 净流入前 3 ∪ 天梯涨停最多行业前 2」形成多维候选池（最多 6 个板块），消除单一涨幅榜入口偏差；`top_gainer_sectors` 与 `top_fund_flow_sectors` 并列披露。
+   - 主线质量拆分为 `sector_quality_dimensions` 三个独立维度：**封板稳定性（`seal_stability_q`）**、**涨停扩散度（`limit_up_diffusion`：涨停家数/触板数）**与**梯队完整性（`ladder_completeness`：最高板与首板底座）**，不得把小样本 100% 封板与大扩散主线混为一谈。
+   - 量价延续同时读取 `mainline_sector_kline` 的 **1 日 / 3 日 / 5 日 / 10 日**成交斜率与区间涨幅，区分“成交活跃度”、“价格表现”与“主力净流入”。
 
 ---
 
@@ -101,7 +104,9 @@ $$\text{情绪总分} = \text{涨跌比得分}(25) + \text{昨涨停溢价}(20) 
    存在前序交接时，紧随结论输出**较上次变化**：此前假设的确认/失效状态、结论变化原因、仍未变化但重要的风险；没有前序快照时明确标记「首次基准」，不得虚构变化。若当日存在盘前推演/竞价 Artifact（`artifact latest --type prediction --within-trading-days 1`），需同步输出**盘前推演 vs 收盘实况对账**（核验预测 Regime、R1/S1 空间命中与主线兑现度）。
 2. **白话速览（第一屏，无行话）**：解答“今天盘面整体怎么样（真涨还是假阳诱多）”、“最强板块在发生什么”、“明天要防什么陷阱”。
 3. **全市场情绪温度、二八割裂与极端大面防爆雷指数**：披露五项情绪分值、二八撕裂判定、跌停封死金额与大面率、Market Regime 状态。
-4. **领涨主线与中军龙头状态机**：主力资金流向、领航龙头与容量中军表现、连板梯队健康度。
+4. **领涨主线、昨日主线演变验证与中军龙头状态机**：
+   - **昨日主线今日演变验证（必做）**：读取前一日 `daily` 交接或 `daily_score` Artifact 中的主线板块与阶段，调用 `calculate_mainline_evolution` 核验其今日是**延续强化（`continued_strengthened`）**、**良性分歧（`healthy_divergence`）**还是**弱化证伪（`weakened_or_falsified`）**，并更新主线生命周期五阶段（**潜伏 ➡️ 启动 ➡️ 扩散 ➡️ 加速 ➡️ 衰退**）；无前序基准时显式标为「首次基准」。
+   - **今日主线三维审计**：并列披露主力资金流向、成交容量门槛（`mega_mainline` / `standard_mainline` / `micro_niche`）、封板稳定性/扩散度/梯队完整度三维指标，以及领航龙头与容量中军表现、连板梯队健康度。
 5. **🎯 次日实战候选作战池 (Next Day Actionable Watchlist，核心产物)**：
    为明日盘前与开盘提供明确的标的池与按键执行触发门槛，**表格上方必须输出全局仓位总控预算**：
    > 🛡️ **次日实战全局仓位总控预算卡 (Global Tactical Position Budget)**：

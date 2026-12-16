@@ -31,7 +31,8 @@
 
 | 计算目标 | 命令行调用入口 | 核心输入参数 |
 |---|---|---|
-| **一键收盘复盘流水线（推荐）** | `python scripts/calculate.py calculate_daily_review_pipeline --input close_ctx.json`（或 `--json '{"context": ..., "market_regime": "S2"}'`） | 一次串联 ATR、假阳线、二八撕裂、情绪回灌、极端大面、梯队健康度、资金延续、机会分与仓位预算 |
+| **一键收盘复盘流水线（推荐）** | `python scripts/calculate.py calculate_daily_review_pipeline --input close_ctx.json`（或 `--json '{"context": ..., "market_regime": "S2", "previous_mainline": {"sector": "化学制药", "state": "启动"}}'`） | 一次串联 ATR、假阳线、二八撕裂、情绪回灌、极端大面、梯队健康度、资金延续、容量门槛、昨日主线演变验证、机会分与仓位预算 |
+| **昨日主线演变验证** | `python scripts/calculate.py calculate_mainline_evolution --json '{"previous_mainline": {"sector": "化学制药", "state": "启动"}, "today_change_pct": 2.4, "today_net_inflow_yi": 18.5, "amount_ratio_1d": 1.2, "core_trend": "above_ma20", "sealed_count": 6}'` | 输出延续裁决（`continued_strengthened` / `healthy_divergence` / `weakened_or_falsified`）与 5 阶段生命周期（潜伏/启动/扩散/加速/衰退） |
 | **量能偏离** | `python scripts/calculate.py calculate_volume_deviation --json '{"current_turnover": 13836.52, "previous_turnovers": [13838.05, 13839.41, 13840.19, 13840.78, 13842.29]}'` | 当日成交额 + 前 N 日均量（单位一致即可）；不足 3 个有效样本返回 `N/A` |
 | **连板晋级率（计数近似）** | `python scripts/calculate.py calculate_promotion_rate --json '{"today_ladder": [{"height": "2 连板", "count": 8}, {"height": "1 连板", "count": 41}], "previous_ladder": [{"height": "1 连板", "count": 40}]}'` | 今日与昨日天梯（列表或 `{层级: 家数}` 均可）；口径为 `Σ今日(n+1 板)/Σ昨日(n 板)`，输出 `basis=count_proxy`，不得表述为逐股晋级率 |
 | **情绪五项分映射（必经）** | `python scripts/calculate.py calculate_sentiment_subscores --json '{"up_ratio": 33.19, "premium": 2.4, "promotion": 55, "break_rate": 19.5, "volume_dev": -8}'` | 五项原始指标（%）；缺失项留 `null`，函数返回 `missing` 与 `scored_weight`，映射表见函数 `mapping` 字段 |

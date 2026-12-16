@@ -1253,4 +1253,109 @@ def map_exhaustion_to_lifecycle(sei=None, lifecycle_state=None, input_snapshot_i
     return result(payload, "exhaustion-lifecycle-map-v1", input_snapshot_id)
 
 
+def calculate_mainline_evolution(
+    previous_mainline=None,
+    today_change_pct=None,
+    today_net_inflow_yi=None,
+    amount_ratio_1d=None,
+    amount_ratio_3d_vs_10d=None,
+    core_trend=None,
+    seal_stability_q=None,
+    sealed_count=None,
+    input_snapshot_id=None,
+):
+    """核验昨日主线在今日的延续/分化/证伪状态，并更新板块 5 阶段生命周期（潜伏/启动/扩散/加速/衰退）。"""
+    if isinstance(previous_mainline, dict):
+        prev_sector = previous_mainline.get("sector") or previous_mainline.get("mainline_sector")
+        prev_state_raw = previous_mainline.get("state") or previous_mainline.get("mainline_state")
+    else:
+        prev_sector = previous_mainline
+        prev_state_raw = None
+
+    if not prev_sector or not str(prev_sector).strip():
+        return result(
+            {
+                "previous_sector": None,
+                "previous_state": None,
+                "continuity_verdict": "no_previous_baseline",
+                "lifecycle_stage": None,
+                "guidance": "无前序主线交接基准，本次作为首次基准建档，次日收盘后核验延续性。",
+            },
+            "mainline-evolution-v1",
+            input_snapshot_id,
+            ["previous_mainline"],
+            "partial",
+        )
+
+    prev_sector = str(prev_sector).strip()
+    prev_state = normalize_lifecycle_state(prev_state_raw) if prev_state_raw else None
+
+    if today_change_pct is None and core_trend is None and today_net_inflow_yi is None:
+        return result(
+            "N/A",
+            "mainline-evolution-v1",
+            input_snapshot_id,
+            ["today_sector_evidence"],
+            "unavailable",
+        )
+
+    chg = None if today_change_pct is None else float(str(today_change_pct).rstrip("%"))
+    flow = None if today_net_inflow_yi is None else float(today_net_inflow_yi)
+    ar1 = None if amount_ratio_1d is None else float(amount_ratio_1d)
+    ar3 = None if amount_ratio_3d_vs_10d is None else float(amount_ratio_3d_vs_10d)
+    sealed = None if sealed_count is None else int(sealed_count)
+    trend = str(core_trend).strip() if core_trend else None
+
+    if trend == "break_ma20" or (chg is not None and chg <= -1.5 and (flow is None or flow < 0)):
+        verdict = "weakened_or_falsified"
+        stage = "衰退"
+        guidance = f"昨日主线「{prev_sector}」今日出现破位或资金明显出逃，延续逻辑弱化/证伪，收缩战线严防退潮杀跌。"
+    elif (
+        (chg is not None and chg >= 1.0)
+        and trend in ("above_ma20", None)
+        and (ar1 is None or ar1 >= 1.0)
+        and (flow is None or flow > 0)
+    ):
+        verdict = "continued_strengthened"
+        if sealed is not None and sealed >= 5 and ar1 is not None and ar1 >= 1.3:
+            stage = "加速"
+        elif sealed is not None and sealed >= 3:
+            stage = "扩散"
+        else:
+            stage = "启动" if prev_state in (None, "启动") else "扩散"
+        guidance = f"昨日主线「{prev_sector}」今日放量延续走强（当前阶段：{stage}），结构健康可继续跟踪核心前排与趋势中军。"
+    else:
+        verdict = "healthy_divergence"
+        if trend == "break_ma5":
+            stage = "衰退" if (flow is not None and flow < -10.0) else "扩散"
+        elif sealed is not None and sealed >= 3 and (chg is None or chg >= 0):
+            stage = "扩散"
+        elif prev_state in ("启动", "强化", "加速"):
+            stage = "扩散"
+        else:
+            stage = "潜伏"
+        guidance = f"昨日主线「{prev_sector}」今日进入良性分歧换手（当前阶段：{stage}），关注核心中军 5 日/10 日线承接是否有效。"
+
+    return result(
+        {
+            "previous_sector": prev_sector,
+            "previous_state": prev_state,
+            "continuity_verdict": verdict,
+            "lifecycle_stage": stage,
+            "evidence": {
+                "today_change_pct": chg,
+                "today_net_inflow_yi": flow,
+                "amount_ratio_1d": ar1,
+                "amount_ratio_3d_vs_10d": ar3,
+                "core_trend": trend,
+                "seal_stability_q": seal_stability_q,
+                "sealed_count": sealed,
+            },
+            "guidance": guidance,
+        },
+        "mainline-evolution-v1",
+        input_snapshot_id,
+    )
+
+
 

@@ -42,6 +42,7 @@ from .sector import (
     calculate_ladder_health,
     calculate_leader_core_divergence,
     calculate_lifecycle_state,
+    calculate_mainline_evolution,
     calculate_rotation_migration,
     calculate_rotation_state,
     calculate_sector_cannibalization,

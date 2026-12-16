@@ -6,7 +6,7 @@ import sys
 import unittest
 from pathlib import Path
 
-from tools.calculations import calculate_daily_review_pipeline
+from tools.calculations import calculate_daily_review_pipeline, calculate_mainline_evolution
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -94,3 +94,56 @@ class DailyReviewPipelineTest(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)
         self.assertEqual(data["status"], "complete")
+
+    def test_mainline_evolution_verdicts(self):
+        no_base = calculate_mainline_evolution(previous_mainline=None)
+        self.assertEqual(no_base["value"]["continuity_verdict"], "no_previous_baseline")
+
+        strong = calculate_mainline_evolution(
+            previous_mainline={"sector": "半导体", "state": "启动"},
+            today_change_pct=3.2, today_net_inflow_yi=25.0,
+            amount_ratio_1d=1.35, core_trend="above_ma20",
+            seal_stability_q=85.0, sealed_count=6,
+        )
+        self.assertEqual(strong["value"]["continuity_verdict"], "continued_strengthened")
+        self.assertEqual(strong["value"]["lifecycle_stage"], "加速")
+
+        weak = calculate_mainline_evolution(
+            previous_mainline={"sector": "半导体", "state": "扩散"},
+            today_change_pct=-2.1, today_net_inflow_yi=-18.0,
+            amount_ratio_1d=0.8, core_trend="break_ma20",
+        )
+        self.assertEqual(weak["value"]["continuity_verdict"], "weakened_or_falsified")
+        self.assertEqual(weak["value"]["lifecycle_stage"], "衰退")
+
+    def test_pipeline_runs_capacity_and_previous_mainline_evolution(self):
+        ctx = self._sample_context()
+        ctx["payload"]["sentiment"]["total_turnover_billion"] = 18000.0
+        ctx["payload"]["mainline_sector_kline"] = {
+            "sectors": {
+                "半导体": {
+                    "latest_change_pct": "+3.10%",
+                    "turnover_billion": 800.0,
+                    "amount_ratio_1d": 1.35,
+                    "amount_ratio_3d_vs_10d": 1.25,
+                    "net_inflow_billion": 28.0,
+                    "core_trend_hint": "above_ma20",
+                }
+            }
+        }
+        ctx["payload"]["sector_quality_dimensions"] = {
+            "半导体": {
+                "seal_stability_q": 82.0,
+                "limit_up_diffusion": {"sealed_count": 6, "broken_count": 1, "touched_count": 7},
+                "ladder_completeness": {"max_height": 3, "consecutive_count": 2, "first_board_count": 4, "has_tier_structure": True},
+            }
+        }
+        res = calculate_daily_review_pipeline(
+            context=ctx,
+            market_regime="S3",
+            previous_mainline={"sector": "半导体", "state": "启动"},
+        )
+        summary = res["value"]["summary"]
+        self.assertEqual(summary["mainline_capacity_tier"], "mega_mainline")
+        self.assertEqual(summary["previous_mainline_verdict"], "continued_strengthened")
+        self.assertEqual(summary["previous_mainline_lifecycle"], "加速")

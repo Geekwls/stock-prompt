@@ -252,7 +252,19 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         self.assertEqual(res["latest_price"], 105.0)
         self.assertEqual(res["change_pct"], "+5.00%")
         self.assertEqual(res["morning_call_auction"]["auction_change_pct"], "+2.00%")
+        self.assertEqual(res["morning_call_auction"]["volume_hand"], 500.0)
+        self.assertEqual(res["morning_call_auction"]["amount_yuan"], 5100000.0)
         self.assertEqual(res["intraday_strength_label"], "强势放量：全天站上分时均线上方运行")
+
+    @patch.object(SERVER, "http_get")
+    def test_fetch_index_realtime_quotes_parses_short_format(self, mock_get):
+        mock_get.return_value = (
+            'v_s_sh000001="1~上证指数~000001~3850.20~+12.30~+0.32~120000~45000000~0~650000.00";'
+        )
+        res = SERVER.fetch_index_realtime_quotes(["SHCI"])
+        self.assertEqual(res["data_status"], "ok")
+        self.assertAlmostEqual(res["indices"]["SHCI"]["change_pct"], 0.32, places=2)
+        self.assertEqual(res["indices"]["SHCI"]["price"], 3850.20)
 
     @patch.object(SERVER, "http_get")
     def test_fetch_market_sentiment_parsing(self, mock_get):

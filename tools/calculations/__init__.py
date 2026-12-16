@@ -19,8 +19,10 @@ from .market import (
     calculate_sentiment_subscores,
     calculate_tactical_position_budget,
     calculate_volume_deviation,
+    classify_market_regime,
     filter_intraday_impulse,
     reconcile_watchlist_triggers,
+    resolve_auction_capture,
 )
 from .lifecycle import (
     LIFECYCLE_ALIASES,
@@ -70,4 +72,3 @@ from .stock import (
     validate_position_context,
     validate_stock_hard_gate,
 )
-

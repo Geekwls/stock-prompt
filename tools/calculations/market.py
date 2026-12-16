@@ -1,6 +1,7 @@
 """市场状态、概率、空间与机会函数。"""
 
 import math
+import re
 
 from tools.probability_contract import SUM_TOLERANCE, probability_scale
 
@@ -16,6 +17,98 @@ REGIME_PRIORS = {
     "S5": {"up": 25.0, "side": 45.0, "down": 30.0},
     "S6": {"up": 10.0, "side": 25.0, "down": 65.0},
 }
+
+REGIME_ORDER = ("S0", "S1", "S2", "S3", "S4", "S5", "S6")
+# 跨大类用于状态机防抖：同类内部切换不触发滞回。
+REGIME_GROUPS = {
+    "S0": "panic", "S6": "panic",
+    "S1": "repair_range", "S2": "repair_range",
+    "S3": "trend", "S4": "trend",
+    "S5": "distribution",
+}
+
+# Regime 量化评分：理想区间为经验值（未校准），仅用于横向比较 S0-S6 匹配度。
+REGIME_SCORE_WEIGHTS = {
+    "ma5_gap_pct": 0.10,
+    "ma20_gap_pct": 0.20,
+    "amount_ratio_5d": 0.15,
+    "break_rate": 0.20,
+    "red_rate": 0.20,
+    "limit_down_count": 0.15,
+}
+REGIME_SCORE_TOLERANCES = {
+    "ma5_gap_pct": 2.0,
+    "ma20_gap_pct": 2.5,
+    "amount_ratio_5d": 0.25,
+    "break_rate": 20.0,
+    "red_rate": 20.0,
+    "limit_down_count": 8.0,
+}
+REGIME_SCORE_PROFILES = {
+    "S0": {"ma5_gap_pct": (-15.0, -1.0), "ma20_gap_pct": (-18.0, -1.5),
+           "amount_ratio_5d": (0.2, 0.85), "break_rate": (35.0, 90.0),
+           "red_rate": (0.0, 25.0), "limit_down_count": (10.0, 100.0)},
+    "S1": {"ma5_gap_pct": (0.0, 2.5), "ma20_gap_pct": (-2.5, 0.5),
+           "amount_ratio_5d": (1.0, 1.6), "break_rate": (0.0, 25.0),
+           "red_rate": (30.0, 65.0), "limit_down_count": (0.0, 5.0)},
+    "S2": {"ma5_gap_pct": (-1.5, 1.5), "ma20_gap_pct": (-2.0, 2.0),
+           "amount_ratio_5d": (0.8, 1.2), "break_rate": (15.0, 35.0),
+           "red_rate": (40.0, 60.0), "limit_down_count": (0.0, 5.0)},
+    "S3": {"ma5_gap_pct": (0.3, 2.8), "ma20_gap_pct": (0.5, 3.0),
+           "amount_ratio_5d": (1.2, 1.8), "break_rate": (0.0, 25.0),
+           "red_rate": (50.0, 68.0), "limit_down_count": (0.0, 5.0)},
+    "S4": {"ma5_gap_pct": (0.8, 5.0), "ma20_gap_pct": (1.5, 8.0),
+           "amount_ratio_5d": (1.0, 1.8), "break_rate": (0.0, 20.0),
+           "red_rate": (60.0, 90.0), "limit_down_count": (0.0, 3.0)},
+    "S5": {"ma5_gap_pct": (-1.0, 2.5), "ma20_gap_pct": (0.0, 6.0),
+           "amount_ratio_5d": (1.2, 2.5), "break_rate": (35.0, 80.0),
+           "red_rate": (20.0, 55.0), "limit_down_count": (0.0, 10.0)},
+    "S6": {"ma5_gap_pct": (-6.0, -0.5), "ma20_gap_pct": (-8.0, -0.5),
+           "amount_ratio_5d": (0.9, 1.8), "break_rate": (35.0, 80.0),
+           "red_rate": (0.0, 40.0), "limit_down_count": (5.0, 20.0)},
+}
+REGIME_HYSTERESIS_MARGIN = 15.0
+REGIME_SOFT_MIX_MARGIN = 15.0
+REGIME_SOFT_MIX_WEIGHTS = (0.7, 0.3)
+
+# 贝叶斯证据簇相关性折扣与 90% 上限解锁参数。
+EVIDENCE_CLUSTER_LABELS = ("E1", "E2", "E3", "E4")
+BAYES_CORRELATION_LR_THRESHOLD = 1.5
+BAYES_CORRELATION_POWER = 0.6
+BAYES_E1_E2_EFFECTIVE_CLUSTERS = 1.5
+
+# 9:25 竞价抓取重试与 ⚪ 归因（减少接口未刷新导致的误杀，同时保留缺失即 N/A 纪律）。
+AUCTION_REQUIRED_FIELDS = ("index_gap", "leader_gap", "leader_amount_ratio", "nuclear_count")
+AUCTION_RETRY_TIMES = ("09:25:05", "09:25:15", "09:25:30")
+AUCTION_ABORT_DEADLINE = "09:25:45"
+AUCTION_ABORT_REASONS = ("API_TIMEOUT", "FIELD_MISSING", "MARKET_EXTREME")
+
+
+def _band_match(value, low, high, tolerance):
+    """0-1 区间匹配度：落在理想区间得 1，越界按容差线性衰减。"""
+    if low <= value <= high:
+        return 1.0
+    if tolerance <= 0:
+        return 0.0
+    distance = (low - value) if value < low else (value - high)
+    return max(0.0, 1.0 - distance / tolerance)
+
+
+def _time_key(value):
+    """把 HH:MM:SS / ISO 时间戳归一为可比较的 "HH:MM:SS"；无法解析返回 None。"""
+    if value is None:
+        return None
+    match = re.search(r"(\d{1,2}):(\d{2})(?::(\d{2}))?", str(value))
+    if not match:
+        return None
+    try:
+        hour, minute = int(match.group(1)), int(match.group(2))
+        second = int(match.group(3)) if match.group(3) else 0
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59 and 0 <= second <= 59):
+        return None
+    return f"{hour:02d}:{minute:02d}:{second:02d}"
 
 
 SENTIMENT_WEIGHTS = {
@@ -273,37 +366,379 @@ def calculate_market_regime(features, input_snapshot_id=None):
     return result("N/A", "market-regime-rules-v1", input_snapshot_id, missing, "unavailable")
 
 
+def _extract_regime_feature_inputs(preopen_context):
+    """从 get_preopen_context 信封/主体提取 T-1 Regime 量化输入；只读取已有字段，不补造。"""
+    raw = {}
+    if not isinstance(preopen_context, dict):
+        return raw
+    ctx = preopen_context
+    for key in ("payload", "value"):
+        if isinstance(ctx.get(key), dict):
+            ctx = ctx[key]
+            break
+
+    indices = ctx.get("indices")
+    index_block = None
+    if isinstance(indices, dict):
+        if isinstance(indices.get("SHCI"), dict):
+            index_block = indices["SHCI"]
+        else:
+            index_block = next((item for item in indices.values() if isinstance(item, dict)), None)
+    if isinstance(index_block, dict):
+        close = index_block.get("latest_close")
+        days = index_block.get("days")
+        if close is None and isinstance(days, list) and days and isinstance(days[-1], dict):
+            close = days[-1].get("close")
+        raw["close"] = close
+        raw["ma5"] = index_block.get("ma5")
+        raw["ma20"] = index_block.get("ma20")
+
+    sentiment = ctx.get("sentiment")
+    if isinstance(sentiment, dict):
+        raw["break_rate"] = sentiment.get("exact_break_rate")
+        if raw["break_rate"] is None:
+            raw["break_rate"] = sentiment.get("blown_ratio")
+        extreme = sentiment.get("extreme_loss_inputs")
+        limit_down = None
+        if isinstance(extreme, dict):
+            limit_down = extreme.get("limit_down_count")
+        if limit_down is None:
+            limit_down = sentiment.get("dt_count")
+        if limit_down is None:
+            limit_down = sentiment.get("limit_down_count")
+        raw["limit_down_count"] = limit_down
+
+    breadth = ctx.get("breadth")
+    if isinstance(breadth, dict):
+        snapshot = breadth.get("latest_exact_snapshot")
+        red_rate = None
+        if isinstance(snapshot, dict):
+            red_rate = snapshot.get("red_rate")
+            if red_rate is None:
+                try:
+                    up = float(snapshot.get("up_count"))
+                    down = float(snapshot.get("down_count"))
+                    flat = float(snapshot.get("flat_count") or 0)
+                    total = up + down + flat
+                    if total > 0:
+                        red_rate = up / total * 100.0
+                except (TypeError, ValueError):
+                    red_rate = None
+        if red_rate is None:
+            window = breadth.get("days_window")
+            if isinstance(window, list) and window and isinstance(window[-1], dict):
+                red_rate = window[-1].get("red_rate")
+        raw["red_rate"] = red_rate
+
+    volume = ctx.get("volume")
+    if isinstance(volume, dict):
+        raw["amount_ratio_5d"] = volume.get("ratio_5d")
+        if raw["amount_ratio_5d"] is None:
+            raw["amount_ratio_5d"] = volume.get("amount_ratio_5d")
+    for key in ("amount_ratio_5d", "turnover_ratio_5d", "volume_ratio_5d"):
+        if raw.get("amount_ratio_5d") is None and ctx.get(key) is not None:
+            raw["amount_ratio_5d"] = ctx.get(key)
+    return {key: value for key, value in raw.items() if value is not None}
+
+
+def classify_market_regime(
+    preopen_context=None,
+    previous_regime=None,
+    close=None,
+    ma5=None,
+    ma20=None,
+    amount_ratio_5d=None,
+    break_rate=None,
+    red_rate=None,
+    limit_down_count=None,
+    features=None,
+    hysteresis_margin=None,
+    mix_margin=None,
+    input_snapshot_id=None,
+    **aliases,
+):
+    """用 get_preopen_context 的 T-1 客观指标给 S0-S6 打分并输出平滑后的先验。
+
+    五类核心输入（缺任一即 `N/A`，不猜默认值）：
+    - 指数收盘相对 MA5 / MA20 的位置（由 `close`、`ma5`、`ma20` 计算）；
+    - 两市量能相对前 5 日均量的比值 `amount_ratio_5d`；
+    - T-1 全市场真实炸板率 `break_rate`；
+    - T-1 市场广度红盘率 `red_rate`；
+    - T-1 跌停家数 `limit_down_count`。
+
+    平滑规则：
+    - 跨大类跳变且 top1/top2 匹配分差小于阈值时，维持昨日 Regime（滞回），
+      输出 `regime_transition_warning`；
+    - 非滞回情况下 top1/top2 分差小于阈值时，按 0.7/0.3 混合两者先验，
+      再送入 `calculate_bayesian_posterior`；
+    - 评分区间与容差为未校准经验值，只用于横向比较，不构成收益承诺。
+    """
+    formula_version = "market-regime-quant-v1"
+    feature_aliases = {
+        "index_close": "close", "latest_close": "close", "close": "close",
+        "ma5": "ma5", "ma20": "ma20",
+        "amount_ratio_5d": "amount_ratio_5d", "volume_ratio": "amount_ratio_5d",
+        "volume_ratio_5d": "amount_ratio_5d", "turnover_ratio": "amount_ratio_5d",
+        "turnover_ratio_5d": "amount_ratio_5d", "amount_ratio": "amount_ratio_5d",
+        "break_rate": "break_rate", "exact_break_rate": "break_rate",
+        "red_rate": "red_rate", "up_ratio": "red_rate",
+        "limit_down_count": "limit_down_count", "dt_count": "limit_down_count",
+        "limit_down": "limit_down_count",
+    }
+    if preopen_context is None:
+        for context_key in ("context", "preopen_context_result"):
+            if isinstance(aliases.get(context_key), dict):
+                preopen_context = aliases[context_key]
+                break
+    values = _extract_regime_feature_inputs(preopen_context)
+    if isinstance(features, dict):
+        if previous_regime is None and features.get("previous_regime") is not None:
+            previous_regime = features.get("previous_regime")
+        for key, value in features.items():
+            target = feature_aliases.get(key)
+            if target and value is not None:
+                values[target] = value
+    for key, value in {
+        "close": close, "ma5": ma5, "ma20": ma20,
+        "amount_ratio_5d": amount_ratio_5d, "break_rate": break_rate,
+        "red_rate": red_rate, "limit_down_count": limit_down_count,
+    }.items():
+        if value is not None:
+            values[key] = value
+    for key, value in aliases.items():
+        if key in ("yesterday_regime", "prior_regime") and previous_regime is None:
+            previous_regime = value
+            continue
+        target = feature_aliases.get(key)
+        if target and value is not None:
+            values[target] = value
+
+    required = ("close", "ma5", "ma20", "amount_ratio_5d", "break_rate", "red_rate", "limit_down_count")
+    missing = [name for name in required if values.get(name) is None]
+    if missing:
+        return result("N/A", formula_version, input_snapshot_id, missing, "unavailable")
+
+    try:
+        close_v = float(values["close"])
+        ma5_v = float(values["ma5"])
+        ma20_v = float(values["ma20"])
+        amount_ratio = float(values["amount_ratio_5d"])
+        break_v = coerce_percent("break_rate", values["break_rate"])
+        red_v = coerce_percent("red_rate", values["red_rate"])
+        limit_down_v = float(values["limit_down_count"])
+    except (TypeError, ValueError) as exc:
+        return result("N/A", formula_version, input_snapshot_id,
+                      ["numeric_regime_inputs"], "unavailable", detail=str(exc))
+    if close_v <= 0 or ma5_v <= 0 or ma20_v <= 0 or amount_ratio < 0 or limit_down_v < 0:
+        return result("N/A", formula_version, input_snapshot_id,
+                      ["regime_input_range"], "unavailable")
+
+    previous = None
+    if previous_regime is not None:
+        previous = str(previous_regime).strip().upper()
+        if previous not in REGIME_PRIORS:
+            return result("N/A", formula_version, input_snapshot_id,
+                          ["previous_regime"], "unavailable")
+
+    features_value = {
+        "ma5_gap_pct": round((close_v - ma5_v) / ma5_v * 100.0, 4),
+        "ma20_gap_pct": round((close_v - ma20_v) / ma20_v * 100.0, 4),
+        "amount_ratio_5d": round(amount_ratio, 4),
+        "break_rate": round(break_v, 4),
+        "red_rate": round(red_v, 4),
+        "limit_down_count": round(limit_down_v, 4),
+    }
+
+    scores = {}
+    for regime in REGIME_ORDER:
+        profile = REGIME_SCORE_PROFILES[regime]
+        total = 0.0
+        for feature, weight in REGIME_SCORE_WEIGHTS.items():
+            low, high = profile[feature]
+            total += weight * _band_match(
+                features_value[feature], low, high, REGIME_SCORE_TOLERANCES[feature]
+            )
+        scores[regime] = round(total * 100.0, 2)
+
+    ranked = sorted(REGIME_ORDER, key=lambda name: (-scores[name], REGIME_ORDER.index(name)))
+    raw_regime, second_regime = ranked[0], ranked[1]
+    margin = round(scores[raw_regime] - scores[second_regime], 2)
+    hysteresis_threshold = REGIME_HYSTERESIS_MARGIN if hysteresis_margin is None else max(0.0, float(hysteresis_margin))
+    mix_threshold = REGIME_SOFT_MIX_MARGIN if mix_margin is None else max(0.0, float(mix_margin))
+    cross_group = bool(
+        previous is not None
+        and raw_regime != previous
+        and REGIME_GROUPS.get(raw_regime) != REGIME_GROUPS.get(previous)
+    )
+    hysteresis_applied = bool(cross_group and margin < hysteresis_threshold)
+    transition_warning = None
+    if hysteresis_applied:
+        final_regime = previous
+        transition_warning = (
+            f"raw_regime={raw_regime} 与昨日 Regime={previous} 跨大类跳变，"
+            f"但匹配分差 {margin} < {hysteresis_threshold}，暂维持 {previous}，需次日复核"
+        )
+    else:
+        final_regime = raw_regime
+
+    states = ("up", "side", "down")
+    if hysteresis_applied:
+        prior_basis = "hysteresis_hold"
+        mix_weights = {final_regime: 1.0}
+        prior = {state: float(REGIME_PRIORS[final_regime][state]) for state in states}
+    elif margin < mix_threshold:
+        prior_basis = "soft_mix"
+        mix_weights = {
+            raw_regime: REGIME_SOFT_MIX_WEIGHTS[0],
+            second_regime: REGIME_SOFT_MIX_WEIGHTS[1],
+        }
+        prior = {
+            state: round(
+                REGIME_PRIORS[raw_regime][state] * REGIME_SOFT_MIX_WEIGHTS[0]
+                + REGIME_PRIORS[second_regime][state] * REGIME_SOFT_MIX_WEIGHTS[1],
+                4,
+            )
+            for state in states
+        }
+        prior["side"] = round(100.0 - prior["up"] - prior["down"], 4)
+    else:
+        prior_basis = "single_regime"
+        mix_weights = {raw_regime: 1.0}
+        prior = {state: float(REGIME_PRIORS[raw_regime][state]) for state in states}
+
+    value = {
+        "regime": final_regime,
+        "final_regime": final_regime,
+        "raw_regime": raw_regime,
+        "previous_regime": previous,
+        "regime_scores": scores,
+        "score_margin": margin,
+        "top_two": [raw_regime, second_regime],
+        "cross_group_transition": cross_group,
+        "hysteresis_applied": hysteresis_applied,
+        "regime_transition_warning": transition_warning,
+        "prior": prior,
+        "mixed_prior": dict(prior),
+        "prior_basis": prior_basis,
+        "mix_weights": mix_weights,
+        "soft_mix_applied": prior_basis == "soft_mix",
+        "inputs": features_value,
+        "thresholds": {
+            "hysteresis_margin": hysteresis_threshold,
+            "mix_margin": mix_threshold,
+            "soft_mix_weights": list(REGIME_SOFT_MIX_WEIGHTS),
+        },
+        "score_rule": "REGIME_SCORE_PROFILES 未校准经验区间；仅作 S0-S6 横向比较",
+    }
+    return result(value, formula_version, input_snapshot_id)
+
+
 def calculate_bayesian_posterior(prior, likelihoods, input_snapshot_id=None, strong_aligned_clusters=0):
+    """三态先验 -> 证据簇似然更新 -> 归一化后验（v3）。
+
+    证据簇可在每个 likelihood 对象内用 `"cluster": "E1"|"E2"|"E3"|"E4"` 标注：
+    - E1（全球科技偏好）与 E2（宏观流动性）方向一致且同为主导态强信号
+      （主导态似然比均 > 1.5）时，对较弱一簇的三态似然比做 `lr ** 0.6` 幂次衰减，
+      降低同源宏观因子被重复计算导致的过度自信；
+    - 90% 单状态上限必须同时满足：方向一致的独立证据簇有效数 >= 3，且包含 E4
+      （A股内生量价）；E1 与 E2 同向时两者合计只计 1.5 个独立簇。
+    - 未标注 `cluster` 的似然仍可参与更新，但无法核验 E4，不能解锁 90% 上限；
+      历史 `strong_aligned_clusters` 参数只为兼容保留，不再单独触发 90% 上限。
+    """
     states = ("up", "side", "down")
     if any(state not in prior for state in states):
-        return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["prior"], "unavailable")
+        return result("N/A", "bayesian-posterior-v3", input_snapshot_id, ["prior"], "unavailable")
     scale, prior_error = probability_scale([prior[state] for state in states])
     if prior_error:
         return result(
-            "N/A", "bayesian-posterior-v2", input_snapshot_id,
+            "N/A", "bayesian-posterior-v3", input_snapshot_id,
             ["prior_distribution"], "unavailable", reason=prior_error,
         )
     try:
         raw = {state: float(prior[state]) * (100.0 if scale == 1.0 else 1.0) for state in states}
     except (TypeError, ValueError):
-        return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["numeric_prior"], "unavailable")
+        return result("N/A", "bayesian-posterior-v3", input_snapshot_id, ["numeric_prior"], "unavailable")
+    parsed = []
     for likelihood in likelihoods:
         if any(state not in likelihood for state in states):
-            return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["likelihood"], "unavailable")
+            return result("N/A", "bayesian-posterior-v3", input_snapshot_id, ["likelihood"], "unavailable")
         try:
             factors = {state: float(likelihood[state]) for state in states}
         except (TypeError, ValueError):
-            return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["numeric_likelihood"], "unavailable")
+            return result("N/A", "bayesian-posterior-v3", input_snapshot_id, ["numeric_likelihood"], "unavailable")
         if any(value < 0 for value in factors.values()):
-            return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["nonnegative_likelihood"], "unavailable")
+            return result("N/A", "bayesian-posterior-v3", input_snapshot_id, ["nonnegative_likelihood"], "unavailable")
+        cluster = (
+            likelihood.get("cluster")
+            or likelihood.get("evidence_cluster")
+            or likelihood.get("id")
+        )
+        cluster = str(cluster).strip().upper() if isinstance(cluster, str) and cluster.strip() else None
+        if cluster not in EVIDENCE_CLUSTER_LABELS:
+            cluster = None
+        parsed.append({"cluster": cluster, "factors": factors})
+
+    cluster_factors = {}
+    for item in parsed:
+        label = item["cluster"]
+        if label and label not in cluster_factors:
+            cluster_factors[label] = item["factors"]
+
+    correlation_discount = None
+    if "E1" in cluster_factors and "E2" in cluster_factors:
+        e1, e2 = cluster_factors["E1"], cluster_factors["E2"]
+        e1_direction = max(states, key=lambda state: e1[state])
+        e2_direction = max(states, key=lambda state: e2[state])
+        e1_max, e2_max = max(e1.values()), max(e2.values())
+        if (
+            e1_direction == e2_direction
+            and e1_max > BAYES_CORRELATION_LR_THRESHOLD
+            and e2_max > BAYES_CORRELATION_LR_THRESHOLD
+        ):
+            weaker_label = "E2" if e2_max <= e1_max else "E1"
+            weaker = cluster_factors[weaker_label]
+            before = {state: round(weaker[state], 6) for state in states}
+            for state in states:
+                weaker[state] = weaker[state] ** BAYES_CORRELATION_POWER
+            correlation_discount = {
+                "applied": True,
+                "aligned_direction": e1_direction,
+                "weaker_cluster": weaker_label,
+                "power": BAYES_CORRELATION_POWER,
+                "lr_threshold": BAYES_CORRELATION_LR_THRESHOLD,
+                "before": before,
+                "after": {state: round(weaker[state], 6) for state in states},
+            }
+
+    for item in parsed:
         for state in states:
-            raw[state] *= factors[state]
+            raw[state] *= item["factors"][state]
     total = sum(raw.values())
     if total <= 0:
-        return result("N/A", "bayesian-posterior-v2", input_snapshot_id, ["positive_likelihood"], "unavailable")
+        return result("N/A", "bayesian-posterior-v3", input_snapshot_id, ["positive_likelihood"], "unavailable")
     posterior = {state: 100.0 * raw[state] / total for state in states}
-    cap = 90.0 if strong_aligned_clusters >= 3 else 80.0
     leader = max(states, key=posterior.get)
+
+    aligned_clusters = []
+    for label in EVIDENCE_CLUSTER_LABELS:
+        factors = cluster_factors.get(label)
+        if not factors:
+            continue
+        dominant = max(states, key=lambda state: factors[state])
+        if dominant == leader and max(factors.values()) > 1.0:
+            aligned_clusters.append(label)
+    e1_aligned = "E1" in aligned_clusters
+    e2_aligned = "E2" in aligned_clusters
+    if e1_aligned and e2_aligned:
+        effective_clusters = BAYES_E1_E2_EFFECTIVE_CLUSTERS
+    else:
+        effective_clusters = (1.0 if e1_aligned else 0.0) + (1.0 if e2_aligned else 0.0)
+    if "E3" in aligned_clusters:
+        effective_clusters += 1.0
+    if "E4" in aligned_clusters:
+        effective_clusters += 1.0
+    e4_aligned = "E4" in aligned_clusters
+    cap = 90.0 if (e4_aligned and effective_clusters >= 3.0) else 80.0
     if posterior[leader] > cap:
         overflow = posterior[leader] - cap
         others = [state for state in states if state != leader]
@@ -313,35 +748,62 @@ def calculate_bayesian_posterior(prior, likelihoods, input_snapshot_id=None, str
             posterior[state] += overflow * (posterior[state] / other_total if other_total else 0.5)
     rounded = {state: round(posterior[state], 4) for state in states}
     rounded["side"] = round(100.0 - rounded["up"] - rounded["down"], 4)
-    return result(rounded, "bayesian-posterior-v2", input_snapshot_id, cap=cap)
+    return result(
+        rounded, "bayesian-posterior-v3", input_snapshot_id,
+        cap=cap,
+        aligned_clusters=aligned_clusters,
+        effective_aligned_clusters=effective_clusters,
+        strong_aligned_clusters=effective_clusters,
+        e4_aligned=e4_aligned,
+        correlation_discount=correlation_discount,
+        correlation_discount_applied=bool(correlation_discount),
+        legacy_strong_aligned_clusters=strong_aligned_clusters,
+        cap_rule="方向一致的独立簇有效数>=3 且含 E4；E1/E2 同向时合计计 1.5 个簇",
+    )
 
 
 def calculate_opportunity_score(probabilities=None, space_up=None, space_down=None, mainline_quality=None,
                                 capital_continuity=None, crowding=None, coverage=None,
                                 mode="preopen", divergence_penalty=0.0, brake_flags=0,
                                 input_snapshot_id=None, p_up=None, p_side=None, p_down=None,
-                                sentiment_score=None):
+                                sentiment_score=None, exhaustion_level=None):
+    """趋势机会分；`exhaustion_level == "high"` 时按 0.75 折减并封顶 60。"""
+    formula_version = f"opportunity-{mode}-v3"
+    if exhaustion_level is not None:
+        exhaustion_level = str(exhaustion_level).strip().lower()
+        if exhaustion_level not in ("high", "medium", "low"):
+            return result("N/A", formula_version, input_snapshot_id,
+                          ["exhaustion_level"], "unavailable")
     if probabilities is None and any(value is not None for value in (p_up, p_side, p_down)):
         probabilities = {"up": p_up, "side": p_side, "down": p_down}
     if mode == "close" and probabilities is None:
         probabilities = sentiment_score
     coverage = coerce_percent("coverage", coverage)
     if coverage is None:
-        return result("N/A", f"opportunity-{mode}-v2", input_snapshot_id, ["coverage"], "unavailable")
+        return result("N/A", formula_version, input_snapshot_id, ["coverage"], "unavailable")
     if coverage < 70:
-        return result("N/A", f"opportunity-{mode}-v2", input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
+        return result("N/A", formula_version, input_snapshot_id, ["coverage>=70"], "unavailable", coverage=coverage)
     if mode == "close":
         values = {"sentiment": probabilities, "resonance": mainline_quality, "continuity": capital_continuity}
         missing = [name for name, value in values.items() if value is None]
         if missing:
-            return result("N/A", "opportunity-close-v2", input_snapshot_id, missing, "unavailable")
+            return result("N/A", formula_version, input_snapshot_id, missing, "unavailable")
         for name, value in values.items():
             require_range(name, value)
         require_range("divergence_penalty", divergence_penalty, 0, 20)
         score = clamp(0.3 * probabilities + 0.4 * mainline_quality + 0.3 * capital_continuity - divergence_penalty)
         if brake_flags >= 4:
             score = min(score, 35.0)
-        return result(round(score, 4), "opportunity-close-v2", input_snapshot_id, brake_applied=brake_flags >= 4)
+        pre_exhaustion = score
+        if exhaustion_level == "high":
+            score = min(score * 0.75, 60.0)
+        return result(
+            round(score, 4), formula_version, input_snapshot_id,
+            brake_applied=brake_flags >= 4,
+            exhaustion_level=exhaustion_level,
+            exhaustion_penalty_applied=exhaustion_level == "high",
+            pre_exhaustion_score=round(pre_exhaustion, 4),
+        )
 
     components = {}
     if isinstance(probabilities, dict):
@@ -392,10 +854,21 @@ def calculate_opportunity_score(probabilities=None, space_up=None, space_down=No
     weighted = [(value, weight) for name, (value, weight) in components.items() if name != "crowding"]
     weight_sum = sum(weight for _, weight in weighted)
     if not weighted or weight_sum <= 0:
-        return result("N/A", "opportunity-preopen-v2", input_snapshot_id, missing, "unavailable")
+        return result("N/A", formula_version, input_snapshot_id, missing, "unavailable")
     product = math.prod(max(value, 0.0) ** (weight / weight_sum) for value, weight in weighted)
     product *= components.get("crowding", (1.0, 0.0))[0]
-    return result(round(100.0 * product, 4), "opportunity-preopen-v2", input_snapshot_id, missing, factors=sorted(components))
+    score = 100.0 * product
+    pre_exhaustion = score
+    if exhaustion_level == "high":
+        # 高透支（利好出尽/潜伏盘兑现）对趋势机会分施加折减，并封顶在 60。
+        score = min(score * 0.75, 60.0)
+    return result(
+        round(score, 4), formula_version, input_snapshot_id, missing,
+        factors=sorted(components),
+        exhaustion_level=exhaustion_level,
+        exhaustion_penalty_applied=exhaustion_level == "high",
+        pre_exhaustion_score=round(pre_exhaustion, 4),
+    )
 
 
 def calculate_price_range(price=None, atr14=None, regular_multiplier=0.8, extreme_multiplier=1.5,
@@ -463,6 +936,7 @@ def calculate_auction_traffic_light(
     nuclear_count=None,
     limit_up_seal_ratio=None,
     input_snapshot_id=None,
+    exhaustion_level=None,
 ):
     """
     9:25 集合竞价极速红绿灯与剧本匹配纯函数。
@@ -480,7 +954,16 @@ def calculate_auction_traffic_light(
     实战约束：`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count`
     均为必填——缺任一即 `N/A`，不得用 0/1 默认值伪造「黄灯平开」可执行结论。
     `index_amount_ratio` 为历史兼容参数，当前不参与判定（deprecated）。
+    传入 `exhaustion_level="high"`（来自 `assess_catalyst_exhaustion` 的 `exhaustion_risk`）
+    时，绿灯仍保留，但剧本 A 的执行动作自动降级为「禁止竞价/开盘追高，仅限分歧回踩
+    S1 或 Pivot 承接低吸」，并输出 `scenario_downgraded=true`。
     """
+    formula_version = "auction-traffic-light-v3"
+    if exhaustion_level is not None:
+        exhaustion_level = str(exhaustion_level).strip().lower()
+        if exhaustion_level not in ("high", "medium", "low"):
+            return result("N/A", formula_version, input_snapshot_id,
+                          ["exhaustion_level"], "unavailable")
     required = {
         "index_gap": index_gap,
         "leader_gap": leader_gap,
@@ -489,7 +972,7 @@ def calculate_auction_traffic_light(
     }
     missing = [name for name, value in required.items() if value is None]
     if missing:
-        return result("N/A", "auction-traffic-light-v2", input_snapshot_id, missing, "unavailable")
+        return result("N/A", formula_version, input_snapshot_id, missing, "unavailable")
     try:
         idx_gap = float(index_gap)
         ldr_gap = float(leader_gap)
@@ -497,8 +980,9 @@ def calculate_auction_traffic_light(
         nuc_cnt = int(nuclear_count)
         seal_rt = float(limit_up_seal_ratio) if limit_up_seal_ratio is not None else 0.0
     except (TypeError, ValueError):
-        return result("N/A", "auction-traffic-light-v2", input_snapshot_id, ["numeric_parameters"], "unavailable")
+        return result("N/A", formula_version, input_snapshot_id, ["numeric_parameters"], "unavailable")
 
+    scenario_downgraded = False
     if nuc_cnt >= 2 or (nuc_cnt >= 1 and ldr_gap <= -5.0) or idx_gap <= -1.0:
         light = "red"
         scenario = "C"
@@ -509,6 +993,12 @@ def calculate_auction_traffic_light(
         scenario = "A"
         sentiment = "bullish"
         action = "主线超预期强开，允许打板第一身位先锋，持仓享受溢价，切勿盲目追高无承接的后排跟风。"
+        if exhaustion_level == "high":
+            scenario_downgraded = True
+            action = (
+                "高透支预警：禁止竞价/开盘追高，仅限分歧回踩 S1 或 Pivot 承接低吸；"
+                "原剧本A打板第一身位先锋动作已自动降级，严禁开盘打板追高。"
+            )
     else:
         light = "yellow"
         scenario = "B"
@@ -518,8 +1008,12 @@ def calculate_auction_traffic_light(
     value = {
         "traffic_light": light,
         "matched_scenario": scenario,
+        "original_scenario": scenario,
+        "scenario_downgraded": scenario_downgraded,
         "auction_sentiment": sentiment,
         "action_guidance": action,
+        "exhaustion_level": exhaustion_level,
+        "risk_flags": ["exhaustion_high"] if exhaustion_level == "high" else [],
         "metrics": {
             "index_gap": round(idx_gap, 2),
             "leader_gap": round(ldr_gap, 2),
@@ -527,7 +1021,105 @@ def calculate_auction_traffic_light(
             "nuclear_count": nuc_cnt,
         },
     }
-    return result(value, "auction-traffic-light-v2", input_snapshot_id)
+    return result(value, formula_version, input_snapshot_id)
+
+
+def resolve_auction_capture(
+    attempts,
+    deadline=AUCTION_ABORT_DEADLINE,
+    now=None,
+    market_extreme=None,
+    input_snapshot_id=None,
+):
+    """合并 9:25 竞价阶梯重试结果，区分数据超时、字段缺失与行情极端。
+
+    `attempts` 为按时间顺序排列的尝试列表，每项可包含：
+    - `at`: "HH:MM:SS" 或 ISO 时间；
+    - `fields`: 主数据源字段（`index_gap` / `leader_gap` / `leader_amount_ratio` /
+      `nuclear_count`）；
+    - `fallback`: 备用源字段（仅主源缺失时补齐同一字段）；
+    - `error`: 本次调用异常（如 `"API_TIMEOUT"` / `"timeout"`）；
+    - `market_extreme`: 是否满足极端行情（核按钮>=2 或指数<=-1%）。
+
+    合并规则：主源取最后一次非空值；主源从未取到时才用备用源。截止时间前仍缺字段
+    返回 `next_action="retry"`；到截止时间仍未齐全才给出 `abort_reason`：
+    - 有超时错误证据 → `API_TIMEOUT`；
+    - 否则 → `FIELD_MISSING`；
+    - 字段齐全但市场极端 → `MARKET_EXTREME`（供台账记录放弃开仓归因）。
+    """
+    formula_version = "auction-capture-v1"
+    if not isinstance(attempts, list) or not attempts:
+        return result("N/A", formula_version, input_snapshot_id, ["attempts"], "unavailable")
+    primary, fallback = {}, {}
+    errors = []
+    last_errors = []
+    extreme = market_extreme is True
+    last_at = None
+    for item in attempts:
+        if not isinstance(item, dict):
+            return result("N/A", formula_version, input_snapshot_id, ["attempts_item"], "unavailable")
+        fields = item.get("fields") if isinstance(item.get("fields"), dict) else {}
+        backup = item.get("fallback") if isinstance(item.get("fallback"), dict) else {}
+        for key in AUCTION_REQUIRED_FIELDS:
+            if fields.get(key) is not None:
+                primary[key] = fields[key]
+            if backup.get(key) is not None:
+                fallback[key] = backup[key]
+        if item.get("error"):
+            errors.append(str(item["error"]))
+        item_errors = []
+        if item.get("error"):
+            item_errors.append(str(item["error"]))
+        if isinstance(item.get("errors"), list):
+            item_errors.extend(str(error) for error in item["errors"])
+        last_errors = item_errors
+        if item.get("market_extreme") is True:
+            extreme = True
+        if item.get("at") is not None:
+            last_at = item.get("at")
+    merged, sources, missing = {}, {}, []
+    for key in AUCTION_REQUIRED_FIELDS:
+        if key in primary:
+            merged[key] = primary[key]
+            sources[key] = "primary"
+        elif key in fallback:
+            merged[key] = fallback[key]
+            sources[key] = "fallback"
+        else:
+            missing.append(key)
+    resolved = not missing
+    current = _time_key(now) or _time_key(last_at)
+    deadline_key = _time_key(deadline)
+    deadline_reached = bool(deadline_key and current and current >= deadline_key)
+    # 只认最后一次尝试的超时证据：早期超时但后续成功取数（仍缺字段）应归因字段缺失。
+    timeout_evidence = any("TIMEOUT" in error.upper() or "超时" in error for error in last_errors)
+    if resolved:
+        next_action = "submit"
+    else:
+        next_action = "abort" if deadline_reached else "retry"
+    abort_reason = None
+    if resolved and extreme:
+        abort_reason = "MARKET_EXTREME"
+    elif not resolved and next_action == "abort":
+        abort_reason = "API_TIMEOUT" if timeout_evidence else "FIELD_MISSING"
+    value = {
+        "fields": merged,
+        "field_sources": sources,
+        "missing": missing,
+        "resolved": resolved,
+        "next_action": next_action,
+        "abort_reason": abort_reason,
+        "market_extreme": extreme,
+        "attempts": len(attempts),
+        "errors": errors,
+        "retry_schedule": list(AUCTION_RETRY_TIMES),
+        "deadline": deadline,
+        "deadline_reached": deadline_reached,
+    }
+    return result(
+        value, formula_version, input_snapshot_id, missing,
+        "complete" if resolved else "partial",
+    )
 
 
 def calculate_sentiment_opportunity_score(
@@ -1431,4 +2023,3 @@ def calculate_daily_review_pipeline(
         missing.append("market_regime")
     status = "partial" if missing else "complete"
     return result(value, "daily-review-pipeline-v1", input_snapshot_id, missing, status)
-

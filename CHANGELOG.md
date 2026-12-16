@@ -1,5 +1,14 @@
 # CHANGELOG (更新日志)
 
+## [Unreleased]
+
+### 🧠 盘前推演确定性增强：相关性折扣、Regime 防抖、透支联动与竞价重试
+
+- **贝叶斯证据簇相关性折扣 (`bayesian-posterior-v3`)**：`likelihoods` 支持 `cluster=E1/E2/E3/E4`；E1/E2 同向强信号（主导态似然比均 >1.5）时对较弱一簇做 `lr ** 0.6` 衰减；90% 单状态上限必须包含 E4 且方向一致有效独立簇 ≥3，E1/E2 同向合计只计 1.5 个簇；未标注簇标签的历史调用不能解锁 90% 上限。
+- **Regime 量化分类 (`classify_market_regime`, `market-regime-quant-v1`)**：消费 `get_preopen_context` 的 T-1 MA5/MA20、量能比、真实炸板率、红盘率与跌停家数，为 S0–S6 打匹配分；跨大类低分差跳变时维持昨日 Regime 并输出 `regime_transition_warning`，非滞回且 top2 分差 <15 时按 0.7/0.3 软混合先验。`get_preopen_context` 新增 `payload.volume.ratio_5d`（T-1 两市成交额 / 前 5 日均量）。
+- **透支审计联动 (`opportunity-preopen-v3` / `auction-traffic-light-v3`)**：`calculate_opportunity_score` 接受 `exhaustion_level`，`high` 时乘 0.75 并封顶 60；`calculate_auction_traffic_light` 在绿灯剧本 A 下遇 `high` 自动降级为「禁止竞价/开盘追高，仅限分歧回踩 S1 或 Pivot 承接低吸」，输出 `scenario_downgraded=true`。
+- **9:25 竞价重试与 ⚪ 归因**：新增 `scripts/auction_capture.py`（09:25:05/15/30 阶梯重试，09:25:45 截止；`leader_gap`/`leader_amount_ratio` 分时↔实时行情互为备源，`nuclear_count` 情绪包↔跌停池 09:25 封死计数互为备源）；新增 `resolve_auction_capture` 纯函数与 `eval record --market-phase auction --abort-reason API_TIMEOUT|FIELD_MISSING|MARKET_EXTREME`；`eval report` 输出放弃开仓归因及 API_TIMEOUT 样本的实际上涨日统计。
+
 ## [v8.1.17] - 2026-12-15
 
 ### 🧹 移除个股诊断的股权质押要求

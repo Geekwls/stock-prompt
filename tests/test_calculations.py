@@ -36,7 +36,7 @@ class MarketCalculationsTest(unittest.TestCase):
             {"up": 60, "side": 30, "down": 10}, 8, 4, 80, 90, 20, coverage=100,
         )
         close = calculate_opportunity_score(80, mainline_quality=70, capital_continuity=90, mode="close", coverage=100)
-        self.assertEqual(preopen["formula_version"], "opportunity-preopen-v2")
+        self.assertEqual(preopen["formula_version"], "opportunity-preopen-v3")
         self.assertEqual(close["value"], 79.0)
         self.assertEqual(calculate_opportunity_score(80, mainline_quality=70, capital_continuity=90, mode="close", brake_flags=4, coverage=100)["value"], 35.0)
 

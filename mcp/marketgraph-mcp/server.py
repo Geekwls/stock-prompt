@@ -3166,6 +3166,9 @@ def fetch_stock_timeline(symbol: str) -> Dict[str, Any]:
                     "time": tm_str,
                     "auction_price": c_p,
                     "auction_change_pct": f"{((c_p - pre_close) / pre_close * 100):+.2f}%" if pre_close > 0 else "0.00%",
+                    "volume_hand": round(vol_hand, 2),
+                    "amount_yuan": round(amt_yuan, 2),
+                    "amount_billion": round(amt_yuan / 100000000.0, 4),
                 }
 
             if h_p > max_price:
@@ -3417,6 +3420,8 @@ def fetch_preopen_context(
             "ladder": lambda: fetch_limit_up_ladder(anchor),
             "breadth": lambda: fetch_market_breadth(days=2),
         }
+        if idx_res is not None and isinstance(idx_res.get("indices"), dict):
+            tasks["volume_ratio_5d"] = lambda: _preopen_volume_block(idx_res, anchor)
     task_res = _run_parallel_tasks(tasks)
 
     # 2. sentiment（锚定 T-1；partial 保留用于定性，精确评分禁用）
@@ -3463,6 +3468,16 @@ def fetch_preopen_context(
             payload["breadth"] = breadth_res
     else:
         missing.append("breadth")
+
+    # 5. volume（T-1 两市成交额 / 前5日均量；供 Regime 量化分类）
+    volume_task_present = "volume_ratio_5d" in tasks
+    volume_block, volume_exc = task_res.get("volume_ratio_5d", (None, None))
+    if volume_exc is not None:
+        missing.append(f"volume_ratio_5d({type(volume_exc).__name__})")
+    elif volume_block:
+        payload["volume"] = volume_block
+    elif volume_task_present:
+        missing.append("volume_ratio_5d")
 
     if sectors and isinstance(sectors, list):
         clean_sectors = [s.strip() for s in sectors if isinstance(s, str) and s.strip()]
@@ -3592,6 +3607,96 @@ def _historical_turnovers_from_index(dates: List[str]) -> Optional[Tuple[Dict[st
     if len(mapping) < 3:
         return None
     return mapping, "fetch_em_index_daily(沪深指数日K成交额)"
+
+
+def _preopen_volume_block(index_result: Any, anchor: Optional[str]) -> Optional[Dict[str, Any]]:
+    """T-1 两市成交额相对前 5 日均量比（供 Regime 量化分类）；缺失返回 None。"""
+    if not anchor:
+        return None
+    cache_key = f"preopen_volume_{anchor}"
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+    dates = _session_dates_ending_at(index_result, anchor, 6)
+    if len(dates) < 6:
+        return None
+    pair = _historical_turnovers_from_index(dates)
+    if not pair:
+        return None
+    mapping, source = pair
+    today = mapping.get(anchor)
+    previous = [mapping.get(item) for item in dates[-6:-1]]
+    if today is None or today <= 0 or any(value is None or value <= 0 for value in previous):
+        return None
+    average = sum(previous) / len(previous)
+    if average <= 0:
+        return None
+    block = {
+        "date": anchor,
+        "turnover_billion": round(today, 4),
+        "avg_turnover_5d_billion": round(average, 4),
+        "ratio_5d": round(today / average, 4),
+        "samples": len(previous),
+        "basis": "T-1 两市成交额 / 前5个交易日两市成交额均值",
+        "source": source,
+    }
+    set_cached(cache_key, block, ttl=HISTORICAL_CACHE_TTL_SECONDS)
+    return block
+
+
+INDEX_REALTIME_CODES = {
+    "SHCI": "s_sh000001",
+    "SZCI": "s_sz399001",
+    "CYB": "s_sz399006",
+    "CSIALL": "s_sh000985",
+    "HS300": "s_sh000300",
+}
+
+
+def fetch_index_realtime_quotes(indices: Optional[List[str]] = None) -> Dict[str, Any]:
+    """集合竞价期间指数实时涨跌幅快照（腾讯简版行情），供 9:25 竞价 index_gap 使用。"""
+    keys = resolve_index_keys(indices)
+    queries = [INDEX_REALTIME_CODES[key] for key in keys if key in INDEX_REALTIME_CODES]
+    if not queries:
+        return {"error": "未识别到有效指数", "data_status": "unavailable"}
+    reverse = {code: key for key, code in INDEX_REALTIME_CODES.items()}
+    try:
+        raw = http_get(f"https://qt.gtimg.cn/q={','.join(queries)}")
+    except Exception as exc:
+        return {"error": f"指数实时行情上游不可用: {type(exc).__name__}", "data_status": "unavailable"}
+    result: Dict[str, Any] = {}
+    for line in raw.split(";"):
+        if "=" not in line or "~" not in line:
+            continue
+        prefix, body = line.split("=", 1)
+        code = prefix.strip().removeprefix("v_")
+        key = reverse.get(code)
+        if not key:
+            continue
+        parts = body.strip('";\n\r ').split("~")
+        if len(parts) < 8:
+            continue
+        current = safe_float(parts[3], 0.0)
+        change_pct = safe_float(parts[5], None)
+        if change_pct is None and current > 0:
+            change_points = safe_float(parts[4], None)
+            if change_points is not None and current - change_points > 0:
+                change_pct = change_points / (current - change_points) * 100.0
+        result[key] = {
+            "name": parts[1] if len(parts) > 1 else key,
+            "code": key,
+            "price": current,
+            "change_pct": round(change_pct, 4) if change_pct is not None else None,
+            "amount_billion": round(safe_float(parts[7], 0.0) / 10000.0, 4),
+            "as_of": _now_cn().isoformat(timespec="seconds"),
+        }
+    if not result:
+        return {"error": "指数实时行情解析为空", "data_status": "unavailable"}
+    return {
+        "source": "P3_Tencent_Index_Quote",
+        "data_status": "ok" if len(result) == len(queries) else "partial",
+        "indices": result,
+    }
 
 
 def _extract_codes_from_ladder(ladder_obj: Any) -> List[str]:

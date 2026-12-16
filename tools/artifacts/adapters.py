@@ -126,6 +126,8 @@ def mirror_prediction_record(record, parent_lookup=None):
         "information_delta": delta,
         "top_sectors": _top_sectors(record),
     })
+    if record.get("abort_reason"):
+        common["abort_reason"] = str(record["abort_reason"])
     missing = _suppression_missing(record, "posterior_probabilities")
     if missing:
         common["missing"] = missing

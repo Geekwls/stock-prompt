@@ -86,6 +86,11 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
              patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "_preopen_volume_block", return_value={
+                 "date": "2026-09-10", "turnover_billion": 1950.0,
+                 "avg_turnover_5d_billion": 1800.0, "ratio_5d": 1.0833,
+                 "samples": 5, "basis": "test fixture", "source": "test",
+             }), \
              patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality):
 
             res = SERVER.fetch_preopen_context(indices=["SHCI"], sectors=["农业种植"])
@@ -98,6 +103,8 @@ class MCPContextToolsTest(unittest.TestCase):
             self.assertIn("sentiment", res["payload"])
             self.assertIn("ladder_summary", res["payload"])
             self.assertIn("breadth", res["payload"])
+            self.assertIn("volume", res["payload"])
+            self.assertEqual(res["payload"]["volume"]["ratio_5d"], 1.0833)
             self.assertIn("sectors_preview", res["payload"])
             self.assertEqual(res["missing"], [])
 
@@ -668,6 +675,20 @@ class MCPContextToolsTest(unittest.TestCase):
         # 4. 无法解析返回 None（而非乐观默认 50%）
         self.assertIsNone(SERVER.breadth_red_ratio({"data_status": "ok"}))
         self.assertIsNone(SERVER.breadth_red_ratio(None))
+
+    def test_preopen_volume_block_uses_five_day_average(self):
+        dates = [f"2026-09-0{day}" for day in range(4, 10)]
+        mapping = {date: 100.0 for date in dates[:5]}
+        mapping[dates[-1]] = 110.0
+        with patch.object(SERVER, "_session_dates_ending_at", return_value=dates), \
+             patch.object(SERVER, "_historical_turnovers_from_index",
+                          return_value=(mapping, "test_source")):
+            block = SERVER._preopen_volume_block({"indices": {}}, dates[-1])
+        self.assertIsNotNone(block)
+        self.assertEqual(block["date"], "2026-09-09")
+        self.assertAlmostEqual(block["avg_turnover_5d_billion"], 100.0)
+        self.assertAlmostEqual(block["ratio_5d"], 1.1)
+        self.assertEqual(block["samples"], 5)
 
     def test_wyckoff_macro_phase_requires_long_term_evidence(self):
         """无年线证据（有效K线不足 200 根）时不得默认断言牛市主升。"""

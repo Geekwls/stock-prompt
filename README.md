@@ -231,6 +231,7 @@ stock-prompt/
 │   ├── generate_report_card.py        # 🎨 高清极简金融研报长图自动生成脚本 (支持 4 类研报)
 │   ├── report_card/                   # 🎨 长图渲染分模块包 (common/validation/4类研报排版)
 │   ├── eval_tracker.py                # 📊 盘前↔盘后评估台账 (Brier/校准/Top3命中率闭环)
+│   ├── auction_capture.py             # 🕘 9:25 竞价抓取：阶梯重试、备用源与 ⚪ 归因
 │   ├── weekly_digest.py               # 🗓 周度复盘摘要聚合 (评估/评分/主线/触发器一页 Markdown)
 │   ├── handoff_store.py               # 🔗 Handoff 校验、原子写入、读取与清理工具
 │   ├── thesis_store.py                # 🧠 个股长期逻辑、风险与复核触发器历史
@@ -283,7 +284,7 @@ stock-prompt/
 | `get_basket_index` | 以腾讯前复权日 K 构造**等权篮子代理指数**（日度再平衡口径），披露成分覆盖度与失败清单 | 行业指数接口抖动时的合规代理序列对冲 |
 | `get_longhubang_detail`| 全市场日度龙虎榜总览或个股前 5 大买卖席位穿透（自动识别机构专用、外资北向与游资营业部） | 资金合力属性、机构净买入与游资溢价研判 |
 | `get_company_quality` | 核心财务指标（营收/净利同比、ROE、毛利率、负债率）、商誉占比、未来限售解禁日筛查；财务/解禁/资产负债三段独立容错，无记录显式说明而非整体不可用 | `stock-analysis` L8 公司基本面排雷与解禁雷达 |
-| `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数最近已完成交易日收盘/涨跌/ATR14/均线点位、两市量能与炸板率、连板梯队摘要与市场广度红盘率；情绪/天梯强制锚定 T-1 并输出 `requested_date` / `date_consistency`（统一标准化信封） | `market-prediction` 盘前全景推演 |
+| `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数最近已完成交易日收盘/涨跌/ATR14/均线点位、两市量能与炸板率、连板梯队摘要与市场广度红盘率；新增 `volume.ratio_5d`（T-1 两市成交额 / 前 5 日均量）；情绪/天梯强制锚定 T-1 并输出 `requested_date` / `date_consistency`（统一标准化信封） | `market-prediction` 盘前全景推演 |
 | `get_close_review_context` | 收盘标准化上下文证据包：聚合收盘核心指数表现、全市场量能与真实炸板率、红盘率分布、主力资金流入前列板块及领涨板块封板质量（带缺失审计）；派生块含假阳线审计、撕裂入参与 `sentiment_raw_inputs`（情绪五项分原始指标，`volume_dev`/`promotion` 确定性推导） | `daily-review` 收盘事实复盘 |
 | `get_rotation_context` | 5 日轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准与全市场情绪序列（用于计算 SEI 与主线生命周期） | `sector-rotation` 资金迁移与主线研判 |
 | `get_stock_diagnostic_context` | 个股分型诊断证据包：聚合行情、财务、分时、席位与双基准，并预计算 `full / reduced / event` 数据模式、生态模型、威科夫适用性和持仓场景 | `stock-analysis` 八层诊断 |

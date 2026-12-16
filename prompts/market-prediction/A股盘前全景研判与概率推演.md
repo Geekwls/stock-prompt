@@ -198,6 +198,8 @@ Scored Weight = 实际参与评分的原始权重
 - **$E_3$ 国内产业政策与突发催化**：部委产业规划、重大政策催化与行业突破。
 - **$E_4$ A股内生量价与连板结构**：宽基指数偏离、涨跌比、炸板率、连板梯队（调用 MCP `get_preopen_context`）。
 
+> **相关性折扣**：在 `calculate_bayesian_posterior` 的每个似然对象中必须带 `cluster` 标签（`E1`/`E2`/`E3`/`E4`）。当 E1 与 E2 主导态方向一致且主导态似然比均 >1.5 时，对较弱一簇做 `lr ** 0.6` 幂次衰减；90% 单状态上限必须包含 E4 且方向一致有效独立簇 ≥3，E1 与 E2 同向时合计只计 1.5 个簇。未标注簇标签的旧调用不能解锁 90% 上限。
+
 ### ⚠️ A 股反身性利好透支审计 (Catalyst Exhaustion Audit)
 A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开低走”反身性。针对隔夜发酵的重磅利好，必须调用 `assess_catalyst_exhaustion` 纯函数进行审计：
 - **高透支风险 (exhaustion_risk=high)**：板块前期连续上涨 $\ge 3$ 天或昨日大阳，隔夜利好全网刷屏，次日大幅跳空高开 $\ge 2.0\%$。此时判定为“潜伏盘兑现砸盘陷阱”，下调看涨概率似然比，严禁开盘追高，强制提示防冲高回落大阴线；
@@ -218,13 +220,16 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 | **S5 高位分配** | 放量滞涨 / 龙头连续高位巨量震荡 / 炸板率高 | 25% | **45%** | 30% |
 | **S6 退潮出逃** | 主线龙头跌停断板 / 连板大幅负反馈 | 10% | 25% | **65%** |
 
+> **量化定档与防抖**：先用 `get_preopen_context` 的 T-1 数据调用 `classify_market_regime(preopen_context=..., previous_regime=昨日Regime)`。函数以「指数收盘相对 MA5/MA20 位置、两市值能比 `volume.ratio_5d`、真实炸板率、红盘率、跌停家数」给 S0–S6 打匹配分，输出 `raw_regime` / `regime_scores` / `hysteresis_applied` / `regime_transition_warning` / `prior`。跨大类跳变且 top1/top2 分差 <15 时维持昨日 Regime；未触发滞回且分差 <15 时按 0.7/0.3 混合两者先验（`prior_basis=soft_mix`），再把输出 `prior` 送入 `calculate_bayesian_posterior`。五项核心输入缺任一即返回 `N/A`，不得心算补位。
+
 ### 2. 纯计算函数配方 (统一通过 scripts/calculate.py 调用)
-- **贝叶斯后验概率**：模型输入似然比，调用 `calculate_bayesian_posterior` 计算归一化后验概率；先验必须是合法三态分布（合计 100±0.05 或 1±0.0005），非法先验返回 `N/A`，不得静默归一化。
+- **贝叶斯后验概率**：模型输入似然比（每项带 `cluster` 标签：`E1`/`E2`/`E3`/`E4`），调用 `calculate_bayesian_posterior` 计算归一化后验概率；先验必须是合法三态分布（合计 100±0.05 或 1±0.0005），非法先验返回 `N/A`，不得静默归一化。相关性折扣与 90% 上限规则见上文证据簇说明。
 - **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。Pivot 口径唯一：优先 `(high + low + close) / 3`，缺 high/low 时用 `previous_close`；两者均缺失时 `pivot="N/A"` 且 `missing` 含 `pivot_ohlc`，**禁止模型心算或拿 MA5/MA20 顶替**。`current_price`/`ma5`/`ma20` 仅为兼容旧调用保留，不再作为 Pivot 依据。
-- **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。**`coverage` 必填**：漏传或 <70% 一律返回 `N/A`，不得输出精确机会分；`missing` 含 `direction` 时只是残缺偏置分（`status=partial`），不得作为正式机会评分引用。
+- **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。**`coverage` 必填**：漏传或 <70% 一律返回 `N/A`，不得输出精确机会分；`missing` 含 `direction` 时只是残缺偏置分（`status=partial`），不得作为正式机会评分引用。将 `assess_catalyst_exhaustion` 输出的 `exhaustion_risk` 作为可选入参 `exhaustion_level` 传入：判定 `high` 时趋势机会分乘 0.75 并封顶 60（输出 `exhaustion_penalty_applied=true`），与看多概率冲突时以该门禁为准。
 - **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），`coverage` 必填。**昨涨停溢价 `leader_premium` 公开网关无直接接口**：取不到就留 `null` 并接受 `N/A`，只输出趋势机会分，**严禁估算一个 80 分**；`nuclear_count` 与 `emotion_cycle` 同样是必填证据。
 - **利好透支审计**：调用 `assess_catalyst_exhaustion`，`catalyst_level` / `yesterday_gain` / `expected_gap` / `consecutive_up_days` **四项必填**。缺任一即 `N/A`：不得据此输出「低透支、支持跟进」，也不得对上涨似然加成/扣减，按未调整处理并披露证据不足。
-- **9:25 竞价极速红绿灯**：调用 `calculate_auction_traffic_light`，`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count` **四项必填**，缺任一即 `N/A`。红绿灯为 `N/A` 时输出「⚪ 数据不足，放弃开仓」，**不得降级成黄灯低吸**。
+- **9:25 竞价极速红绿灯**：调用 `calculate_auction_traffic_light`，`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count` **四项必填**，缺任一即 `N/A`。红绿灯为 `N/A` 时输出「⚪ 数据不足，放弃开仓」，**不得降级成黄灯低吸**。若 `exhaustion_level=high`，即使竞价亮绿灯、命中剧本 A，也强制将执行动作降级为「禁止竞价/开盘追高，仅限分歧回踩 S1 或 Pivot 承接低吸」（`scenario_downgraded=true`）。`get_preopen_context` 的 `volume.ratio_5d` 是 T-1 量能比，不得当作当日竞价量比。
+- **9:25 竞价抓取**：直接执行捆绑脚本 `python scripts/auction_capture.py --symbols 龙头,中军 --exhaustion-level <high|medium|low>`；脚本按 09:25:05 → 09:25:15 → 09:25:30 阶梯重试、09:25:45 截止，`leader_gap`/`leader_amount_ratio` 分时与实时行情互为备源，`nuclear_count` 以情绪包核按钮近似为主源、跌停池 09:25 封死计数为备源；字段仍缺失才返回 `⚪`，并给出 `abort_reason`（`API_TIMEOUT` / `FIELD_MISSING` / `MARKET_EXTREME`）。
 
 ---
 
@@ -271,7 +276,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
    - 指数空间：R2 / R1 / Pivot / S1 / S2 及上下盈亏比；Pivot 为 N/A 时须原样披露 `pivot_ohlc` 缺失，不得自行推算；
    - **日内熔断阈值**：9:35 前只允许使用 `calculate_price_range(..., intraday_atr14=...)` 输出的 `intraday_s2` / `intraday_r2`；日线 `s2` 是收盘波动空间，不得当作日内熔断阈值。
    - 双轨机会：趋势机会分（宽基/机构）与情绪机会分（短线/连板）；
-   - 利好透支度：exhaustion_risk 风险等级与冲高回落预警。
+   - 利好透支度：exhaustion_risk 风险等级与冲高回落预警；若为 `high`，须在摘要卡“最大风险”中置顶，并贯穿到趋势机会分（折减封顶）与剧本 A 门禁（禁止追高、仅限回踩承接）。
 7. **主线板块状态机与资金延续研判**：主线生命周期阶段（启动/分歧/强化/加速/衰竭）。
 8. **研判基准与覆盖率审计**：披露数据时点、来源链接、覆盖率与参与评分权重。
 9. **跨 Skill 交接摘要 (Handoff JSON)**：文末输出下述 JSON，供盘后复盘与个股诊断继承：
@@ -336,11 +341,13 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 
 *(注：机器可读 `auction Artifact` 与台账 `eval record --market-phase auction` 在后台静默持久化，不阻塞前台极速交付)*
 
+> **抓取与归因**：先运行 `python scripts/auction_capture.py --symbols ... --exhaustion-level ...` 获取字段与红绿灯；若返回 `abort_reason`（`API_TIMEOUT` / `FIELD_MISSING` / `MARKET_EXTREME`），台账记录时显式传 `eval record --market-phase auction --abort-reason <enum>`，供月度复盘区分数据链路超时与真实行情放弃。9:25:45 前仍缺失才输出 `⚪ 数据不足，放弃开仓`，不得用黄灯替代。
+
 ---
 
 ## 五、交付与台账闭环
 
 1. **台账与标准 Artifact 持久化**：
    - 盘前推演后执行：`python scripts/stock_prompt.py eval record --market-phase preopen ...`（自动双写 prediction Artifact）。
-   - 9:25 竞价后验执行：`python scripts/stock_prompt.py eval record --market-phase auction ...`（自动双写 auction Artifact）。
+   - 9:25 竞价后验执行：`python scripts/stock_prompt.py eval record --market-phase auction ...`（自动双写 auction Artifact）；因超时/字段缺失/行情极端放弃开仓时追加 `--abort-reason API_TIMEOUT|FIELD_MISSING|MARKET_EXTREME`，`eval report` 会输出竞价放弃归因与 API_TIMEOUT 样本的实际上涨日统计。
 2. **可选战报长图**：用户要求生成卡片时，调用 `python scripts/generate_report_card.py --type prediction --json report.json`。

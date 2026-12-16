@@ -97,6 +97,14 @@
     },
     "information_delta": {
       "type": "array"
+    },
+    "abort_reason": {
+      "enum": [
+        "API_TIMEOUT",
+        "FIELD_MISSING",
+        "MARKET_EXTREME",
+        null
+      ]
     }
   },
   "additionalProperties": true

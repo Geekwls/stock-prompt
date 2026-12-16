@@ -40,7 +40,7 @@ for parent in script_path.parents:
 if str(script_path.parent) not in sys.path:
     sys.path.insert(0, str(script_path.parent))
 from tools.calculations.lifecycle import LIFECYCLE_ALIASES, LIFECYCLE_STATES, normalize_lifecycle_state
-from tools.calculations.market import calculate_atr_state
+from tools.calculations.market import AUCTION_ABORT_REASONS, calculate_atr_state
 from tools.calculations.metrics import (
     BRIER_UNIFORM_BASELINE,
     brier_grade,
@@ -302,6 +302,12 @@ def cmd_record(args):
     if not re.fullmatch(r"S[0-6]", regime_token):
         print(f"[WARN] regime '{args.regime}' 不符合 S0-S6 约定，仍按原样记录")
     phase = getattr(args, "market_phase", "preopen")
+    abort_reason = getattr(args, "abort_reason", None)
+    if abort_reason is not None:
+        if phase != "auction":
+            sys.exit("[ERR] --abort-reason 仅适用于 --market-phase auction")
+        if abort_reason not in AUCTION_ABORT_REASONS:
+            sys.exit("[ERR] --abort-reason 仅支持 " + " / ".join(AUCTION_ABORT_REASONS))
     from trading_calendar import validate_record_date
     ok, gate_message = _call_validate_record_date(
         validate_record_date, args.date, phase, backfill=getattr(args, "backfill", False)
@@ -333,6 +339,7 @@ def cmd_record(args):
         # evaluate_prediction / view_calibration 在 Artifact 路径上从未跑通。
         **({"coverage": args.coverage} if getattr(args, "coverage", None) not in (None, "") else {}),
         **({"as_of": args.as_of} if getattr(args, "as_of", None) not in (None, "") else {}),
+        **({"abort_reason": abort_reason} if abort_reason is not None else {}),
     }
     rec.update(revision_metadata(previous, f"{args.date}-{phase}-prediction"))
     if previous:
@@ -756,6 +763,31 @@ def cmd_report(args):
     if point_total:
         print(f"• 点位有效率 (S1未破且R1未破): {point_valid}/{point_total} = {point_valid / point_total * 100:.1f}%")
 
+    abort_counts = {}
+    timeout_days = []
+    for _, pred, result in pairs:
+        reason = pred.get("abort_reason")
+        if not reason:
+            continue
+        abort_counts[reason] = abort_counts.get(reason, 0) + 1
+        if reason == "API_TIMEOUT":
+            timeout_days.append(result)
+    if abort_counts:
+        print("• 竞价放弃开仓归因: " + " | ".join(
+            f"{key}={abort_counts[key]}" for key in sorted(abort_counts)
+        ))
+        if timeout_days:
+            up_days = sum(1 for result in timeout_days if result.get("actual_state") == "up")
+            z_values = [
+                float(result["z_atr"]) for result in timeout_days
+                if isinstance(result.get("z_atr"), (int, float)) and not isinstance(result.get("z_atr"), bool)
+            ]
+            z_text = f"，平均 Z_ATR={sum(z_values) / len(z_values):+.2f}" if z_values else ""
+            print(
+                f"    API_TIMEOUT 错过的实际上涨日: {up_days}/{len(timeout_days)}"
+                f"（收盘实际 up）{z_text}"
+            )
+
     print("• 概率校准度（按 max 概率分档：档内预测均值 vs 实际命中频率）:")
     for bucket in sorted(cal_buckets):
         p_sum, hits = cal_buckets[bucket]
@@ -879,6 +911,8 @@ def cmd_replay(args):
                 extras.append(f"主线 {rec['top_sector']}")
             if rec.get("regime"):
                 extras.append(f"Regime {rec['regime']}")
+            if rec.get("abort_reason"):
+                extras.append(f"放弃归因 {rec['abort_reason']}")
             if rec.get("revision_reason"):
                 extras.append(f"修订原因: {rec['revision_reason']}")
             marker = "（最新）" if index == len(phase_records) - 1 else ""
@@ -1267,6 +1301,9 @@ def main():
     p_rec.add_argument("--formula-version", default=PREDICTION_FORMULA_VERSION, help="预测公式版本")
     p_rec.add_argument("--source-snapshot", help="关联的来源快照或 Handoff ID")
     p_rec.add_argument("--market-phase", choices=("preopen", "auction"), default="preopen", help="预测阶段")
+    p_rec.add_argument("--abort-reason", choices=AUCTION_ABORT_REASONS, default=None,
+                       help="竞价阶段放弃开仓归因（仅 --market-phase auction）："
+                            "API_TIMEOUT / FIELD_MISSING / MARKET_EXTREME")
     p_rec.add_argument("--coverage-band", choices=("high", "medium", "low", "insufficient"), help="证据覆盖率分组")
     p_rec.add_argument("--coverage", help="数据覆盖率，如 85%% 或 85（Artifact 门禁必需；缺省会导致概率被抑制）")
     p_rec.add_argument("--as-of", dest="as_of", help="数据时点，如 'YYYY-MM-DD 08:30 +08:00'（缺省用写入时刻）")

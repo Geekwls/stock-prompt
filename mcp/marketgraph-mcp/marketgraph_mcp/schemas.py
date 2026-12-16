@@ -239,7 +239,7 @@ AVAILABLE_TOOLS = [
     },
     {
         "name": "get_preopen_context",
-        "description": "获取 A 股盘前推演标准化上下文证据包：聚合核心指数 T-1 收盘/涨跌/ATR14/均线点位、两市量能偏离度与情绪总分、连板梯队摘要与市场广度红盘率（无买卖倾向黑箱，统一标准化信封返回）",
+        "description": "获取 A 股盘前推演标准化上下文证据包：聚合核心指数 T-1 收盘/涨跌/ATR14/均线点位、两市量能偏离度与 5 日均量比 volume.ratio_5d、情绪总分、连板梯队摘要与市场广度红盘率（无买卖倾向黑箱，统一标准化信封返回）",
         "inputSchema": {
             "type": "object",
             "properties": {

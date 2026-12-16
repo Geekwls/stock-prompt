@@ -17,6 +17,7 @@
     "supersedes": {"type": ["string", "null"]},
     "revision_reason": {"type": "string"},
     "market_phase": {"enum": ["preopen", "auction"]},
+    "abort_reason": {"enum": ["API_TIMEOUT", "FIELD_MISSING", "MARKET_EXTREME", null]},
     "coverage_band": {"enum": ["high", "medium", "low", "insufficient", "unknown", null]},
     "volatility_band": {"enum": ["low", "normal", "high", null]},
     "data_status": {"enum": ["ok", "partial", "unavailable"]},

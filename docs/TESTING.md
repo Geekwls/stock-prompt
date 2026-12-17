@@ -8,10 +8,10 @@
 
 | 指标项 | 统计值 | 说明 |
 |---|---|---|
-| **测试模块数** | 45 个测试模块 | 分布于 `tests/` 目录 |
-| **测试用例总数** | **566 个单元与集成测试** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
-| **测试执行耗时** | ~1 分钟 | 全量纯 Python 本地快速执行，无需外部网络依赖（`tests/__init__.py` 拦截非本机网络） |
-| **测试通过率** | **100% (566/566 OK)** | 零失败、零警告、零退化 |
+| **测试模块数** | 48 个测试模块 | 分布于 `tests/` 目录 |
+| **测试用例总数** | **605 个收集用例** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
+| **测试执行耗时** | 随环境变化 | 全量纯 Python 本地快速执行，无需外部网络依赖（`tests/__init__.py` 拦截非本机网络） |
+| **测试通过率** | 以最近一次完整运行与 CI 为准 | 文档不固化未复跑的历史结果 |
 | **测试环境要求** | Python 3.10+ | 仅依赖标准库 `unittest` + 可选 `Pillow` (用于战报渲染校验) |
 
 ---
@@ -79,7 +79,7 @@
 | [`test_daily_review_tactics.py`](../tests/test_daily_review_tactics.py) | 10 | 二八极端撕裂与假阳线诱多审计 (`calculate_market_divergence_index`)、撕裂回灌必填、仓位预算必填与 `short_term_veto`、盘中 10:00 分水岭真假脉冲拦截 (`filter_intraday_impulse`)、次日实战候选作战池结构校验 |
 | [`test_sector_rotation_tactics.py`](../tests/test_sector_rotation_tactics.py) | 7 | 电风扇无效轮动过滤器 (`assess_rotation_effectiveness`)、中军 vs 龙头假繁荣背离出货审计 (`calculate_leader_core_divergence`)、多周期时间尺度识别 (`resolve_rotation_timeframe`) |
 | [`test_stock_archetype_modes.py`](../tests/test_stock_archetype_modes.py) | 8 | 识别情绪连板、机构趋势、红利价值、次新事件四大生态；全量/减水/事件数据模式适配，次新股不再被粗暴放弃 |
-| [`test_stock_report_validation.py`](../tests/test_stock_report_validation.py) | 13 | 校验个股诊断三轴独立裁决输出与减水模式禁用综合打分；收盘复盘卡情绪总分复算（分项合计 → 缩量封顶 → 撕裂扣分 → 撕裂封顶）与跨字段自洽 |
+| [`test_stock_report_validation.py`](../tests/test_stock_report_validation.py) | 13 | 校验个股诊断三轴独立裁决输出与减水模式禁用综合打分；收盘复盘卡情绪总分复算（分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)）与跨字段自洽 |
 | [`test_router_skill.py`](../tests/test_router_skill.py) | 2 | 总控路由聚焦时序调度，禁止替代专业分析，保证 `handoff_store` 程序化调用 |
 
 ---
@@ -144,7 +144,7 @@ python3 -m unittest discover -s tests -v
 python3 -m unittest tests/test_tactical_position_and_risk.py
 ```
 
-### 2. 发布前五大强制门禁 (Pre-flight Gate Checks)
+### 2. 发布前强制门禁 (Pre-flight Gate Checks)
 在每次修改代码或准备提交前，必须顺序执行以下检查：
 
 ```bash
@@ -154,13 +154,16 @@ python3 scripts/sync_prompts.py --check
 # 门禁 2：公共契约一致性检查
 python3 scripts/sync_skill_contracts.py --check
 
-# 门禁 3：版本与 MCP 清单一致性检查
+# 门禁 3：Prompt 契约与信息层级检查
+python3 scripts/check_prompt_contract.py
+
+# 门禁 4：版本与 MCP 清单一致性检查
 python3 scripts/check_version_parity.py
 
-# 门禁 4：运行全量单元测试（当前 566 项，实时数量以 CI 为准）
+# 门禁 5：运行全量单元测试（当前收集 605 项，实时数量以 CI 为准）
 python3 -m unittest discover -s tests -q
 
-# 门禁 5：系统健康诊断
+# 门禁 6：系统健康诊断
 python3 scripts/stock_prompt.py doctor
 ```
-全部返回 `[SUCCESS]` 或 `OK` 方可提交 Git。
+相关检查通过后方可提交；提交前按 `.agents/skills/repo-pre-push/SKILL.md` 选择覆盖本次变更的最小检查集，不能用固定全量替代变更范围判断。

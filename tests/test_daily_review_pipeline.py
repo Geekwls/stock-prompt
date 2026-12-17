@@ -1,6 +1,7 @@
 """Tests for one-shot daily review deterministic calculation pipeline."""
 
 import json
+import os
 import subprocess
 import sys
 import unittest
@@ -87,9 +88,12 @@ class DailyReviewPipelineTest(unittest.TestCase):
 
     def test_cli_invocation(self):
         payload = json.dumps({"context": self._sample_context(), "market_regime": "S3"}, ensure_ascii=False)
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
         proc = subprocess.run(
             [sys.executable, str(ROOT / "scripts" / "calculate.py"), "calculate_daily_review_pipeline", "--json", payload],
-            capture_output=True, text=True, encoding="utf-8", check=False,
+            capture_output=True, text=True, encoding="utf-8", env=env, check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         data = json.loads(proc.stdout)

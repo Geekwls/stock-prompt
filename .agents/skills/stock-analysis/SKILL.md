@@ -8,7 +8,13 @@ description: >-
 
 > 核心定位：不是替用户预测明天一定涨跌，而是先判断这是什么类型的股票，再用适合它的证据体系，结合用户当前状态，给出可以验证、可以失效、能够执行的观察方案。
 
-执行分析前必须读取并遵循 [A股研究公共契约](references/common-research-contract.md)、[数据契约](references/data-contract.md)、[生态分型与执行场景](references/archetype-models.md)、[诊断规则](references/diagnostic-rules.md) 与 [工具调用配方](references/tool-recipes.md)。
+## 执行前阅读顺序
+
+1. **必读（执行任何分析前）**：本文件、`references/common-research-contract.md` 与 `references/data-contract.md`；先确定数据模式、覆盖率与输出能力边界。
+2. **必读（分型、证据解释与条件方案前）**：`references/archetype-models.md` 与 `references/diagnostic-rules.md`。
+3. **必读（取数、调用计算函数或落盘前）**：`references/tool-recipes.md`。
+4. **按需（生成报告卡前）**：`references/report-card-schema.md`；仅用户要求战报长图或核对卡片字段时再读 `references/report-card-example.json`。
+5. **直接加载本 Skill 时**：先读 `references/common-research-contract.md`；本项目生成的 `prompts/` 已展开同一契约，无需重复加载。若说明与计算函数/公共契约冲突，以计算函数和公共契约为准并在报告中披露。
 
 <!-- PROMPT_INCLUDE: references/common-research-contract.md -->
 
@@ -39,7 +45,7 @@ description: >-
    - 调用 `resolve_stock_data_mode` 裁定数据模式：
      * `full_mode`（$\ge 120$ 根复权K线且双基准齐备）：全面开放双基准 RS、长周期位置与模型内评分；
      * `reduced_mode`（20–119 根复权K线）：只评估短周期均线与量价，禁止长期 RS 与跨周期综合分；
-     * `event_mode`（次新、重组复牌或突发事件）：摆脱日K依赖，聚焦事件可信度、实际流通盘、换手率与可交易性。次新股不再被硬门槛直接放弃。
+     * `event_mode`（次新、重组复牌或突发事件）：摆脱日K依赖，聚焦事件可信度、实际流通盘、换手率与可交易性。次新股不因未满 120 根复权 K 线被硬门槛放弃。
    - **`full` 模式要求调用方提供 `sector`**：MCP 不自动解析所属行业；未提供时 `industry_complete=false`，只能进入 `reduced`。`get_stock_diagnostic_context` 会返回 `full_mode_requires_sector=true` 提示补采。
    - 调用 `select_stock_model` 匹配专属模型；不同生态模型分数禁止横向比较。
    - **`archetype_hints` 的来源必须可审计**：context 会回显 `archetype_hints.sources`（`caller` / `derived_quote` / `derived_weekly` / `derived_ma_alignment` / `derived_longhubang_org_seats` / `derived_financial` 等）。`caller` 项未经 MCP 独立核验，报告必须回指证据；不能凭印象传 `sector_role=核心龙头` 等标签。

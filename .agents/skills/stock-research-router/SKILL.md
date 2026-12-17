@@ -8,7 +8,11 @@ description: >-
 
 > 负责研判研究阶段、基于日内 5 大时序节点调度专业 Skill、保证跨 Skill 交易逻辑硬闭环（板块禁忌注入个股 Hard Gate、盘前对账昨日预案），不自行替代专业分析。
 
-执行前读取并遵循 [A股研究公共契约](references/common-research-contract.md)。
+## 执行前阅读顺序
+
+1. **必读（路由任何请求前）**：本文件与 `references/common-research-contract.md`；公共契约给出跨 Skill 交接、风险表达与覆盖率下限。
+2. **路由到专业 Skill 后**：按目标 Skill 的“执行前阅读顺序”加载其 references；本文件不复制各专业 Skill 的计算配方。
+3. **直接加载本 Skill 时**：先读 `references/common-research-contract.md`；本项目生成的 `prompts/` 已展开同一契约，无需重复加载。
 
 <!-- PROMPT_INCLUDE: references/common-research-contract.md -->
 

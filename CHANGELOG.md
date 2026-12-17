@@ -24,6 +24,14 @@
 - **9:25 竞价重试与 ⚪ 归因**：新增 `scripts/auction_capture.py`（09:25:05/15/30 阶梯重试，09:25:45 截止）；新增 `resolve_auction_capture` 纯函数与 `eval record --market-phase auction --abort-reason API_TIMEOUT|FIELD_MISSING|MARKET_EXTREME`。
 - **daily-review 边界收口与提示词审计**：《次日实战全局仓位总控预算卡》豁免个性化仓位限制；情绪分按可得分项权重归一化并返回 `normalized_from_weight`，采用「分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)」；`reconcile_watchlist_triggers` 新增 `phase="auction" | "close_review"` 阶段锁；公共契约、工具配方、Handoff Schema 与打包人设全面同步对齐；全量测试与各项一致性门禁全绿，版本 8.1.18，MCP 2.6.0。
 
+### 🧰 仓库维护质量门禁：Prompt 审计、最小检查集与测试可靠性
+
+- 新增内部维护 Skill `repo-prompt-audit`：统一 Prompt/文档的事实核对、生成物所有权、公开内容检查和 `references/` 读取时机规则；不进入产品注册表与 WorkBuddy 发布包。
+- 新增内部维护 Skill `repo-pre-push`：按改动面选择最小检查集，明确临时目录、平台差异、编码、日期注入、子进程和清理的可靠性要求。
+- 新增 `scripts/check_prompt_contract.py`：检查失效计算函数/脚本引用、过期规则文案、references 阅读顺序与 Prompt/Skill 体量预算，并附正反例测试。
+- 五个产品 Skill 顶部新增“执行前阅读顺序”，明确公共契约、工具配方、数据/诊断参考与报告卡示例的读取时机；清理历史实现叙述。
+- WorkBuddy 发布包改为按产品 `plugin.json` 技能清单打包，内部维护 Skill 不进入用户包；同步修复 Windows CLI 测试的 UTF-8 子进程环境。
+
 ## [v8.1.17] - 2026-12-15
 
 ### 🧹 移除个股诊断的股权质押要求

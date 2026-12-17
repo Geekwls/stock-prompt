@@ -30,12 +30,25 @@ def resolve_version(explicit=None):
     return str(version or "0.0.0").lstrip("v")
 
 
+def product_skill_names():
+    """只打包产品 Skill；仓库内部维护 Skill 不进入用户发布包。"""
+    plugin_file = ROOT / "plugin.json"
+    plugin = json.loads(plugin_file.read_text(encoding="utf-8"))
+    names = []
+    for entry in plugin.get("skills", []):
+        name = Path(entry).name
+        if name not in names:
+            names.append(name)
+    return names
+
+
 def build_workbuddy_zip(version=None, output_dir=None):
     tag = resolve_version(version)
     output = Path(output_dir) if output_dir else ROOT / "dist"
     output.mkdir(parents=True, exist_ok=True)
     target_zip = output / f"stock-prompt-workbuddy-expert-v{tag}.zip"
     skills_root = ROOT / ".agents" / "skills"
+    product_skills = product_skill_names()
 
     # 规范的 WorkBuddy / CodeBuddy 专家 plugin.json 配置 (严格满足平台全部必填字段)
     codebuddy_manifest = {
@@ -103,13 +116,7 @@ def build_workbuddy_zip(version=None, output_dir=None):
         "agents": [
             "./agents/stock-research-router.md"
         ],
-        "skills": [
-            "./skills/daily-review",
-            "./skills/market-prediction",
-            "./skills/sector-rotation",
-            "./skills/stock-analysis",
-            "./skills/stock-research-router"
-        ],
+        "skills": [f"./skills/{name}" for name in product_skills],
         "mcpServers": {
             "marketgraph-data": {
                 "command": "python3",
@@ -158,15 +165,17 @@ def build_workbuddy_zip(version=None, output_dir=None):
                 zf.write(p, meta)
 
         # 5. 写入 skills/ 目录 (平铺映射，便于直接解析)
-        for skill_dir in sorted(skills_root.iterdir()):
-            if skill_dir.is_dir():
-                for f in sorted(skill_dir.rglob("*")):
-                    if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
-                        rel_in_skill = f.relative_to(skills_root)
-                        # skills/xxx
-                        zf.write(f, f"skills/{rel_in_skill}")
-                        # .agents/skills/xxx (双保险兼容)
-                        zf.write(f, f".agents/skills/{rel_in_skill}")
+        for skill_name in product_skills:
+            skill_dir = skills_root / skill_name
+            if not skill_dir.is_dir():
+                raise FileNotFoundError(f"产品 Skill 目录不存在: {skill_dir}")
+            for f in sorted(skill_dir.rglob("*")):
+                if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
+                    rel_in_skill = f.relative_to(skills_root)
+                    # skills/xxx
+                    zf.write(f, f"skills/{rel_in_skill}")
+                    # .agents/skills/xxx (双保险兼容)
+                    zf.write(f, f".agents/skills/{rel_in_skill}")
 
         # 6. 写入 mcp/ 目录
         mcp_root = ROOT / "mcp"

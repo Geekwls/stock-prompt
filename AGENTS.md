@@ -28,9 +28,12 @@
 
 ## 三、修改本仓库时的纪律
 
+- 修改 Prompt、Skill、公共契约、references、Schema 说明或公开文档前后，遵循 `.agents/skills/repo-prompt-audit/SKILL.md`，并运行 `python scripts/check_prompt_contract.py`。生成物（`prompts/`、各 Skill 的公共契约副本、捆绑脚本）不得手改，只改母本后同步。
+- 提交、推送或声称检查通过前，遵循 `.agents/skills/repo-pre-push/SKILL.md` 选择覆盖本次改动的最小检查集；报告实际运行结果，不宣称未运行检查通过。
 - `.agents/skills/*/SKILL.md` 是唯一母本：改动后必须运行 `python scripts/sync_prompts.py` 再收尾，`--check` 用于校验漂移。
 - 公共契约改动后运行 `python scripts/sync_skill_contracts.py`。
 - `scripts/generate_report_card.py` 与 `scripts/eval_tracker.py` 以 `scripts/` 为母本，由 `python scripts/install_skills.py --target workspace` 按安装器 `BUNDLED_SCRIPTS` 同步进各 Skill 目录，用 `--check --target workspace` 校验一致性。
+- `.agents/skills/repo-prompt-audit` 与 `.agents/skills/repo-pre-push` 是仓库内部维护 Skill，不在 `registry.json` / `plugin.json` 产品清单内，也不进入 WorkBuddy 发布包。
 - 任何数据缺失遵循公共契约的覆盖率与降级规则；禁止编造行情、覆盖率或评分。
 
 详细设计见 `README.md` 与 `docs/ROADMAP_CROSS_SKILL_PIPELINE.md`。

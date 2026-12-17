@@ -2,7 +2,12 @@
 
 > 基于“市场Regime先验 ➡️ 去重证据簇启发式贝叶斯更新 ➡️ 隔夜利好透支审计 ➡️ ATR空间盈亏比 ➡️ 趋势与情绪双轨机会 ➡️ 三套If-Then作战剧本 ➡️ 9:25竞价300秒极速红绿灯 ➡️ 评估闭环”的实盘作战系统。
 
-执行分析前必须读取并遵循 [A股研究公共契约](references/common-research-contract.md) 与 [工具调用配方](references/tool-recipes.md)。
+## 执行前阅读顺序
+
+1. **必读（执行任何分析前）**：本文件与 `references/common-research-contract.md`。公共契约给出事实、覆盖率、风险表达与交接纪律的下限。
+2. **必读（取数、调用计算函数、落盘或生成战报前）**：`references/tool-recipes.md`。命令、参数与台账字段以该配方为准，不得凭记忆心算或漏参。
+3. **按需（仅用户要求战报长图或核对卡片字段时）**：`references/report-card-example.json`。
+4. **直接加载本 Skill 时**：先读 `references/common-research-contract.md`；本项目生成的 `prompts/` 已展开同一契约，无需重复加载。若说明与计算函数/公共契约冲突，以计算函数和公共契约为准并在报告中披露。
 
 <!-- 已从 references/common-research-contract.md 展开 -->
 
@@ -225,7 +230,7 @@ A 股短线存在极强的“预期兑现 (Priced-in)”与“利好出尽高开
 
 ### 2. 纯计算函数配方 (统一通过 scripts/calculate.py 调用)
 - **贝叶斯后验概率**：模型输入似然比（每项带 `cluster` 标签：`E1`/`E2`/`E3`/`E4`），调用 `calculate_bayesian_posterior` 计算归一化后验概率；先验必须是合法三态分布（合计 100±0.05 或 1±0.0005），非法先验返回 `N/A`，不得静默归一化。相关性折扣与 90% 上限规则见上文证据簇说明。
-- **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。Pivot 口径唯一：优先 `(high + low + close) / 3`，缺 high/low 时用 `previous_close`；两者均缺失时 `pivot="N/A"` 且 `missing` 含 `pivot_ohlc`，**禁止模型心算或拿 MA5/MA20 顶替**。`current_price`/`ma5`/`ma20` 仅为兼容旧调用保留，不再作为 Pivot 依据。
+- **空间点位引擎**：调用 `calculate_price_range` 输出 R2/R1/Pivot/S1/S2。Pivot 口径唯一：优先 `(high + low + close) / 3`，缺 high/low 时用 `previous_close`；两者均缺失时 `pivot="N/A"` 且 `missing` 含 `pivot_ohlc`，**禁止模型心算或拿 MA5/MA20 顶替**。`current_price`/`ma5`/`ma20` 仅为兼容调用保留，不作为 Pivot 依据。
 - **趋势机会分**：调用 `calculate_opportunity_score`（0–100 分）。**`coverage` 必填**：漏传或 <70% 一律返回 `N/A`，不得输出精确机会分；`missing` 含 `direction` 时只是残缺偏置分（`status=partial`），不得作为正式机会评分引用。将 `assess_catalyst_exhaustion` 输出的 `exhaustion_risk` 作为可选入参 `exhaustion_level` 传入：判定 `high` 时趋势机会分乘 0.75 并封顶 60（输出 `exhaustion_penalty_applied=true`），与看多概率冲突时以该门禁为准。
 - **情绪机会分**：调用 `calculate_sentiment_opportunity_score`（0–100 分），`coverage` 必填。**盘前时点昨涨停溢价 `leader_premium` 需昨日涨停股今日行情，盘前尚未形成且公开盘前证据包不提供**：取不到就留 `null` 并接受 `N/A`，只输出趋势机会分，**严禁用指数涨跌幅或估算值补一个 80 分**；`leader_premium` 是 0–100 映射分而非原始百分比，收盘后只能取 `get_close_review_context` 的 `sentiment_raw_inputs.subscores.value.limit_score`（由 `premium` 经 `calculate_sentiment_subscores` 映射），盘前不得冒用未收盘口径。`nuclear_count` 与 `emotion_cycle` 同样是必填证据。
 - **利好透支审计**：调用 `assess_catalyst_exhaustion`，`catalyst_level` / `yesterday_gain` / `expected_gap` / `consecutive_up_days` **四项必填**。缺任一即 `N/A`：不得据此输出「低透支、支持跟进」，也不得对上涨似然加成/扣减，按未调整处理并披露证据不足。

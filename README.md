@@ -199,13 +199,15 @@ stock-prompt/
 ├── mcp/                              # 🔌 A 股结构化公开数据 MCP 服务端（本地 stdio、免 Token、零外部依赖）
 │   └── marketgraph-mcp/              # 腾讯/东财公开网关（server.py 入口 + marketgraph_mcp/ 核心模块）
 │
-├── .agents/skills/                    # 🤖 Agent 专用 5 大 Skill 目录
+├── .agents/skills/                    # 🤖 Agent 专用 5 大产品 Skill + 2 个仓库维护 Skill
 │   ├── market-prediction/             # 🌅 技能 1：A股盘前研判 (08:30-09:25 / 09:25 竞价)
 │   ├── daily-review/                  # 🌇 技能 2：A股每日复盘 (15:00 收盘后)
 │   ├── sector-rotation/               # 🔄 技能 3：A股板块轮动 (近 5 日 / 周末)
 │   ├── stock-analysis/                # 🔍 技能 4：A股个股分型诊断 (四类模型 + 条件化执行)
-│   └── stock-research-router/         # 🧭 技能 5：跨阶段编排与交接总控路由
-│       （每个技能含 SKILL.md + references/ 契约 + agents/ 元数据 + scripts/ 捆绑脚本）
+│   ├── stock-research-router/         # 🧭 技能 5：跨阶段编排与交接总控路由
+│   ├── repo-prompt-audit/             # 🧪 内部维护：Prompt / 文档事实与层级审计（不随产品发布）
+│   └── repo-pre-push/                 # 🧪 内部维护：最小检查集与测试可靠性（不随产品发布）
+│       （产品技能含 SKILL.md + references/ 契约 + agents/ 元数据 + scripts/ 捆绑脚本）
 │
 ├── prompts/                           # 📄 从 Skill 母本同步生成的跨平台 Markdown 提示词库
 │   ├── market-prediction/             # 🌅 A股盘前研判 Prompt
@@ -464,11 +466,12 @@ Thesis 默认拒绝保存仓位、成本和账户字段；确有需要时必须�
 
 ## 🚀 首次安装与一键更新
 
-五份跨平台 Prompt 以 `.agents/skills/*/SKILL.md` 为唯一母本。修改 Skill 后运行：
+五份跨平台产品 Prompt 以 `.agents/skills/*/SKILL.md` 为唯一母本；修改前先遵循 `.agents/skills/repo-prompt-audit/SKILL.md`，提交前按 `.agents/skills/repo-pre-push/SKILL.md` 选择最小检查集。修改 Skill 后运行：
 
 ```bash
 python3 scripts/sync_skill_contracts.py
 python3 scripts/sync_prompts.py
+python3 scripts/check_prompt_contract.py
 python3 scripts/sync_skill_contracts.py --check
 python3 scripts/sync_prompts.py --check
 ```

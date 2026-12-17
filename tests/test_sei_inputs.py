@@ -48,7 +48,8 @@ class SeiInputsTest(unittest.TestCase):
         res = calculate_sei_inputs(dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=50.0)
         payload = res["value"]
         self.assertEqual(payload["unavailable"],
-                         ["low_position_spillover", "new_high_shrink_days", "sector_turnover_share"])
+                         ["break_rate", "low_position_spillover", "new_high_shrink_days",
+                          "sector_turnover_share"])
         for name in payload["unavailable"]:
             self.assertTrue(payload["unavailable_reasons"][name])
         self.assertIsNone(payload["values"]["new_high_shrink_days"])
@@ -172,7 +173,9 @@ class RotationContextSeiWiringTest(unittest.TestCase):
                                                                      "sector": sector,
                                                                      "sector_break_rate": "25.00%"}), \
              patch.object(SERVER, "fetch_market_sentiment",
-                          return_value={"data_status": "ok", "total_turnover_billion": 15000.0}):
+                          return_value={"data_status": "ok", "total_turnover_billion": 15000.0}), \
+             patch.object(SERVER, "fetch_full_market_snapshot",
+                          return_value={"data_status": "unavailable"}):
             res = SERVER.fetch_rotation_context(days=5, sector_count=10)
 
         self.assertIn("sei_inputs", res["payload"])

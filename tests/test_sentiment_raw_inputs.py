@@ -135,7 +135,7 @@ class CollectSentimentRawInputsTest(unittest.TestCase):
             )
         self.assertIsNone(raw["premium"])
         self.assertIn("premium", raw["unavailable"])
-        self.assertIn("批量接口", raw["unavailable_reasons"]["premium"])
+        self.assertIn("批量行情", raw["unavailable_reasons"]["premium"])
 
     def test_missing_anchor_degrades_without_estimating(self):
         raw = SERVER.collect_sentiment_raw_inputs(None, [], today_turnover=100.0)
@@ -175,10 +175,22 @@ class HistoricalTurnoverSourceTest(unittest.TestCase):
         return [{"date": day, "close": 3600.0, "amount_yuan": amount}
                 for day, amount in amounts.items()]
 
-    def test_primary_source_uses_two_index_calls(self):
+    def test_primary_source_uses_two_ths_index_calls(self):
         sh = {day: 1_0000_0000_0000.0 for day in SESSIONS}
         sz = {day: 600_000_000_000.0 for day in SESSIONS}
-        with patch.object(SERVER, "fetch_em_index_daily", side_effect=[self._rows(sh), self._rows(sz)]) as mocked:
+        with patch.object(SERVER, "fetch_ths_index_daily", side_effect=[self._rows(sh), self._rows(sz)]) as mocked, \
+             patch.object(SERVER, "fetch_em_index_daily", side_effect=AssertionError("同花顺可用时不应回退东财")):
+            mapping, source = SERVER._historical_turnovers_from_index(SESSIONS)
+        self.assertEqual(mocked.call_count, 2)
+        self.assertEqual(source, "fetch_ths_index_daily(同花顺沪深指数日K成交额)")
+        self.assertEqual(len(mapping), len(SESSIONS))
+        self.assertEqual(mapping["2026-12-03"], 16000.0)
+
+    def test_falls_back_to_em_index_when_ths_unavailable(self):
+        sh = {day: 1_0000_0000_0000.0 for day in SESSIONS}
+        sz = {day: 600_000_000_000.0 for day in SESSIONS}
+        with patch.object(SERVER, "fetch_ths_index_daily", side_effect=RuntimeError("ths down")), \
+             patch.object(SERVER, "fetch_em_index_daily", side_effect=[self._rows(sh), self._rows(sz)]) as mocked:
             mapping, source = SERVER._historical_turnovers_from_index(SESSIONS)
         self.assertEqual(mocked.call_count, 2)
         self.assertEqual(source, "fetch_em_index_daily(沪深指数日K成交额)")
@@ -186,19 +198,21 @@ class HistoricalTurnoverSourceTest(unittest.TestCase):
         self.assertEqual(mapping["2026-12-03"], 16000.0)
 
     def test_primary_source_gives_up_when_index_unavailable(self):
-        with patch.object(SERVER, "fetch_em_index_daily", side_effect=RuntimeError("RemoteDisconnected")):
+        with patch.object(SERVER, "fetch_ths_index_daily", side_effect=RuntimeError("ths down")), \
+             patch.object(SERVER, "fetch_em_index_daily", side_effect=RuntimeError("RemoteDisconnected")):
             self.assertIsNone(SERVER._historical_turnovers_from_index(SESSIONS))
 
     def test_primary_source_requires_three_samples(self):
         sh = self._rows({SESSIONS[0]: 1e12, SESSIONS[1]: 1e12})
         sz = self._rows({SESSIONS[0]: 6e11, SESSIONS[1]: 6e11})
-        with patch.object(SERVER, "fetch_em_index_daily", side_effect=[sh, sz]):
+        with patch.object(SERVER, "fetch_ths_index_daily", side_effect=[sh, sz]), \
+             patch.object(SERVER, "fetch_em_index_daily", side_effect=[sh, sz]):
             self.assertIsNone(SERVER._historical_turnovers_from_index(SESSIONS))
 
     def test_collect_prefers_primary_and_records_provenance(self):
         mapping = {day: 13840.0 for day in SESSIONS[1:]}
         with patch.object(SERVER, "_historical_turnovers_from_index",
-                          return_value=(mapping, "fetch_em_index_daily(沪深指数日K成交额)")), \
+                          return_value=(mapping, "fetch_ths_index_daily(同花顺沪深指数日K成交额)")), \
              patch.object(SERVER, "fetch_market_sentiment", side_effect=AssertionError("不应回退到备源")), \
              patch.object(SERVER, "fetch_limit_up_ladder", return_value={
                  "data_status": "ok", "ladder_distribution": PREV_LADDER}):
@@ -208,7 +222,7 @@ class HistoricalTurnoverSourceTest(unittest.TestCase):
             )
         self.assertIsNotNone(raw["volume_dev"])
         self.assertEqual(raw["provenance"]["volume_dev"]["source"],
-                         "fetch_em_index_daily(沪深指数日K成交额)")
+                         "fetch_ths_index_daily(同花顺沪深指数日K成交额)")
         self.assertNotIn("volume_dev_failed_dates", raw["provenance"])
 
 

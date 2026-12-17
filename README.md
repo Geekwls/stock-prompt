@@ -1,7 +1,7 @@
 # 📈 A股量化分析 AI 提示词与 Skill 体系库 (`stock-prompt`)
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Release-v8.1.12-blue.svg" alt="Release v8.1.12" />
+  <img src="https://img.shields.io/badge/Release-v8.1.18-blue.svg" alt="Release v8.1.18" />
   <img src="https://img.shields.io/badge/Tests-CI%20Passing-brightgreen.svg" alt="Tests Passing" />
   <img src="https://img.shields.io/badge/Architecture-5%20Skills%20%2B%2021%20MCP%20Tools-orange.svg" alt="Architecture" />
   <img src="https://img.shields.io/badge/Zero--Config-Built--in%20MarketGraph%20MCP-success.svg" alt="Zero-Config MCP" />
@@ -76,7 +76,7 @@
    - `calculate_sector_exhaustion` 要求六个原始指标齐全，缺失指标不再按 0 参与 SEI。
    - `validate_sector_capacity` 成交额 ≤0 直接 `N/A`，不再 clamp 成 1 亿放大份额。
 2. **🔗 资金流 partial 保留 + 覆盖率按日加权**
-   - 东财抖动走同花顺兜底时，`sector_fund_flows` 保留用于定性分析（显式 `partial`），但只按 1 日历史计入覆盖。
+   - 东财抖动走同花顺兜底时，`sector_fund_flows` 保留用于定性分析（显式 `partial`），历史覆盖按实际观测天数计入（v8.1.18 起支持本地按日同口径快照补齐）。
    - `coverage_audit` 新增 `days_observed` / `weighted_coverage_pct` / `mainline_coverage_pct` / `intraday_incomplete`；盘中调用强制 `partial` 且禁用量化分。
 3. **📐 轮动证据日期一致性**
    - 指数/广度按最近已完成交易日锚定并剔除当日未完成 bar；资金流采集日不一致时写入 `conflicts`。
@@ -285,7 +285,7 @@ stock-prompt/
 | `get_company_quality` | 核心财务指标（营收/净利同比、ROE、毛利率、负债率）、商誉占比、未来限售解禁日筛查；财务/解禁/资产负债三段独立容错，无记录显式说明而非整体不可用 | `stock-analysis` L8 公司基本面排雷与解禁雷达 |
 | `get_preopen_context` | 盘前标准化上下文证据包：聚合核心指数最近已完成交易日收盘/涨跌/ATR14/均线点位、两市量能与炸板率、连板梯队摘要与市场广度红盘率；情绪/天梯强制锚定 T-1 并输出 `requested_date` / `date_consistency`（统一标准化信封） | `market-prediction` 盘前全景推演 |
 | `get_close_review_context` | 收盘标准化上下文证据包：聚合收盘核心指数表现、全市场量能与真实炸板率、红盘率分布、主力资金流入前列板块及领涨板块封板质量（带缺失审计）；派生块含假阳线审计、撕裂入参与 `sentiment_raw_inputs`（情绪五项分原始指标，`volume_dev`/`promotion` 确定性推导） | `daily-review` 收盘事实复盘 |
-| `get_rotation_context` | 5 日轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准与全市场情绪序列（用于计算 SEI 与主线生命周期） | `sector-rotation` 资金迁移与主线研判 |
+| `get_rotation_context` | 5 日轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准、全市场情绪序列，以及 SEI 六项输入（缩量创新高/低位扩散由主线板块 K 线与全市场快照推导）与四层判定输入区块（`timeframe_inputs` / `rotation_effectiveness_inputs` / `leader_core_inputs` / `migration_rankings` / `rotation_state_inputs`；无公开源项显式 `unavailable`）；东财限流时同花顺原生 K 线兜底并按日缓存同口径资金流快照补齐历史 | `sector-rotation` 资金迁移与主线研判 |
 | `get_stock_diagnostic_context` | 个股分型诊断证据包：聚合行情、财务、分时、席位与双基准，并预计算 `full / reduced / event` 数据模式、生态模型、威科夫适用性和持仓场景 | `stock-analysis` 八层诊断 |
 | `save_artifact` | 校验并不可变保存标准研究 Artifact；同一 `snapshot_id` 不允许覆盖 | 跨 Skill 交接与证据留痕 |
 | `load_artifact` | 按 `snapshot_id` 精确读取，或按类型、交易日、标的读取最新标准 Artifact | 继承前序 Regime 与主线结论 |
@@ -297,19 +297,19 @@ stock-prompt/
 ## 🚧 数据边界（公开网关覆盖盲区）
 
 本项目的判定原则是「能核验才给」：拿不到的数据一律显式标 `null` / `N/A` 并写入 `unavailable_reasons`，
-**绝不估算、补零或用相近口径替代**。下列指标在公开网关（腾讯 / 东方财富 / 同花顺）没有批量接口，
-属于已知数据边界——报告会如实标注缺失，请不要误判为 bug：
+**绝不估算、补零或用相近口径替代**。下列指标在公开网关（腾讯 / 东方财富 / 同花顺）缺乏稳定批量接口，
+或需多源组合推导且上游限流时不可得，属于已知数据边界——报告会如实标注缺失，请不要误判为 bug：
 
 | 指标 | 影响的结论 | 现状与替代口径 |
 |---|---|---|
 | **昨涨停溢价**（昨日涨停股今日平均涨幅） | 情绪五项分中的 `limit_score`（20%） | **最近交易日可由昨日涨停池批量行情推导**（平均涨幅相对市场基准超额，`provenance.premium` 记录样本数与 `basis`）；历史回溯日或批量行情不可得时保持 `null` 并披露原因。缺失时按可得权重归一化，覆盖率不足 70% 则情绪总分 `N/A` |
-| **大面家数**（日内最高 ≥5% 且收盘 ≤-3%） | `calculate_extreme_loss_effect` 的 `big_face_count` | 需全市场分时高点，公开网关不提供；缺失时该分支不参与判定，并在报告中披露「大面率未计入」 |
-| **缩量创新高天数 / 低位扩散占比** | 主线衰竭指数 SEI 的 `new_high_shrink_days` / `low_position_spillover` | 需逐日板块量价与板块分位分布；缺失时 `sei_computable=false`，只输出「可推导子项得分/100」 |
-| **板块当日成交额** | SEI 的 `sector_turnover_share` | 取自东财板块列表 `f6` 字段；上游不返回时保持缺失，不得用净流入额或 5 日均额替代（后者属跨口径） |
+| **大面家数**（日内最高 ≥5% 且收盘 ≤-3%） | `calculate_extreme_loss_effect` 的 `big_face_count` | 可由全市场快照 `fetch_full_market_snapshot` 推导（需全市场分时高点与收盘涨幅分布）；东财全市场个股列表限流/不可达时保持 `null`，该分支不参与判定并披露「大面率未计入」 |
+| **缩量创新高天数 / 低位扩散占比** | 主线衰竭指数 SEI 的 `new_high_shrink_days` / `low_position_spillover` | `new_high_shrink_days` 可由主线板块 K 线逐日 OHLCV 推导，`low_position_spillover` 可由全市场快照推导；任一项源不可用时按实际缺口列入 `unavailable`，`sei_computable=false` 时只输出「可推导子项得分/100」 |
 | **龙虎榜席位身份** | 席位归类 | 只做公开席位归类，不猜游资马甲；机构专用席位可识别，营业部归属不推断 |
 
-> 这些边界会随上游网关变化：若某项后续可获取，`unavailable` 会自动从结果里消失（例如 SEI 的
-> `sector_turnover_share` 在拿到板块当日成交额后即不再列为缺失）。
+> 板块当日成交额已接入（东财板块列表 `f6` / 同花顺买卖合计），`sector_turnover_share` 在拿到主线板块成交额与当日两市成交额后即不再列为缺失；上游不返回时仍按缺失处理，不得用净流入额或 5 日均额替代（后者属跨口径）。
+>
+> 这些边界会随上游网关变化：若某项后续可获取，`unavailable` 会自动从结果里消失；反之若全市场快照等新增来源被限流，对应字段会回到 `null` 并披露原因。
 
 ---
 

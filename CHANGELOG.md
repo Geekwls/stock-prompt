@@ -1,5 +1,17 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.18] - 2026-12-15
+
+### 🧭 轮动四层输入补齐、SEI 补格与同花顺兜底口径加固
+
+- **四层判定输入随证据包下发 (`get_rotation_context`)**：新增 `timeframe_inputs`（Layer 1：`duration_days` 取主线 `days_since_20d_low` / `above_ma20_days`，`trend_ma20_slope` 取 SHCI `ma20_slope`）、`rotation_effectiveness_inputs`（Layer 2：异动板块数、领涨成交占比、涨停聚集度、两市量比）、`leader_core_inputs`（Layer 3：中军趋势、净流入、龙头状态与高度）、`migration_rankings`（Layer 4 逐日排行，优先远端历史、回退本地同口径快照）、`rotation_state_inputs`（Layer 4：核心成交占比、连续阳线、涨停数、防御流向）。可推导项自动填值并注明来源，`catalyst_scope` / `inner_up_ratio` / `high_level_selloff` 等无公开源项显式列入 `unavailable`，不得用相近指标替代。
+- **SEI 补出两格**：`new_high_shrink_days` 由主线板块 K 线逐日 OHLCV 推导（`_sector_derived_metrics`，东财与同花顺原生 K 线共用），`low_position_spillover` 由新增 `fetch_full_market_snapshot` 全市场快照推导；`calculate_sei_inputs` 接收两项新参数并按实际缺失动态生成 `unavailable_reasons`，`derivable_points` 可由 55/70 提升到 75（同花顺兜底缺 `break_rate`）或 100（六项齐全）。东财全市场个股列表限流时快照显式 `unavailable`，不估算。
+- **同花顺兜底同口径加固**：同花顺资金流兜底改用 `THS_` 原生代码与 `ths_industry` 口径，主线板块 K 线走同花顺原生板块日K（`d.10jqka.com.cn`），并输出 `taxonomy_validation`（`fund_taxonomy` / `kline_taxonomy` / `consistent` / `mode` / `mismatched`）；东财口径下资金流与 K 线板块名不兼容时拒绝该板块并给出 `taxonomy_mismatch`，不再静默取错板块；修复 `dominant_sectors` 仅首个板块带 `leading_stock` 的串位问题；`STATIC_SECTOR_MAP` 移除误映射的 `电池/锂电池 → BK1033`（东财实为燃气）。
+- **本地按日资金流快照缓存**：收盘后（≥15:00）自动落盘当日同口径资金流快照（`~/.stock-prompt/cache/sector_fund_flow/{date}.json`，保留 30 天），`days>1` 时按同口径合并补齐历史并输出 `observed_dates` / `history_days_requested` / `history_days_observed` / `history_status`；覆盖率按实际观测天数计算（修正此前 `history_days=5` 与 `history_unavailable=true` 自相矛盾及只能按 1 日计覆盖的问题）。
+- **资金流响应补字段**：`active_sectors_count` / `active_sectors_definition` / `date` 与 `defensive_flow` / `defensive_net_inflow_billion` 防御流向摘要；`fetch_market_sentiment` 在全市场快照可用时补 `extreme_loss_inputs.big_face_count`。
+- **文档与文案同步**：`contracts/common-research-contract.md` 修正 SEI「其余三项无公开来源」与 `premium`「恒为 null」（改为最近交易日可推导），并补四层输入区块说明；`tool-recipes.md`「payload 固定 5 个区块」改为 7 核心 + 5 四层输入区块，更新 SEI 输入与降级规则；`SKILL.md` 同步 SEI 推导与覆盖率口径；README 数据边界表更新大面家数 / 缩量创新高 / 低位扩散为可推导并移除已接入的板块当日成交额行；MCP README / Schema 描述与 `docs/TESTING.md`（45 模块 / 566 用例）同步。
+- **测试**：新增 `tests/test_rotation_inputs_and_sources.py`（12 项），更新 `test_mcp_context_tools.py` / `test_mcp_server.py` / `test_sei_inputs.py` 既有用例；全量 566 项测试、prompt / 契约 / 安装 / Schema / 版本门禁全绿，版本 8.1.18，MCP 2.6.0。
+
 ## [v8.1.17] - 2026-12-15
 
 ### 🧹 移除个股诊断的股权质押要求

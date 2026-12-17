@@ -284,7 +284,7 @@ AVAILABLE_TOOLS = [
     },
     {
         "name": "get_rotation_context",
-        "description": "获取 A 股 5 日板块轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准与全市场情绪序列（用于计算 SEI 与主线生命周期）",
+        "description": "获取 A 股 5 日板块轮动标准化上下文证据包：聚合近 N 个交易日板块主力资金连续迁移矩阵、核心指数走势基准、全市场情绪序列、SEI 六项输入及来源，以及四层判定输入区块（timeframe_inputs / rotation_effectiveness_inputs / leader_core_inputs / migration_rankings / rotation_state_inputs）",
         "inputSchema": {
             "type": "object",
             "properties": {

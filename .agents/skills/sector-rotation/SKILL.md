@@ -44,8 +44,9 @@ description: >-
 ## 二、数据获取与多周期覆盖率审计
 
 1. **时间锚定与周期适配**：以最近已收盘交易日（T日 15:00 完场数据）为锚点，以 T-4 至 T 日为主观察面，并由 `resolve_rotation_timeframe` 自适应扩展或收敛观察周期。盘中调用 `get_rotation_context` 会剔除当日未完成 bar，并在 `coverage_audit.intraday_incomplete=true` 中标注、强制 `partial`，此时不得输出量化分，15:00 后再做确定性复盘。
-2. **工具调用路由**：优先调用 MCP `get_rotation_context`（入参 `days` / `sector_count`）获取指数走势、行业资金流、广度序列与主线板块量价；资金流为 `partial`（同花顺兜底/历史缺失）时仍可保留用于定性分析，但按 1 日历史计入覆盖率且不得输出精确量化分。未挂载 MCP 时平滑降级为定向搜索。
+2. **工具调用路由**：优先调用 MCP `get_rotation_context`（入参 `days` / `sector_count`）获取指数走势、行业资金流、广度序列、主线板块量价与四层/SEI 输入区块（`timeframe_inputs` / `rotation_effectiveness_inputs` / `leader_core_inputs` / `migration_rankings` / `rotation_state_inputs` / `sei_inputs`）；资金流为 `partial`（同花顺兜底/历史缺失）时仍可保留用于定性分析，覆盖率按 `observed_dates` 实际观测天数计入（本地按日同口径快照可补齐历史，跨口径不合并），未达门槛时不得输出精确量化分。未挂载 MCP 时平滑降级为定向搜索。
 3. **覆盖率门槛与量化分开关**：计划权重为 T日 40%、T-1日 30%、T-2日 20%、T-3与T-4各 5%。服务端按 `days_observed × planned_weights` 计算 `weighted_coverage_pct`（缺失日按未覆盖计），要求 `days_observed >= min(3, days)`、`weighted_coverage_pct >= 70%`、`dominant_sectors_kline` 主线块覆盖率 ≥50%，且非盘中未完成窗口，才允许 `score_gate=enabled`。`score_gate=disabled_qualitative_only` 时只输出定性观察与待补清单，不得输出精确量化分。
+4. **四层输入区块直接可用**：`get_rotation_context` 已随证据包返回 `timeframe_inputs`（`duration_days` / `trend_ma20_slope`，`catalyst_scope` 需模型给出）/ `rotation_effectiveness_inputs`（异动板块数、领涨成交占比、涨停聚集度、两市量比）/ `leader_core_inputs`（中军趋势、净流入、龙头状态与高度）/ `migration_rankings`（逐日净流入排行）/ `rotation_state_inputs`（核心成交占比、连续阳线、涨停数、防御流向）；可推导项自动填值并附来源，`inner_up_ratio` / `high_level_selloff` 等无公开源的项显式列在 `unavailable`，**不得**用红盘率/炸板率等相近指标替代。
 
 ---
 
@@ -71,8 +72,8 @@ description: >-
 ### 4. 主线衰竭与背离指数 (Sector Exhaustion Index, SEI: 0–100 分)
 - 调用 `calculate_sector_exhaustion`（支持 auto_derive=True 客观推导）：
   - **六个原始指标必须齐全**（`new_high_shrink_days` / `divergence_ratio` / `relay_failed_ratio` / `break_rate` / `sector_turnover_share` / `low_position_spillover`）；缺任一即 `N/A`，**不得把缺失指标当作 0** 参与 SEI 计算。
-  - **输入优先取证据包 `sei_inputs`**：`divergence_ratio`（主线 5 日涨幅符号与主力净流入符号相反的比例）、`relay_failed_ratio`（1 − 连板晋级率，`count_proxy`）、`break_rate`（取样板块炸板率均值）、`sector_turnover_share`（板块当日成交额 ÷ 当日两市成交额，同为当日口径）为确定性推导并附 `provenance`；`new_high_shrink_days` / `low_position_spillover` 在 `unavailable` 中列明原因（无逐日量价序列、无板块分位分布）。
-  - 结果给 `derivable_points`（可推导子项得分，满分 100：量价背离 40、接力风险 30、资金溢出 30）与 `sei_computable`。当前公开源下通常只能覆盖约 70/100（缺缩量创新高 20 + 低位扩散 10），因此**精确 SEI 仍不可计算**：报告必须写「可推导子项 70/100 + 缺口明细」，**严禁**用主观分值或可推导子项冒充完整 SEI 分数。
+  - **输入优先取证据包 `sei_inputs`**：`divergence_ratio`（主线 5 日涨幅符号与主力净流入符号相反的比例）、`relay_failed_ratio`（1 − 连板晋级率，`count_proxy`）、`break_rate`（取样板块炸板率均值）、`sector_turnover_share`（板块当日成交额 ÷ 当日两市成交额，同为当日口径）为确定性推导并附 `provenance`；`new_high_shrink_days` 由主线板块 K 线逐日 OHLCV 推导（缩量创新高天数），`low_position_spillover` 由全市场快照推导（低位扩散占比）；仅当源不可得或跨口径（如同花顺主源/兜底时东财封板质量炸板率 `break_rate` 不可跨口径替代）才列入 `unavailable` 并注明原因。
+  - 结果给 `derivable_points`（可推导子项得分，满分 100：量价背离 40、接力风险 30、资金溢出 30）与 `sei_computable`。六项齐全时可达 100/100；同花顺口径下 `break_rate` 不可得，常见 75/100；全市场快照或板块 OHLCV 不可用时按实际缺口扣减（如 55–75/100）。`sei_computable=false` 时**精确 SEI 仍不可计算**：报告必须写「可推导子项 X/100 + 缺口明细」，**严禁**用主观分值或可推导子项冒充完整 SEI 分数。
   - 分段区间（右闭左开 `lower < SEI <= upper`，首档额外包含 0）：`(0,30]`（另含 0）【动能充沛】；`(30,60]`【良性分歧】；`(60,80]`【动能严重衰竭/高低切确立】；`(80,100]`【全面退潮踩踏】。30.5 / 60.5 / 80.5 等连续浮点均落入唯一分档，不再出现空隙，也不会出现 0 分落入空档。
   - 输出 `components` 三项子分，并标注 `calibration_status=uncalibrated`：子项权重 (40/30/30) 与分档阈值 (30/60/80) 为经验设定、未经历史样本校准，报告不得表述为已验证阈值；累积 ≥30 日后用 `eval_tracker` 主线状态台账复核。
 - 调用 `map_exhaustion_to_lifecycle` 校验 SEI 分档与生命周期是否自洽（如 SEI=55 对应「良性分歧」，不得同时标注「高位分歧」）；`consistent=false` 时报告须披露 `conflict_note` 并以证据更充分的一方为准。

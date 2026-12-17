@@ -367,7 +367,12 @@ class MCPContextToolsTest(unittest.TestCase):
         with patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
              patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
-             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
+             patch.object(SERVER, "fetch_sector_kline",
+                          side_effect=lambda sector, count=130: {**mock_sector_kline, "sector_name": sector}), \
+             patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value={"data_status": "unavailable"}):
 
             res = SERVER.fetch_rotation_context(days=5, sector_count=10)
             self.assertEqual(res["data_status"], "ok")
@@ -415,7 +420,10 @@ class MCPContextToolsTest(unittest.TestCase):
         with patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
              patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
-             patch.object(SERVER, "fetch_sector_kline", side_effect=RuntimeError("blocked")):
+             patch.object(SERVER, "fetch_sector_kline", side_effect=RuntimeError("blocked")), \
+             patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}):
 
             res = SERVER.fetch_rotation_context(days=5, sector_count=10)
             audit = res["payload"]["coverage_audit"]
@@ -456,6 +464,9 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
              patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
              patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector), \
+             patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}), \
              patch.object(SERVER, "_now_cn", return_value=datetime(2026, 9, 11, 12, 0)):
             res = SERVER.fetch_rotation_context(days=5, sector_count=10)
 
@@ -498,7 +509,10 @@ class MCPContextToolsTest(unittest.TestCase):
         with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
              patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
-             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector):
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector), \
+             patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}):
             res = SERVER.fetch_rotation_context(days=5, sector_count=10)
 
         audit = res["payload"]["coverage_audit"]
@@ -632,7 +646,11 @@ class MCPContextToolsTest(unittest.TestCase):
         partial_fund = {"data_status": "partial", "top_inflow_sectors": [{"name": "半导体"}]}
         with patch.object(SERVER, "fetch_sector_fund_flow", return_value=partial_fund), \
              patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
-             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth):
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_kline", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}):
             res = SERVER.fetch_rotation_context()
 
         self.assertIs(res["core_data_available"], True)

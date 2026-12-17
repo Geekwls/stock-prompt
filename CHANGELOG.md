@@ -1,29 +1,28 @@
 # CHANGELOG (更新日志)
 
-## [Unreleased]
+## [v8.1.18] - 2026-12-17
 
-### 🧠 盘前推演确定性增强：相关性折扣、Regime 防抖、透支联动与竞价重试
+### 🚀 同花顺主源化与全行业映射核验
+
+- **板块资金流默认切为同花顺主源 (`fetch_sector_fund_flow`)**：主源 `_fetch_ths_sector_fund_flow` 绕开东财 `push2 clist` 高频限流，`days=1` 或本地 `ths_industry` 快照凑齐 `days` 时标 `ok`，历史不足时显式 `partial`；东财与新浪按序退居备源并标注降级来源；缓存键升级为带日期段的 `make_cache_key`。
+- **板块 K 线优先同花顺原生 & 纠偏 `THS_SECTOR_MAP` (`fetch_sector_kline`)**：经 `bk_881xxx/01/last.js` 逐一实测核验重写 `THS_SECTOR_MAP`，修复多处串号与无效代码（如 `电池→881281`、`燃气→881146`、`光伏设备→881279`、`电力→881145`、`钢铁→881112`、`工业金属→881168`、`贵金属→881169`、`计算机设备→881130`、`白酒→881273`、`多元金融→881283`、`电网设备→881278`），并支持资金流动态同步 `_THS_DYNAMIC_CODE_MAP`；中文板块名与 `THS_` 代码优先直连同花顺（同步过滤盘前空成交额占位行，保留 3/5/10 日成交额斜率）；显式 `BK` 代码与东财细分子行业保持回退兼容。
+- **历史两市成交额切为同花顺指数日 K (`fetch_ths_index_daily`)**：`fetch_market_sentiment` 历史分支与 `_historical_turnovers_from_index` 默认优先采用同花顺上证 `zs_1A0001` + 深证综指 `zs_399106` 补全历史两市成交额，超窗口或不可用时自动回退东财日 K 备源。
+
+### 🧭 轮动四层输入补齐、SEI 补格与同花顺口径加固
+
+- **四层判定输入随证据包下发 (`get_rotation_context`)**：新增 `timeframe_inputs`（Layer 1：`duration_days` 取主线 `days_since_20d_low` / `above_ma20_days`，`trend_ma20_slope` 取 SHCI `ma20_slope`）、`rotation_effectiveness_inputs`（Layer 2：异动板块数、领涨成交占比、涨停聚集度、两市量比）、`leader_core_inputs`（Layer 3：中军趋势、净流入、龙头状态与高度）、`migration_rankings`（Layer 4 逐日排行，优先远端历史、回退本地同口径快照）、`rotation_state_inputs`（Layer 4：核心成交占比、连续阳线、涨停数、防御流向）。可推导项自动填值并注明来源，`catalyst_scope` / `inner_up_ratio` / `high_level_selloff` 等无公开源项显式列入 `unavailable`，不得用相近指标替代。
+- **SEI 补出两格**：`new_high_shrink_days` 由主线板块 K 线逐日 OHLCV 推导（`_sector_derived_metrics`，东财与同花顺原生 K 线共用），`low_position_spillover` 由新增 `fetch_full_market_snapshot` 全市场快照推导；`calculate_sei_inputs` 接收两项新参数并按实际缺失动态生成 `unavailable_reasons`，`derivable_points` 可由 55/70 提升到 75（同花顺口径缺 `break_rate`）或 100（六项齐全）。东财全市场个股列表限流时快照显式 `unavailable`，不估算。
+- **同花顺口径隔离与校验**：同花顺资金流使用 `THS_` 原生代码与 `ths_industry` 口径，主线板块 K 线走同花顺原生板块日K（`d.10jqka.com.cn`），并输出 `taxonomy_validation`（`fund_taxonomy` / `kline_taxonomy` / `consistent` / `mode` / `mismatched`）；东财口径下资金流与 K 线板块名不兼容时拒绝该板块并给出 `taxonomy_mismatch`，不再静默取错板块；修复 `dominant_sectors` 仅首个板块带 `leading_stock` 的串位问题；`STATIC_SECTOR_MAP` 移除误映射的 `电池/锂电池 → BK1033`（东财实为燃气）。
+- **本地按日资金流快照缓存**：收盘后（≥15:00）自动落盘当日同口径资金流快照（`~/.stock-prompt/cache/sector_fund_flow/{date}.json`，保留 30 天），`days>1` 时按同口径合并补齐历史并输出 `observed_dates` / `history_days_requested` / `history_days_observed` / `history_status`；覆盖率按实际观测天数计算。
+- **资金流响应补字段**：`active_sectors_count` / `active_sectors_definition` / `date` 与 `defensive_flow` / `defensive_net_inflow_billion` 防御流向摘要；`fetch_market_sentiment` 在全市场快照可用时补 `extreme_loss_inputs.big_face_count`。
+
+### 🧠 盘前推演确定性增强与 daily-review 边界收口
 
 - **贝叶斯证据簇相关性折扣 (`bayesian-posterior-v3`)**：`likelihoods` 支持 `cluster=E1/E2/E3/E4`；E1/E2 同向强信号（主导态似然比均 >1.5）时对较弱一簇做 `lr ** 0.6` 衰减；90% 单状态上限必须包含 E4 且方向一致有效独立簇 ≥3，E1/E2 同向合计只计 1.5 个簇；未标注簇标签的历史调用不能解锁 90% 上限。
 - **Regime 量化分类 (`classify_market_regime`, `market-regime-quant-v1`)**：消费 `get_preopen_context` 的 T-1 MA5/MA20、量能比、真实炸板率、红盘率与跌停家数，为 S0–S6 打匹配分；跨大类低分差跳变时维持昨日 Regime 并输出 `regime_transition_warning`，非滞回且 top2 分差 <15 时按 0.7/0.3 软混合先验。`get_preopen_context` 新增 `payload.volume.ratio_5d`（T-1 两市成交额 / 前 5 日均量）。
 - **透支审计联动 (`opportunity-preopen-v3` / `auction-traffic-light-v3`)**：`calculate_opportunity_score` 接受 `exhaustion_level`，`high` 时乘 0.75 并封顶 60；`calculate_auction_traffic_light` 在绿灯剧本 A 下遇 `high` 自动降级为「禁止竞价/开盘追高，仅限分歧回踩 S1 或 Pivot 承接低吸」，输出 `scenario_downgraded=true`。
-- **9:25 竞价重试与 ⚪ 归因**：新增 `scripts/auction_capture.py`（09:25:05/15/30 阶梯重试，09:25:45 截止；`leader_gap`/`leader_amount_ratio` 分时↔实时行情互为备源，`nuclear_count` 情绪包↔跌停池 09:25 封死计数互为备源）；新增 `resolve_auction_capture` 纯函数与 `eval record --market-phase auction --abort-reason API_TIMEOUT|FIELD_MISSING|MARKET_EXTREME`；`eval report` 输出放弃开仓归因及 API_TIMEOUT 样本的实际上涨日统计。
-
-### 🛠️ daily-review 边界收口：预算豁免、权重归一化、触发器阶段锁与统一封顶
-
-- **仓位预算豁免**：daily-review 的《次日实战全局仓位总控预算卡》为市场级战术敞口上限（非个人账户持仓指令），明确不受公共契约个性化仓位前置条件限制；公共契约同步补充该口径。
-- **情绪有效权重归一化落盘**：`calculate_market_sentiment_score` 返回 `normalized_from_weight`（如 0.80）并明确“按可得分项权重合计归一化，不把缺失项当 0 分累加”；`record-daily --normalized-from-weight` 写入台账，`daily_score` Artifact 同时写入 `metrics.normalized_from_weight` 与顶层字段。
-- **触发器阶段锁**：`reconcile_watchlist_triggers` 新增 `phase="auction" | "close_review"`，`竞价强弱` 由 9:25 终态核销、收盘只读继承；`分时均线`/`中军承接` 在 9:25 保持 pending、收盘终态核销；核销结果带 `reconciled_phase`，Handoff 校验与 Schema 同步支持。
-- **统一封顶顺序**：`calculate_market_sentiment_score` 改为「分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)」，双触发不再先封顶再扣成 40 分；报告卡校验器与长图渲染链路同步复算新顺序。
-
-### 📜 提示词一致性审计
-
-- 修正公共契约中 `premium`「无批量接口恒为 null」的过期描述，并补充有效权重归一化与统一封顶口径。
-- 统一盘前时段为 `08:30–09:25`（工具配方、README、ROADMAP），将 9:25 极速决策卡时限统一为 30 秒。
-- 修正 `leader_premium` 口径：0–100 映射分而非原始百分比，盘前尚未形成、收盘后取 `limit_score`；同步工具配方。
-- 修正 SEI 分档区间表述为右闭左开 `(lower, upper]`（首档额外含 0）；同步 stock-research-router 阶段锁说明。
-- 修正打包用 `agents/stock-research-router.md` 中过期的仓位/容量阈值与时间窗口，改为以确定性计算函数输出为准；移除不可核验的 DeepMind 身份背书。
-- Handoff Schema 补齐个股触发器类型 `结构确认` / `板块承接`，消除提示词示例与 Schema 枚举不一致。
+- **9:25 竞价重试与 ⚪ 归因**：新增 `scripts/auction_capture.py`（09:25:05/15/30 阶梯重试，09:25:45 截止）；新增 `resolve_auction_capture` 纯函数与 `eval record --market-phase auction --abort-reason API_TIMEOUT|FIELD_MISSING|MARKET_EXTREME`。
+- **daily-review 边界收口与提示词审计**：《次日实战全局仓位总控预算卡》豁免个性化仓位限制；情绪分按可得分项权重归一化并返回 `normalized_from_weight`，采用「分项合计 → 撕裂扣分 → 统一封顶 min(当前分,60)」；`reconcile_watchlist_triggers` 新增 `phase="auction" | "close_review"` 阶段锁；公共契约、工具配方、Handoff Schema 与打包人设全面同步对齐；全量测试与各项一致性门禁全绿，版本 8.1.18，MCP 2.6.0。
 
 ## [v8.1.17] - 2026-12-15
 

@@ -28,17 +28,17 @@ marketgraph-mcp/
   3. `get_stock_timeline`: 当日 240 分钟分时全景、分时均价线 (VWAP)、盘中放量脉冲时刻与 9:25 集合竞价开盘承接力。
   4. `get_index_kline`: 核心指数（上证指数/深证成指/创业板指/中证全指/沪深300）最近 N 个交易日（最大 130，覆盖 120 日相对强度窗口）收盘、逐日涨跌幅、ATR14（盘前 Z_ATR 判档必需）、MA5/20/60 与 20 日高低点（空间点位候补），确定性直连腾讯指数日K网关。
   5. `get_market_breadth`: 全市场广度 N 日序列——最新交易日为精确上涨/下跌/平盘家数与红盘率（东财涨跌分布快照），历史交易日以涨停/炸板/跌停池与沪指涨跌幅替代并以 `breadth_precision` 标注精度（不估算）。
-  6. `get_market_sentiment`: 两市总成交额、涨跌停池数量、炸板池数量、全市场精确真实炸板率、最高连板高度；历史 `date_str` 的指数涨跌幅由腾讯指数日K主源回补（东财日K备源），两市历史成交额由东财指数日K回补（非交易日显式 `unavailable`，不以零值伪装）；`date_str` 支持 YYYYMMDD 或 YYYY-MM-DD。
+  6. `get_market_sentiment`: 两市总成交额、涨跌停池数量、炸板池数量、全市场精确真实炸板率、最高连板高度；历史 `date_str` 的指数涨跌幅由腾讯指数日K主源回补（东财日K备源），两市历史成交额由东财指数日K回补（非交易日显式 `unavailable`，不以零值伪装）；`extreme_loss_inputs.big_face_count` 在全市场快照可用时自动补入（附 `big_face_source`），快照不可用时保持 `null`；`date_str` 支持 YYYYMMDD 或 YYYY-MM-DD。
   7. `get_limit_up_ladder`: 今日或历史指定交易日连板天梯分布、各高度板代表龙头与所属行业；`date_str` 支持 YYYYMMDD 或 YYYY-MM-DD。
   8. `get_sector_limit_quality`: 获取行业板块涨停与炸板封单质量（前缀安全归因与换手封单比）；`sector` 仅接受东财行业板块 BK 代码或中文名（名称可能带Ⅱ/Ⅲ后缀，如银行Ⅱ），传入无效板块时错误回传 `available_industry_boards` 全量可用清单。
-  9. `get_sector_fund_flow`: 申万与概念行业板块全天主力资金净流入 Top 榜、净流出 Top 榜、涨跌幅榜与领涨龙头代码；`days=2-10` 时对流入/流出榜板块回补 N 日主力净流入历史、累计净额与趋势定性。响应携带 `sector_taxonomy` 口径标签（eastmoney_industry/ths_industry/sina_industry）：东财主源不可用自动降级同花顺口径并 `data_status=partial`，days>1 且历史不可用时显式 `history_unavailable`，不静默切口径。
-  10. `get_sector_kline`: 东财行业板块指数日K序列（主源为完整 OHLCV+成交额：板块 MA5/10/20/60、5/20/60 日区间涨幅、20/60 日高低点、最新/前一日成交额与量比 `amount_ratio_1d`；主源不可用自动兜底收盘序列+主力净额口径。支持 BK 代码或中文板块名，直供个股 L4 行业基准、daily-review 资金延续 V 项与板块强度证据）。名称解析优先级为 静态别名→全表精确同名→联想(行业优先)→唯一子串，歧义时返回 `sector_candidates` 候选；全链路失败显式 `source_unavailable` + 逐源失败台账，不返回空壳。
+  9. `get_sector_fund_flow`: 申万与概念行业板块全天主力资金净流入 Top 榜、净流出 Top 榜、涨跌幅榜与领涨龙头代码；`days=2-10` 时对流入/流出榜板块回补 N 日主力净流入历史、累计净额与趋势定性。响应携带 `sector_taxonomy` 口径标签（eastmoney_industry/ths_industry/sina_industry）：东财主源不可用自动降级同花顺口径并 `data_status=partial`，同花顺兜底使用 `THS_` 原生代码；`days>1` 输出 `observed_dates` / `history_days_requested` / `history_days_observed` / `history_status`，收盘后自动落本地按日快照并按同口径合并补齐（`~/.stock-prompt/cache/sector_fund_flow/`，保留 30 天；跨口径不合并）；响应含 `active_sectors_count`（异动板块数）与 `defensive_flow` / `defensive_net_inflow_billion` 防御流向摘要；不静默切口径。
+  10. `get_sector_kline`: 东财行业板块指数日K序列（主源为完整 OHLCV+成交额：板块 MA5/10/20/60、5/20/60 日区间涨幅、20/60 日高低点、最新/前一日成交额与量比 `amount_ratio_1d`；主源不可用自动兜底收盘序列+主力净额口径。同花顺备源走原生板块日K并附 `new_high_shrink_days` / `consecutive_up_days` / `above_ma20_days` 等派生指标。支持 BK 代码或中文板块名，直供个股 L4 行业基准、daily-review 资金延续 V 项与板块强度证据）。名称解析优先级为 静态别名→全表精确同名→联想(行业优先)→唯一子串，歧义时返回 `sector_candidates` 候选；全链路失败显式 `source_unavailable` + 逐源失败台账，不返回空壳。
   11. `get_basket_index`: 以腾讯前复权日K构造等权篮子指数（日度再平衡口径，披露成分覆盖度与失败清单）——东财板块指数不可用时的合规代理序列（如保险 BK0474、银行 BK0475 等大票行业），也可用于主线篮子相对强度对照；`series_type=equal_weight_constructed`，构造序列只能用于方向性对照（使用边界见公共研究契约）。
   12. `get_longhubang_detail`: 全市场日度龙虎榜总览或个股前 5 大买卖席位穿透（自动识别机构专用、北向深/沪股通与游资营业部）；机构专用净额按席位合并买卖两榜并附逐席位明细；`date_str` 支持 YYYYMMDD 或 YYYY-MM-DD（自动归一化）。
   13. `get_company_quality`: 核心财务指标、商誉与未来限售解禁筛查；审计、监管和诉讼等未覆盖项明确返回 `N/A`/待核验。财务/解禁/资产负债三段查询独立容错：单段失败或无记录仅降级该段（解禁为空返回显式说明），整体保持 `partial`，不因单段故障整体不可用。
   14. `get_preopen_context`: 盘前推演标准化证据包（指数 K 线与 ATR14、两市量能与炸板率、连板天梯与广度红盘率）；情绪/天梯强制锚定最近已完成交易日，信封输出 `requested_date` / `date_consistency`。
   15. `get_close_review_context`: 收盘复盘标准化证据包（收盘指数、情绪指标、广度、主力资金流向榜与领跑封板质量）。
-  16. `get_rotation_context`: 5 日板块轮动标准化证据包（主力资金流动矩阵、指数 5 日基准走势与情绪序列）。
+  16. `get_rotation_context`: 5 日板块轮动标准化证据包（主力资金流动矩阵、指数基准走势与情绪序列、SEI 六项输入及来源、四层判定输入区块 `timeframe_inputs`/`rotation_effectiveness_inputs`/`leader_core_inputs`/`migration_rankings`/`rotation_state_inputs`）；主线板块按资金流同口径取 K 线并做 `taxonomy_validation` 一致性校验，缩量创新高与低位扩散分别由板块 OHLCV 与全市场快照推导，无公开源项显式列入 `unavailable`。
   17. `get_stock_diagnostic_context`: 个股八层诊断标准化证据包（报价估值、750日K线与威科夫结构、财务商誉质量、分时竞价、龙虎榜与基准对比）。
   18. `save_artifact`: 校验并不可变保存标准研究 Artifact，同名快照禁止覆盖。
   19. `load_artifact`: 按快照 ID 或类型、日期、标的读取最新有效 Artifact。
@@ -55,7 +55,7 @@ marketgraph-mcp/
 
 | 接口 | 盘中 / 收盘后即刻 | 东财主源抖动时（兜底口径） |
 |---|---|---|
-| `get_sector_fund_flow` (days≥2) | `eastmoney_industry`，history/cum/trend 可用 | 可能切 `ths_industry`：板块名变为同花顺体系（如 传媒↔文化传媒），`data_status=partial` + `history_unavailable=true` |
+| `get_sector_fund_flow` (days≥2) | `eastmoney_industry`，history/cum/trend 可用 | 可能切 `ths_industry`：板块名变为同花顺体系（如 传媒↔文化传媒），`data_status=partial`；历史按 `observed_dates` 实际观测 + 本地同口径快照补齐（跨口径不合并），单日响应仍标 `history_unavailable=true` |
 | `get_market_sentiment` (历史 date) | `ok`，两市成交额来自东财指数日K | 仅当 push2his 主域与镜像全部失效才 `partial`（成交额缺失，不以零值伪装） |
 | `get_sector_kline` | 完整 OHLCV+成交额 | 同花顺原生日K兜底（note 提示日更可能滞后，核对 `latest_date`）或等权篮子代理（`partial`） |
 | `get_company_quality` | `partial`（三段独立容错，覆盖项完整） | 同左（单段失败仅降级该段，不整体不可用） |

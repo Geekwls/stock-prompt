@@ -133,9 +133,12 @@ def _pct(value):
 
 
 SEI_UNAVAILABLE_REASONS = {
-    "new_high_shrink_days": "需主线板块逐日创新高与缩量序列；轮动证据包只提供 5/20/60 日区间涨幅与均线，无逐日量价",
-    "sector_turnover_share": "板块当日成交额无公开批量接口（资金流只给净流入额），用 5 日均额与单日两市成交额相比会跨口径",
-    "low_position_spillover": "低位扩散比率需全市场板块分位与个股位置分布，公开网关不提供",
+    "divergence_ratio": "需至少 2 个主线板块的 5 日涨幅与主力净流入方向可比；样本不足或资金流缺板块时不可得",
+    "new_high_shrink_days": "需主线板块逐日 OHLCV 与成交额推导（创新高且较前一日缩量的天数）；板块 K 线仅返回收盘序列或有效根数不足 21 根时不可得",
+    "relay_failed_ratio": "需今日与前一交易日连板天梯计算晋级率；任一天梯缺失或非交易日池为空时不可得",
+    "break_rate": "需主线板块封板质量（涨停/炸板池按东财行业 hybk 归属）；东财限流走同花顺兜底或板块未命中时不得跨口径替代，故不可得",
+    "sector_turnover_share": "上游未返回板块当日成交额字段（东财 f6 / 同花顺买卖合计），或缺少当日两市成交额；不得用净流入额或 5 日均额替代",
+    "low_position_spillover": "低位扩散比率需全市场个股快照（当日涨跌与 60 日涨跌幅分布）；快照不可用、样本不足或上游不返回 60 日涨跌幅时不可得",
 }
 
 
@@ -146,25 +149,36 @@ def calculate_sei_inputs(
     sector_break_rates=None,
     market_total_amount_yi=None,
     leader_turnover_yi=None,
+    new_high_shrink_days=None,
+    low_position_spillover=None,
     input_snapshot_id=None,
 ):
     """汇总主线衰竭指数 (SEI) 客观推导所需的 6 项输入，能确定性推导的推导，其余显式标注缺失。
 
     SEI 客观模式需要：缩量创新高天数、顶背离占比、断板率、炸板率、板块成交额占比、低位扩散比率。
-    当前公开网关只能确定性给出前三项中的两项与板块炸板率：
+    当前公开网关可确定性推导：
 
     - `divergence_ratio`：主线板块 5 日涨幅符号与主力净流入符号相反的比例（0–1）；
     - `relay_failed_ratio`：断板率 = 1 − 连板晋级率（0–1）；
     - `break_rate`：取样板块炸板率均值（0–1）；
     - `sector_turnover_share`：主线板块当日成交额 / 当日两市成交额（同为当日口径）；两者任一缺失
       即保持 `None`，**不得用 5 日均额或净流入额替代**；
-    - `new_high_shrink_days` / `low_position_spillover`：见 `SEI_UNAVAILABLE_REASONS`，保持 `None` 并披露。
+    - `new_high_shrink_days`：主线板块近 5 个交易日「创新高且较前一日缩量」的天数。可直接传入，
+      或从 `dominant_sectors` 条目中的同名字段读取（由板块 K 线 OHLCV 推导）；
+    - `low_position_spillover`：全市场低位扩散比率（0–1，全市场 60 日涨跌幅<=0 的低位股中当日上涨家数占比），
+      由全市场快照推导后直接传入。
 
-    注意：`calculate_sector_exhaustion` 要求三个子项齐全，因此本函数在
-    `sector_turnover_share` 缺失时仍会给出 `sei_computable=false`——报告只能输出定性衰竭等级
-    与已得子项，不得输出精确 SEI 分数。
+    注意：`calculate_sector_exhaustion` 要求六个原始指标齐全，因此任一缺失时
+    `sei_computable=false`——报告只能输出定性衰竭等级与已得子项，不得输出精确 SEI 分数。
     """
-    if dominant_sectors is None and sector_flows is None and promotion is None and sector_break_rates is None:
+    if (
+        dominant_sectors is None
+        and sector_flows is None
+        and promotion is None
+        and sector_break_rates is None
+        and new_high_shrink_days is None
+        and low_position_spillover is None
+    ):
         return result("N/A", "sei-inputs-v1", input_snapshot_id,
                       ["dominant_sectors", "sector_flows", "promotion", "sector_break_rates"], "unavailable")
 
@@ -231,22 +245,57 @@ def calculate_sei_inputs(
     else:
         missing.append("sector_turnover_share")
 
+    # 5) 缩量创新高天数：可直接传入，或读取主线板块 K 线派生值
+    shrink_days = None
+    shrink_sector = None
+    if new_high_shrink_days is not None:
+        if isinstance(new_high_shrink_days, bool) or not isinstance(new_high_shrink_days, (int, float)) or new_high_shrink_days < 0:
+            raise ValueError("new_high_shrink_days 必须为非负数")
+        shrink_days = new_high_shrink_days
+        provenance["new_high_shrink_days"] = {
+            "basis": "调用方直接传入的主线板块缩量创新高天数",
+        }
+    else:
+        for item in (dominant_sectors or []):
+            if not isinstance(item, dict):
+                continue
+            candidate = item.get("new_high_shrink_days")
+            if isinstance(candidate, bool) or not isinstance(candidate, (int, float)) or candidate < 0:
+                continue
+            shrink_days = candidate
+            shrink_sector = item.get("name")
+            provenance["new_high_shrink_days"] = {
+                "sector": shrink_sector,
+                "basis": "主线领涨板块近 5 日创新高且较前一日缩量的天数（板块 K 线 OHLCV 推导）",
+            }
+            break
+    if shrink_days is None:
+        missing.append("new_high_shrink_days")
+
+    # 6) 低位扩散比率：全市场快照推导后传入（0–1）
+    spillover = None
+    if low_position_spillover is not None:
+        spillover = _ratio(low_position_spillover, "low_position_spillover")
+        provenance["low_position_spillover"] = {
+            "basis": "全市场 60 日涨跌幅<=0 的低位股中当日上涨家数占比（全市场快照推导）",
+        }
+    else:
+        missing.append("low_position_spillover")
+
     values.update({
         "divergence_ratio": divergence_ratio,
         "relay_failed_ratio": relay_failed_ratio,
         "break_rate": break_rate,
         "sector_turnover_share": sector_turnover_share,
-        "new_high_shrink_days": None,
-        "low_position_spillover": None,
+        "new_high_shrink_days": shrink_days,
+        "low_position_spillover": spillover,
     })
-    # 只列「本函数确实没拿到」的项；成交额占比在拿到同日口径后不再属于不可得
-    unavailable = sorted(name for name in SEI_UNAVAILABLE_REASONS if values.get(name) is None)
-    if values["sector_turnover_share"] is not None:
-        provenance.setdefault("sector_turnover_share", {})
+    # 只列「本函数确实没拿到」的项；拿到后不再列为缺失
+    unavailable = sorted(name for name in values if values.get(name) is None)
     payload = {
         "values": values,
         "unavailable": unavailable,
-        "unavailable_reasons": dict(SEI_UNAVAILABLE_REASONS),
+        "unavailable_reasons": {name: SEI_UNAVAILABLE_REASONS[name] for name in unavailable},
         "provenance": provenance,
         "market_total_amount_yi": market_total_amount_yi,
         # 严格口径：六项原始指标齐全才算「可计算 SEI」

@@ -8,10 +8,10 @@
 
 | 指标项 | 统计值 | 说明 |
 |---|---|---|
-| **测试模块数** | 43 个测试模块 | 分布于 `tests/` 目录 |
-| **测试用例总数** | **549 个单元与集成测试** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
-| **测试执行耗时** | ~20 秒 | 全量纯 Python 本地快速执行，无需外部网络依赖 |
-| **测试通过率** | **100% (549/549 OK)** | 零失败、零警告、零退化 |
+| **测试模块数** | 45 个测试模块 | 分布于 `tests/` 目录 |
+| **测试用例总数** | **566 个单元与集成测试** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
+| **测试执行耗时** | ~1 分钟 | 全量纯 Python 本地快速执行，无需外部网络依赖（`tests/__init__.py` 拦截非本机网络） |
+| **测试通过率** | **100% (566/566 OK)** | 零失败、零警告、零退化 |
 | **测试环境要求** | Python 3.10+ | 仅依赖标准库 `unittest` + 可选 `Pillow` (用于战报渲染校验) |
 
 ---
@@ -108,7 +108,8 @@
 | 测试文件 | 用例数 | 核心验证内容 |
 |---|:---:|---|
 | [`test_mcp_server.py`](../tests/test_mcp_server.py) | 78 | 21 个 MCP 原生工具的 Mock 网络传输与解析；内存缓存 LRU 淘汰与主动清扫；HTTP 退避重试与断路器半开自愈探测 |
-| [`test_mcp_context_tools.py`](../tests/test_mcp_context_tools.py) | 24 | 核心上下文聚合网关：收盘复盘证据包 (`get_close_review_context`) 的日期一致性门禁与派生确定性块、轮动证据包 (`get_rotation_context`)、盘前证据包 (`get_prediction_context`)、个股诊断证据包 (`get_stock_diagnostic_context`) 的并发抓取、聚合与降级逻辑 |
+| [`test_mcp_context_tools.py`](../tests/test_mcp_context_tools.py) | 29 | 核心上下文聚合网关：收盘复盘证据包 (`get_close_review_context`) 的日期一致性门禁与派生确定性块、轮动证据包 (`get_rotation_context`) 的信封与降级逻辑、盘前证据包 (`get_prediction_context`)、个股诊断证据包 (`get_stock_diagnostic_context`) 的并发抓取、聚合与降级逻辑 |
+| [`test_rotation_inputs_and_sources.py`](../tests/test_rotation_inputs_and_sources.py) | 12 | 轮动输入与来源补齐：SEI 六项输入齐全推导与动态缺口、板块 K 线派生指标 (`new_high_shrink_days` / `ma20_slope`)、全市场快照 (`low_position_spillover` / `big_face_count`)、本地同口径快照缓存合并、四层判定输入区块与同口径 `taxonomy_validation` |
 
 ---
 
@@ -118,7 +119,7 @@
 |---|:---:|---|
 | [`test_agent_tool_events_e2e.py`](../tests/test_agent_tool_events_e2e.py) | 3 | 按钮驱动投研分析、证据查看与战报渲染端到端闭环 |
 | [`test_ui_event_router.py`](../tests/test_ui_event_router.py) | 10 | UI 事件分发路由、日内 5 大时序守卫（与 `trading_calendar.PHASE_WINDOWS` 同源）、确定性事件免 LLM 介入机制 |
-| [`test_sei_inputs.py`](../tests/test_sei_inputs.py) | 10 | 主线衰竭指数输入供给：顶背离占比/断板率/板块炸板率确定性推导，成交额占比与逐日量价缺失时显式标注且不输出精确 SEI |
+| [`test_sei_inputs.py`](../tests/test_sei_inputs.py) | 10 | 主线衰竭指数输入供给：顶背离占比/断板率/板块炸板率确定性推导，成交额占比与缩量创新高/低位扩散的推导与缺口、`unavailable_reasons` 动态生成且不输出精确 SEI |
 | [`test_sentiment_raw_inputs.py`](../tests/test_sentiment_raw_inputs.py) | 19 | 情绪原始指标聚合：量能偏离与连板晋级率（count_proxy）推导、`premium` 不可得披露、收盘证据包 `sentiment_raw_inputs` 接线与 80% 权重门禁 |
 | [`test_point_check_three_state.py`](../tests/test_point_check_three_state.py) | 6 | R1/S1 点位有效率三态判定（touched / not_touched / unverifiable）：缺预测点位或收盘 high/low 不计入分母，分母为空不得用 0% 冒充 |
 | [`test_install_skills.py`](../tests/test_install_skills.py) | 6 | 工作区捆绑脚本同步、全平台宿主安装器、dry-run 演练 |
@@ -156,7 +157,7 @@ python3 scripts/sync_skill_contracts.py --check
 # 门禁 3：版本与 MCP 清单一致性检查
 python3 scripts/check_version_parity.py
 
-# 门禁 4：运行全量单元测试（当前 549 项，实时数量以 CI 为准）
+# 门禁 4：运行全量单元测试（当前 566 项，实时数量以 CI 为准）
 python3 -m unittest discover -s tests -q
 
 # 门禁 5：系统健康诊断

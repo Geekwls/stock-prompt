@@ -1,6 +1,8 @@
 import importlib.util
 import io
 import json
+import os
+import tempfile
 import unittest
 import urllib.error
 import urllib.parse
@@ -772,7 +774,9 @@ class MarketGraphMCPServerTest(unittest.TestCase):
 
         mock_get.side_effect = fake_http_get
         res = SERVER.fetch_sector_fund_flow(count=2, days=2)
-        self.assertEqual(res["data_status"], "ok", res)
+        self.assertEqual(res["source"], "P3_Eastmoney_Sector_Fund_Flow", res)
+        self.assertEqual(res["data_status"], "partial", res)
+        self.assertIn("ths_sector_fund_flow", res["unavailable_sources"][0])
         self.assertEqual(res["sector_taxonomy"], "eastmoney_industry")
         entry = res["top_inflow_sectors"][0] if res["top_inflow_sectors"][0]["code"] == "BK1036" else res["top_inflow_sectors"][1]
         self.assertEqual(len(entry["history"]), 1)
@@ -935,14 +939,17 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         self.assertEqual(sm["通信设备"], "BK0448")
         self.assertEqual(sm["电子元件"], "BK0459")
         self.assertEqual(sm["光伏设备"], "BK1031")
-        self.assertEqual(sm["电池"], "BK1033")
+        # 电池历史映射 BK1033 实为东财「燃气」板块，已移除并改走全量板块表动态解析
+        self.assertNotIn("电池", sm)
+        self.assertNotIn("锂电池", sm)
+        self.assertNotIn("BK1033", sm.values())
         self.assertEqual(sm["汽车整车"], "BK1029")
         self.assertEqual(sm["白酒"], "BK0896")
         self.assertEqual(sm["钢铁"], "BK0479")
         self.assertEqual(sm["电网设备"], "BK0457")
         self.assertEqual(sm["煤炭"], "BK0437")
         canonical = ["半导体", "通信设备", "电子元件", "证券", "银行", "保险",
-                     "汽车整车", "光伏设备", "电池", "白酒", "钢铁", "电网设备"]
+                     "汽车整车", "光伏设备", "白酒", "钢铁", "电网设备"]
         codes = [sm[n] for n in canonical]
         self.assertEqual(len(set(codes)), len(codes))
 
@@ -960,7 +967,9 @@ class MarketGraphMCPServerTest(unittest.TestCase):
 
         mock_get.side_effect = fake_get
         res = SERVER.fetch_sector_fund_flow(count=3, days=1)
-        self.assertEqual(res.get("data_status"), "ok", res)
+        self.assertEqual(res.get("source"), "P3_Eastmoney_Sector_Fund_Flow", res)
+        self.assertEqual(res.get("data_status"), "partial", res)
+        self.assertIn("ths_sector_fund_flow", res["unavailable_sources"][0])
         self.assertEqual(res["total_sectors_tracked"], 250)
         self.assertEqual(res["top_outflow_sectors"][0]["name"], "板块249")
         self.assertEqual(res["top_inflow_sectors"][0]["name"], "板块0")
@@ -977,9 +986,9 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         self.assertEqual(mock_get.call_count, calls_after_first)
 
     @patch.object(SERVER, "http_get")
-    def test_sector_fund_flow_ths_fallback_marks_partial_and_taxonomy(self, mock_get):
-        """东财主源不可用切同花顺兜底时: data_status=partial + sector_taxonomy=ths_industry +
-        days>1 时显式 history_unavailable, 不得静默换口径伪装 ok"""
+    def test_sector_fund_flow_ths_primary_and_history_status(self, mock_get):
+        """同花顺为主源时: days=1 返回 data_status=ok 且不打东财;
+        days>1 但本地尚无历史快照时标记 partial + history_unavailable"""
         ths_html = (
             "<table><tr><th>序号</th><th>行业</th></tr>"
             "<tr><td>1</td>"
@@ -996,22 +1005,34 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         def fake_get(url, timeout=4, encoding="utf-8"):
             if "hyzjl" in url:
                 return ths_html
-            raise OSError("eastmoney down")
+            raise AssertionError("同花顺主源可用时不应请求东财: " + url)
 
         mock_get.side_effect = fake_get
-        res = SERVER.fetch_sector_fund_flow(count=3, days=2)
-        self.assertEqual(res["source"], "P3_THS_Sector_Fund_Flow")
-        self.assertEqual(res["data_status"], "partial", res)
-        self.assertEqual(res["sector_taxonomy"], "ths_industry")
-        self.assertTrue(res["history_unavailable"])
-        self.assertEqual(res["history_days"], 2)
-        self.assertIn("eastmoney_main_net_flow", res["unavailable_sources"][0])
-        self.assertEqual(res["top_inflow_sectors"][0]["name"], "半导体")
-        self.assertIn("寒武纪", res["top_inflow_sectors"][0]["leading_stock"])
-        # 兜底循环仅静态表解析: 不触发逐名 suggest 风暴 (实测曾 42.9s/135 次调用)
-        self.assertTrue(all("searchapi" not in c[0][0] for c in mock_get.call_args_list))
-        self.assertLessEqual(mock_get.call_count, 6)
-        self.assertEqual(res["top_inflow_sectors"][0]["code"], "BK1036")
+        with tempfile.TemporaryDirectory() as tmpdir, \
+             patch.dict(os.environ, {"STOCK_PROMPT_SECTOR_CACHE_DIR": tmpdir}):
+            res1 = SERVER.fetch_sector_fund_flow(count=3, days=1)
+            self.assertEqual(res1["source"], "P3_THS_Sector_Fund_Flow")
+            self.assertEqual(res1["data_status"], "ok", res1)
+            self.assertEqual(res1["sector_taxonomy"], "ths_industry")
+            self.assertNotIn("unavailable_sources", res1)
+
+            SERVER.CACHE_STORE.clear()
+            res = SERVER.fetch_sector_fund_flow(count=3, days=2)
+            self.assertEqual(res["source"], "P3_THS_Sector_Fund_Flow")
+            self.assertEqual(res["data_status"], "partial", res)
+            self.assertEqual(res["sector_taxonomy"], "ths_industry")
+            self.assertTrue(res["history_unavailable"])
+            self.assertEqual(res["history_days_requested"], 2)
+            self.assertEqual(res["history_days_observed"], 1)
+            self.assertEqual(res["history_days"], 1)
+            self.assertEqual(res["observed_dates"], [res["date"]])
+            self.assertNotIn("unavailable_sources", res)
+            self.assertEqual(res["top_inflow_sectors"][0]["name"], "半导体")
+            self.assertIn("寒武纪", res["top_inflow_sectors"][0]["leading_stock"])
+            self.assertTrue(all("searchapi" not in c[0][0] for c in mock_get.call_args_list))
+            self.assertLessEqual(mock_get.call_count, 2)
+            self.assertEqual(res["top_inflow_sectors"][0]["code"], "THS_881121")
+            self.assertEqual(res["top_inflow_sectors"][0]["ths_code"], "881121")
 
     @patch.object(SERVER, "http_get")
     @patch.object(SERVER, "fetch_industry_board_list")
@@ -1447,6 +1468,69 @@ class MarketGraphMCPServerTest(unittest.TestCase):
             self.assertEqual(top1["name"], "半导体")
             self.assertEqual(top1["net_inflow_billion"], "+20.00 亿")
             self.assertIn("中芯国际", top1["leading_stock"])
+
+    def test_ths_sector_map_corrected_codes_and_kline_primary(self):
+        """核实修正后的同花顺行业代码映射无串号, 且中文板块名优先走同花顺零东财请求"""
+        m = SERVER.THS_SECTOR_MAP
+        self.assertEqual(m["电池"], "881281")
+        self.assertEqual(m["燃气"], "881146")
+        self.assertEqual(m["光伏设备"], "881279")
+        self.assertEqual(m["电力"], "881145")
+        self.assertEqual(m["钢铁"], "881112")
+        self.assertEqual(m["工业金属"], "881168")
+        self.assertEqual(m["贵金属"], "881169")
+        self.assertEqual(m["计算机设备"], "881130")
+        self.assertEqual(m["白酒"], "881273")
+        self.assertEqual(m["多元金融"], "881283")
+        self.assertEqual(m["电网设备"], "881278")
+
+        with patch.object(SERVER, "http_get") as mock_get:
+            def fake_get(url, **kwargs):
+                if "10jqka" in url and "bk_881281" in url:
+                    # 首尾包含盘前空成交额占位行，应被过滤，不污染 latest_amount_billion
+                    return (
+                        'quotebridge_v6_line_bk_881281_01_last({"name":"电池","data":'
+                        '"20261211,100,105,95,102,1000,5000000000;'
+                        '20261214,102,108,100,107,1200,6000000000;'
+                        '20261215,,,,107.0,0,,0.000,,,0"})'
+                    )
+                raise AssertionError("中文板块优先同花顺，不应请求东财: " + url)
+
+            mock_get.side_effect = fake_get
+            SERVER.CACHE_STORE.clear()
+            res = SERVER.fetch_sector_kline("电池", count=20)
+            self.assertEqual(res["source"], "P3_THS_Sector_Kline")
+            self.assertEqual(res["sector_taxonomy"], "ths_industry")
+            self.assertEqual(res["ths_code"], "bk_881281")
+            self.assertEqual(res["latest_date"], "2026-12-14")
+            self.assertEqual(res["latest_amount_billion"], 60.0)
+            self.assertEqual(res["amount_ratio_1d"], 1.2)
+
+    @patch.object(SERVER, "http_get")
+    def test_market_sentiment_historical_prefers_ths_turnover(self, mock_get):
+        """历史两市成交额默认走同花顺 zs_1A0001 + zs_399106，不触发东财 push2his"""
+        def fake_get(url, timeout=4, encoding="utf-8"):
+            if "fqkline" in url:
+                return json.dumps({"data": {"sh000001": {"day": [
+                    ["2026-12-11", "3620.00", "3629.00", "3630.00", "3610.00", "1"],
+                    ["2026-12-14", "3630.00", "3632.59", "3648.41", "3622.70", "1"],
+                ]}}})
+            if "d.10jqka.com.cn/v6/line/zs_1A0001" in url:
+                return 'quotebridge({"name":"上证指数","data":"20261211,3620,3630,3610,3629,1,680000000000;20261214,3630.06,3648.41,3622.70,3632.59,1,714433500000.00;20261215,,,,3632.55,0,,0,,,0"})'
+            if "d.10jqka.com.cn/v6/line/zs_399106" in url:
+                return 'quotebridge({"name":"深证综指","data":"20261214,2050.63,2070.44,2036.62,2050.81,1,775112690000.00"})'
+            if "getTopicZTPool" in url:
+                return json.dumps({"data": {"pool": [{"c": "000001", "lbc": 2}]}})
+            if "getTopicZBPool" in url or "getTopicDTPool" in url:
+                return json.dumps({"data": {"pool": []}})
+            raise AssertionError("unexpected eastmoney kline call: " + url)
+
+        mock_get.side_effect = fake_get
+        SERVER.CACHE_STORE.clear()
+        res = SERVER.fetch_market_sentiment("2026-12-14")
+        self.assertEqual(res.get("data_status"), "ok", res)
+        self.assertAlmostEqual(res["total_turnover_billion"], 14895.46, places=2)
+        self.assertNotIn("unavailable_sources", res)
 
 
 

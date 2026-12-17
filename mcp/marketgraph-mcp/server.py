@@ -11,6 +11,7 @@ MarketGraph Financial MCP Server (Zero-Config, Protocol 1.0 Ready)
 
 import sys
 import json
+import os
 import time
 import math
 import re
@@ -290,6 +291,16 @@ def _build_index_payload(bars: List[Dict[str, Any]], name: str, ts_code: str,
     def index_ma(window: int) -> Optional[float]:
         return round(sum(closes_full[-window:]) / window, 2) if n_bars >= window else None
 
+    ma20_now = index_ma(20)
+    ma20_change_pct_5d = None
+    ma20_slope = None
+    if n_bars >= 25 and ma20_now is not None:
+        ma20_prev = sum(closes_full[-25:-5]) / 20.0
+        if ma20_prev > 0:
+            ma20_change_pct_5d = round((ma20_now - ma20_prev) / ma20_prev * 100.0, 3)
+            ma20_slope = ("up" if ma20_change_pct_5d > 0.2
+                          else "down" if ma20_change_pct_5d < -0.2 else "flat")
+
     extreme_window = min(20, n_bars)
     payload = {
         "name": name,
@@ -299,8 +310,11 @@ def _build_index_payload(bars: List[Dict[str, Any]], name: str, ts_code: str,
         "atr14": atr14,
         "atr14_pct": f"{(atr14 / latest_close * 100):.2f}%" if atr14 and latest_close > 0 else None,
         "ma5": index_ma(5),
-        "ma20": index_ma(20),
+        "ma20": ma20_now,
         "ma60": index_ma(60),
+        "ma20_change_pct_5d": ma20_change_pct_5d,
+        "ma20_slope": ma20_slope,
+        "ma20_slope_basis": "MA20 相对 5 个交易日前的变化率，±0.2% 为阈值（>+0.2% up / <-0.2% down / 其余 flat）",
         "high_20d": max(highs_full[-extreme_window:]),
         "low_20d": min(lows_full[-extreme_window:]),
         # high_20d/low_20d 只有在窗口真实达到 20 根时才是「20 日高低」；
@@ -1011,7 +1025,7 @@ EM_DPT = "wz.ztzt"
 
 def fetch_em_index_daily(secid: str, n: int) -> List[Dict[str, Any]]:
     """
-    拉取东财指数日K序列 (含成交额，用于历史交易日的指数涨跌幅与两市成交额回补)
+    拉取东财指数日K序列 (含成交额，用于历史交易日的指数涨跌幅与两市成交额备源回补)
     fields2 顺序: f51日期, f52开, f53收, f54高, f55低, f56量, f57成交额(元)
     """
     url = (
@@ -1031,6 +1045,51 @@ def fetch_em_index_daily(secid: str, n: int) -> List[Dict[str, Any]]:
                 "amount_yuan": safe_float(parts[6], 0.0),
             })
     return out
+
+
+def fetch_ths_index_daily(ths_code: str, n: int) -> List[Dict[str, Any]]:
+    """
+    拉取同花顺指数日K序列 (含成交额，作为历史交易日两市成交额与涨跌幅的默认主源)
+    典型代码: zs_1A0001 (上证指数), zs_399106 (深证综指)
+    fields 顺序: 日期, 开, 高, 低, 收, 量, 成交额(元)...
+    """
+    cache_key = make_cache_key("ths_index_daily", code=ths_code, count=n)
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+    url = f"https://d.10jqka.com.cn/v6/line/{ths_code}/01/last.js"
+    raw = http_get(url, timeout=5, encoding="gbk")
+    if "(" not in raw or ")" not in raw:
+        return []
+    data_str = raw[raw.index("(") + 1: raw.rindex(")")]
+    obj = json.loads(data_str)
+    parts = [b for b in str(obj.get("data") or "").split(";") if b]
+    out: List[Dict[str, Any]] = []
+    for p in parts:
+        fields = p.split(",")
+        if len(fields) < 7:
+            continue
+        d = fields[0].strip()
+        fmt_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else d
+        close_val = safe_float(fields[4], None)
+        if close_val is None or close_val <= 0:
+            continue
+        # 盘前/停牌占位行可能只填收或昨收而无开高低/成交额，空串不得伪装成 0 成交额
+        amount_val = safe_float(fields[6], None)
+        open_val = safe_float(fields[1], None)
+        high_val = safe_float(fields[2], None)
+        low_val = safe_float(fields[3], None)
+        if open_val is None and high_val is None and low_val is None and (amount_val is None or amount_val <= 0):
+            continue
+        out.append({
+            "date": fmt_date,
+            "close": close_val,
+            "amount_yuan": amount_val if (amount_val is not None and amount_val > 0) else None,
+        })
+    result = out[-n:] if n > 0 else out
+    if result:
+        set_cached(cache_key, result, ttl=ttl_for_history(result[-1]["date"]))
+    return result
 
 
 def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
@@ -1119,7 +1178,7 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         sh_prev_close: Optional[float] = None
         date_found = False
 
-        # 指数涨跌幅主源: 腾讯指数日K (独立通道, 限流概率低); 东财日K为备源
+        # 指数涨跌幅主源: 腾讯指数日K (独立通道, 限流概率低)
         try:
             sh_bars = fetch_index_daily_bars(INDEX_ALIASES["SHCI"][0], lookback)
             for i, bar in enumerate(sh_bars):
@@ -1132,21 +1191,48 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         except Exception:
             pass
 
-        # 东财指数日K: 兜底涨跌幅, 且是历史成交额的唯一来源 (腾讯指数日K无成交额字段)
-        em_sh_rows: List[Dict[str, Any]] = []
-        em_ok = True
+        # 历史两市成交额主源: 同花顺指数日K (zs_1A0001 上证 + zs_399106 深证综指, 绕开东财 push2his 限流)
+        ths_sh_rows: List[Dict[str, Any]] = []
+        ths_sz_rows: List[Dict[str, Any]] = []
         try:
-            em_sh_rows = fetch_em_index_daily("1.000001", lookback)
+            ths_sh_rows = fetch_ths_index_daily("zs_1A0001", lookback)
             if not date_found:
-                for i, r in enumerate(em_sh_rows):
+                for i, r in enumerate(ths_sh_rows):
                     if r["date"] == norm_date:
                         date_found = True
-                        if i > 0 and em_sh_rows[i - 1]["close"] > 0:
-                            sh_prev_close = em_sh_rows[i - 1]["close"]
+                        if i > 0 and ths_sh_rows[i - 1]["close"] > 0:
+                            sh_prev_close = ths_sh_rows[i - 1]["close"]
                             sh_close = r["close"]
                         break
         except Exception:
-            em_ok = False
+            ths_sh_rows = []
+        try:
+            ths_sz_rows = fetch_ths_index_daily("zs_399106", lookback)
+        except Exception:
+            ths_sz_rows = []
+
+        ths_sh_row = next((r for r in ths_sh_rows if r["date"] == norm_date), None)
+        ths_sz_row = next((r for r in ths_sz_rows if r["date"] == norm_date), None)
+        ths_sh_amt = safe_float((ths_sh_row or {}).get("amount_yuan"), None)
+        ths_sz_amt = safe_float((ths_sz_row or {}).get("amount_yuan"), None)
+
+        # 仅当同花顺未覆盖该日期/成交额或指数涨跌幅尚未定位时，按需回退东财指数日K备源
+        em_sh_rows: List[Dict[str, Any]] = []
+        em_sh_needed = (not date_found) or (ths_sh_amt is None or ths_sh_amt <= 0)
+        em_sh_ok = True
+        if em_sh_needed:
+            try:
+                em_sh_rows = fetch_em_index_daily("1.000001", lookback)
+                if not date_found:
+                    for i, r in enumerate(em_sh_rows):
+                        if r["date"] == norm_date:
+                            date_found = True
+                            if i > 0 and em_sh_rows[i - 1]["close"] > 0:
+                                sh_prev_close = em_sh_rows[i - 1]["close"]
+                                sh_close = r["close"]
+                            break
+            except Exception:
+                em_sh_ok = False
 
         if not date_found:
             return {
@@ -1158,20 +1244,28 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         if sh_close is not None and sh_prev_close:
             sh_change = f"{((sh_close - sh_prev_close) / sh_prev_close * 100):+.2f}%"
 
-        # 历史两市成交额: 沪市取上证指数、深市用深证综指 (覆盖全部深市股票) 的成交额口径
-        if not em_ok:
-            unavailable_sources.append("历史成交额: 东财指数日K不可用")
+        # 历史两市成交额: 沪市取上证指数、深市取深证综指 (同花顺优先，缺失才回退东财备源)
+        if ths_sh_amt is not None and ths_sh_amt > 0:
+            sh_amount = ths_sh_amt / 100000000.0
+        elif not em_sh_ok:
+            unavailable_sources.append("沪市历史成交额: 同花顺与东财指数日K均不可用")
         else:
             sh_amount_row = next((r for r in em_sh_rows if r["date"] == norm_date), None)
-            if sh_amount_row:
-                sh_amount = sh_amount_row["amount_yuan"] / 100000000.0
+            em_sh_amt = safe_float((sh_amount_row or {}).get("amount_yuan"), None)
+            if em_sh_amt is not None and em_sh_amt > 0:
+                sh_amount = em_sh_amt / 100000000.0
             else:
                 unavailable_sources.append("沪市历史成交额: 指数日K未覆盖该日期")
+
+        if ths_sz_amt is not None and ths_sz_amt > 0:
+            sz_amount = ths_sz_amt / 100000000.0
+        else:
             try:
                 sz_rows = fetch_em_index_daily("0.399106", lookback)
                 sz_row = next((r for r in sz_rows if r["date"] == norm_date), None)
-                if sz_row:
-                    sz_amount = sz_row["amount_yuan"] / 100000000.0
+                em_sz_amt = safe_float((sz_row or {}).get("amount_yuan"), None)
+                if em_sz_amt is not None and em_sz_amt > 0:
+                    sz_amount = em_sz_amt / 100000000.0
                 else:
                     unavailable_sources.append("深市历史成交额: 深证综指未覆盖该日期")
             except Exception as exc:
@@ -1199,7 +1293,8 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
     break_rate = (zb_count / total_touch * 100) if total_touch > 0 else None
 
     # 极端大面防爆雷的确定性输入（供 calculate_extreme_loss_effect 使用）。
-    # big_face_count 需要全市场日内最高价，公开网关不提供，保持缺失而不是估算。
+    # big_face_count 可由全市场个股快照（fetch_full_market_snapshot）推导；若当日快照已在缓存中
+    # 则直接复用，未抓到快照时保持缺失而不是估算。
     extreme_loss_inputs = {
         "limit_down_count": dt_count,
         "limit_down_sealed_amount_yi": round(dt_sealed_amount_yuan / 100000000.0, 2),
@@ -1207,10 +1302,15 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         "nuclear_count_approx": dt_nuclear_approx,
         "nuclear_count_basis": "跌停池 fbt 以 09:25 开头（集合竞价即封死）近似为一字跌停，非交易所口径",
         "big_face_count": None,
-        "big_face_note": "日内最高>=5% 且收盘<=-3% 的大面家数需全市场分时高点，公开网关不提供；缺失时不得估算",
+        "big_face_note": "日内最高>=5% 且收盘<=-3% 的大面家数可由全市场个股快照推导；快照不可用时保持缺失，不得估算",
         "extreme_loss_ratio_basis": "big_face_count / max(zt_count + zb_count, 1) × 100",
         "touched_limit_stocks": total_touch,
     }
+    cached_snapshot = get_cached(make_cache_key("full_market_snapshot"))
+    if _core_result_ready(cached_snapshot) and cached_snapshot.get("big_face_count") is not None:
+        extreme_loss_inputs["big_face_count"] = cached_snapshot["big_face_count"]
+        extreme_loss_inputs["big_face_source"] = "full_market_snapshot"
+        extreme_loss_inputs["big_face_note"] = "日内最高>=5% 且收盘<=-3% 的大面家数，由全市场个股快照（f15/f2/f18）推导"
 
     res = {
         "source": "P3_Public_Financial_Gateways",
@@ -1711,6 +1811,125 @@ def fetch_market_breadth(days: int = 5) -> Dict[str, Any]:
     return res
 
 
+def fetch_full_market_snapshot() -> Dict[str, Any]:
+    """全市场个股快照（沪深京 A 股），一次抓取同时供低位扩散比率与大面家数使用。
+
+    字段：f3 当日涨跌幅、f24 60 日涨跌幅、f2 最新价、f15 最高价、f18 昨收。
+    - low_position_spillover：60 日涨跌幅<=0 的低位股中当日上涨家数占比（样本 <100 只时置 None）；
+    - big_face_count：日内最高相对昨收 >= +5% 且收盘相对昨收 <= -3% 的家数（供极端大面分支）。
+    """
+    cache_key = make_cache_key("full_market_snapshot")
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+    fields = "f12,f14,f2,f3,f15,f18,f24"
+    fs = "m:0+t:6,m:0+t:80,m:1+t:2,m:1+t:23"
+
+    def _fetch_page(host: str, pn: int, pz: int) -> Tuple[List[Dict[str, Any]], Optional[int]]:
+        query = urllib.parse.urlencode({
+            "pn": pn, "pz": pz, "po": 1, "np": 1, "fltt": 2, "invt": 2,
+            "fid": "f3", "fs": fs, "fields": fields,
+        })
+        raw = http_get(f"https://{host}/api/qt/clist/get?{query}", timeout=6)
+        data = json.loads(raw).get("data") or {}
+        total = data.get("total") if isinstance(data.get("total"), int) else None
+        return data.get("diff") or [], total
+
+    try:
+        rows: List[Dict[str, Any]] = []
+        total: Optional[int] = None
+        last_exc: Optional[Exception] = None
+        for host in PUSH2_LIST_HOSTS:
+            try:
+                page_rows, total = _fetch_page(host, 1, 1000)
+                if not page_rows:
+                    raise ValueError("clist 返回空列表")
+                if total is None or len(page_rows) >= total:
+                    rows = page_rows
+                    break
+                # 上游限制单页条数时按 100 条并发翻页（只在不同镜像主机间分配以降低单主机频控）
+                page_size = 100
+                total_pages = (total + page_size - 1) // page_size
+                if total_pages > 70:
+                    raise ValueError(f"全市场快照页数 {total_pages} 超出上限")
+                page_tasks: Dict[str, Callable[[], Tuple[List[Dict[str, Any]], Optional[int]]]] = {
+                    str(pn): (lambda p=pn: _fetch_page(PUSH2_LIST_HOSTS[(p - 1) % len(PUSH2_LIST_HOSTS)], p, page_size))
+                    for pn in range(2, total_pages + 1)
+                }
+                page_res = _run_parallel_tasks(page_tasks, max_workers=8)
+                rows = list(page_rows)
+                failed_pages = []
+                for pn in range(2, total_pages + 1):
+                    pr, pexc = page_res.get(str(pn), (None, None))
+                    if pexc is not None or not isinstance(pr, tuple) or not pr[0]:
+                        failed_pages.append(str(pn))
+                        continue
+                    rows.extend(pr[0])
+                if failed_pages:
+                    raise ValueError(f"分页失败: {','.join(failed_pages[:5])}")
+                break
+            except Exception as exc:
+                last_exc = exc
+                rows = []
+                total = None
+        if not rows:
+            return {"error": f"全市场快照不可用: {type(last_exc).__name__ if last_exc else 'empty'}",
+                    "data_status": "unavailable"}
+
+        deduped: Dict[str, Dict[str, Any]] = {}
+        for row in rows:
+            code = str(row.get("f12") or "")
+            if code:
+                deduped.setdefault(code, row)
+        valid: List[Dict[str, Any]] = []
+        for code, row in deduped.items():
+            change_pct = safe_float(row.get("f3"), None)
+            change_60d = safe_float(row.get("f24"), None)
+            price = safe_float(row.get("f2"), None)
+            high = safe_float(row.get("f15"), None)
+            prev_close = safe_float(row.get("f18"), None)
+            valid.append({
+                "code": code, "name": str(row.get("f14") or ""),
+                "change_pct": change_pct, "change_60d": change_60d,
+                "price": price, "high": high, "prev_close": prev_close,
+            })
+        advancers = [x for x in valid if x["change_pct"] is not None and x["change_pct"] > 0]
+        low_position = [x for x in valid if x["change_60d"] is not None and x["change_60d"] <= 0]
+        low_up = [x for x in low_position if x["change_pct"] is not None and x["change_pct"] > 0]
+        low_position_spillover = (
+            round(len(low_up) / len(low_position), 4)
+            if len(low_position) >= 100 else None
+        )
+        ohlc_rows = [x for x in valid if x["price"] and x["high"] and x["prev_close"]]
+        big_face_count = None
+        if ohlc_rows:
+            big_face_count = sum(
+                1 for x in ohlc_rows
+                if x["high"] / x["prev_close"] - 1 >= 0.05 and x["price"] / x["prev_close"] - 1 <= -0.03
+            )
+        complete = total is None or len(deduped) >= total
+        res = {
+            "source": "P3_Eastmoney_Full_Market_Snapshot",
+            "data_status": "ok" if complete and len(valid) >= 100 else "partial",
+            "date": _now_cn().strftime("%Y-%m-%d"),
+            "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
+            "total_rows": len(deduped),
+            "sample_count": len(valid),
+            "advancer_count": len(advancers),
+            "low_position_sample": len(low_position),
+            "low_position_up_count": len(low_up),
+            "low_position_spillover": low_position_spillover,
+            "low_position_definition": "全市场 60 日涨跌幅<=0 的低位股中当日上涨家数占比（样本>=100）",
+            "big_face_count": big_face_count,
+            "big_face_definition": "日内最高相对昨收>=+5% 且收盘相对昨收<=-3% 的家数",
+            "note": "全市场个股实时快照（沪深京 A 股）；用于 SEI 低位扩散比率与大面家数，缺失字段不得估算",
+        }
+        set_cached(cache_key, res, ttl=CACHE_TTL_SECONDS)
+        return res
+    except Exception as exc:
+        return {"error": f"全市场快照不可用: {type(exc).__name__}", "data_status": "unavailable"}
+
+
 def fetch_sector_fund_history(sector_code: str, days: int) -> List[Dict[str, Any]]:
     """
     获取单个行业板块的主力资金流日K历史 (东财 fflow daykline 网关, 带板块级缓存)
@@ -1773,7 +1992,7 @@ STATIC_SECTOR_MAP: Dict[str, str] = {
     "信创": "BK1104",
     "光伏设备": "BK1031", "光伏": "BK1031", "太阳能": "BK1031",
     "风电设备": "BK1032", "风电": "BK1032", "海上风电": "BK1032",
-    "电池": "BK1033", "锂电池": "BK1033",
+    # 电池/锂电池 暂无经验证的东财静态代码（历史 BK1033 实为燃气，已移除）→ 走全量板块表动态解析
     "电网设备": "BK0457", "特高压": "BK0457", "智能电网": "BK0457",
     "电力行业": "BK0428", "电力": "BK0428",
     "证券": "BK0473", "券商": "BK0473", "证券行业": "BK0473",
@@ -1837,76 +2056,149 @@ STATIC_SECTOR_BASKETS = {
     "BK0735": ["002230", "300308", "600845"],  # 计算机设备 / 算力
 }
 
-# 同花顺 6 位行业板块代码字典 (881xxx)
-# EM BK 键位经 2026-10 复核: 对不上东财行业板块表的串号键已剔除, 名称键保留
-THS_SECTOR_MAP = {
-    "半导体": "881121", "BK1036": "881121",
-    "通信设备": "881129", "BK0448": "881129",
-    "消费电子": "881124", "BK0459": "881124", "电子元件": "881124", "PCB": "881124",
-    "计算机设备": "881115", "算力": "881115",
-    "光学光电子": "881122",
-    "证券": "881157", "BK0473": "881157", "券商": "881157",
-    "银行": "881155", "BK0475": "881155",
-    "保险": "881156", "BK0474": "881156",
-    "多元金融": "881158",
-    "汽车整车": "881125",
-    "汽车零部件": "881126", "BK0481": "881126",
-    "电池": "881146", "BK1033": "881146",
-    "光伏设备": "881145", "BK1031": "881145",
-    "风电设备": "881280", "BK1032": "881280",
-    "白酒": "881133", "饮料制造": "881133", "食品饮料": "881133",
-    "食品加工制造": "881134",
-    "化学制药": "881140", "BK0465": "881140", "医药": "881140",
-    "中药": "881141",
-    "生物制品": "881142",
-    "医疗器械": "881144",
-    "医疗服务": "881175",
-    "医药商业": "881143",
-    "游戏": "881275",
-    "文化传媒": "881164", "传媒": "881164",
-    "影视院线": "881274",
-    "房地产": "881153", "BK0488": "881153", "房地产开发": "881153",
-    "建筑装饰": "881116",
-    "建筑材料": "881115",
-    "通用设备": "881117", "机器人": "881117",
-    "专用设备": "881118",
-    "自动化设备": "881171",
-    "煤炭": "881105", "煤炭开采加工": "881105",
-    "港口航运": "881148", "航运港口": "881148",
-    "公路铁路运输": "881149",
-    "电力": "881165",
-    "环保设备": "881284", "环保": "881284",
-    "基础化工": "881109", "化学制品": "881109",
-    "钢铁": "881185",
-    "有色金属": "881187", "工业金属": "881187",
-    "贵金属": "881186", "黄金": "881186",
-    "旅游及酒店": "881160",
-    "互联网电商": "881177",
-    "教育": "881178",
-    "农产品加工": "881103",
-    "养殖业": "881102",
+# 同花顺 6 位行业板块代码字典 (881xxx)，全部经 d.10jqka.com.cn/v6/line/bk_881xxx/01/last.js 实测核验。
+# 已清除旧表中的串号与废弃代码（如 881185/881186/881187 不存在；881146 为燃气而非电池；
+# 881145 为电力而非光伏设备；881165 为综合；881158 为零售；881115 为建筑材料；881273 为白酒）。
+THS_SECTOR_MAP: Dict[str, str] = {
     "种植业与林业": "881101",
-    "家居用品": "881139",
+    "养殖业": "881102",
+    "农产品加工": "881103",
+    "煤炭开采加工": "881105", "煤炭": "881105", "煤炭行业": "881105",
+    "油气开采及服务": "881107",
+    "化学制品": "881109", "基础化工": "881109",
+    "钢铁": "881112", "钢铁行业": "881112",
+    "金属新材料": "881114",
+    "建筑材料": "881115",
+    "建筑装饰": "881116",
+    "通用设备": "881117",
+    "专用设备": "881118",
+    "仪器仪表": "881119",
+    "半导体": "881121", "BK1036": "881121",
+    "光学光电子": "881122", "BK1038": "881122",
+    "其他电子": "881123",
+    "消费电子": "881124",
+    "汽车整车": "881125", "BK1029": "881125",
+    "汽车零部件": "881126", "BK0481": "881126",
+    "汽车服务及其他": "881128",
+    "通信设备": "881129", "BK0448": "881129",
+    "计算机设备": "881130", "BK0735": "881130",
+    "白色家电": "881131",
+    "黑色家电": "881132",
+    "饮料制造": "881133", "食品饮料": "881133",
+    "食品加工制造": "881134",
+    "纺织制造": "881135",
     "服装家纺": "881136",
     "造纸": "881137",
+    "家居用品": "881139",
+    "化学制药": "881140", "BK0465": "881140",
+    "中药": "881141", "BK1040": "881141",
+    "生物制品": "881142", "BK1044": "881142",
+    "医药商业": "881143",
+    "医疗器械": "881144", "BK1041": "881144",
+    "电力": "881145", "电力行业": "881145", "BK0428": "881145",
+    "燃气": "881146",
+    "港口航运": "881148", "航运港口": "881148", "BK0450": "881148",
+    "公路铁路运输": "881149",
+    "机场航运": "881151",
+    "物流": "881152", "BK0422": "881152",
+    "房地产": "881153", "房地产开发": "881153", "BK0488": "881153",
+    "银行": "881155", "银行业": "881155", "BK0475": "881155",
+    "保险": "881156", "保险业": "881156", "BK0474": "881156",
+    "证券": "881157", "券商": "881157", "证券行业": "881157", "BK0473": "881157",
+    "零售": "881158", "商业百货": "881158",
+    "贸易": "881159",
+    "旅游及酒店": "881160", "旅游酒店": "881160", "BK0485": "881160",
+    "酒店及餐饮": "881161",
+    "通信服务": "881162",
+    "文化传媒": "881164", "传媒": "881164", "BK0486": "881164",
+    "综合": "881165",
+    "军工装备": "881166", "国防军工": "881166", "军工": "881166", "BK0490": "881166",
+    "非金属材料": "881167",
+    "工业金属": "881168", "有色金属": "881168",
+    "贵金属": "881169", "黄金": "881169", "BK0732": "881169",
+    "小金属": "881170",
+    "自动化设备": "881171",
+    "电子化学品": "881172",
     "小家电": "881173",
-    "白色家电": "881131",
+    "厨卫电器": "881174",
+    "医疗服务": "881175", "BK0727": "881175",
+    "房地产服务": "881176",
+    "互联网电商": "881177",
+    "教育": "881178", "BK0740": "881178",
+    "其他社会服务": "881179",
+    "石油加工贸易": "881180",
+    "环境治理": "881181",
+    "美容护理": "881182",
+    "农化制品": "881263",
+    "化学纤维": "881264",
+    "塑料制品": "881265",
+    "橡胶制品": "881266",
+    "能源金属": "881267",
+    "工程机械": "881268",
+    "轨交设备": "881269",
+    "元件": "881270", "电子元件": "881270", "PCB": "881270", "BK0459": "881270",
+    "IT服务": "881271",
+    "软件开发": "881272",
+    "白酒": "881273", "BK0896": "881273",
+    "影视院线": "881274",
+    "游戏": "881275", "BK1046": "881275",
+    "军工电子": "881276", "BK1233": "881276",
+    "电机": "881277",
+    "电网设备": "881278", "特高压": "881278", "BK0457": "881278",
+    "光伏设备": "881279", "光伏": "881279", "BK1031": "881279",
+    "风电设备": "881280", "风电": "881280", "BK1032": "881280",
+    "电池": "881281",
+    "其他电源设备": "881282",
+    "多元金融": "881283", "BK0738": "881283",
+    "环保设备": "881284", "环保": "881284", "BK0728": "881284",
 }
+
+_THS_DYNAMIC_CODE_MAP: Dict[str, str] = {}
+
+
+def _extract_ths_raw_code(token: str) -> Optional[str]:
+    """把 THS_881121 / bk_881121 / 881121 归一化为 6 位同花顺代码。"""
+    clean = token.strip()
+    upper = clean.upper()
+    if upper.startswith("THS_"):
+        candidate = clean[4:]
+        return candidate if candidate.isdigit() and len(candidate) == 6 else None
+    if clean.lower().startswith("bk_"):
+        candidate = clean[3:]
+        return candidate if candidate.isdigit() and len(candidate) == 6 else None
+    if clean.isdigit() and clean.startswith("881") and len(clean) == 6:
+        return clean
+    return None
 
 
 def resolve_ths_sector_code(sector: str, sector_code: Optional[str] = None) -> Optional[str]:
-    """解析为同花顺 6 位行业代码 (881xxx)"""
-    if sector_code and sector_code in THS_SECTOR_MAP:
-        return THS_SECTOR_MAP[sector_code]
+    """解析为同花顺 6 位行业代码 (881xxx)，模糊命中多个不同代码时不静默挑一。"""
+    direct = _extract_ths_raw_code(sector)
+    if direct:
+        return direct
+    if sector_code:
+        direct_code = _extract_ths_raw_code(sector_code)
+        if direct_code:
+            return direct_code
+        if sector_code in THS_SECTOR_MAP:
+            return THS_SECTOR_MAP[sector_code]
     clean = sector.strip()
+    if clean in _THS_DYNAMIC_CODE_MAP:
+        return _THS_DYNAMIC_CODE_MAP[clean]
     if clean in THS_SECTOR_MAP:
         return THS_SECTOR_MAP[clean]
     stripped = clean.rstrip("行业").rstrip("板块")
+    if stripped in _THS_DYNAMIC_CODE_MAP:
+        return _THS_DYNAMIC_CODE_MAP[stripped]
     if stripped in THS_SECTOR_MAP:
         return THS_SECTOR_MAP[stripped]
-    for k, v in THS_SECTOR_MAP.items():
-        if k in clean or clean in k:
-            return v
+    combined = {**THS_SECTOR_MAP, **_THS_DYNAMIC_CODE_MAP}
+    fuzzy_codes = {
+        v for k, v in combined.items()
+        if not k.startswith("BK") and (k == clean or k in clean or clean in k)
+    }
+    if len(fuzzy_codes) == 1:
+        return next(iter(fuzzy_codes))
     return None
 
 
@@ -1972,6 +2264,197 @@ def _sector_ma(closes: List[float], window: int) -> Optional[float]:
     return round(sum(closes[-window:]) / window, 2) if len(closes) >= window else None
 
 
+def _sector_derived_metrics(rows: List[Dict[str, Any]]) -> Dict[str, Any]:
+    """从板块日K rows 推导 SEI / 四层轮动所需的确定性指标。
+
+    - new_high_shrink_days：最近 5 个交易日中「最高价创前 20 日新高且成交额较前一日缩量」的天数；
+      需要完整 OHLCV + 成交额与至少 21 根 K 线，否则为 None（不得用收盘价或均额替代）。
+    - consecutive_up_days：截至最新交易日连续收阳（close > 前收）天数。
+    - above_ma20_days：截至最新交易日连续收盘站上 MA20 的天数。
+    - days_since_20d_low：自近 20 日低点（含低点当日）以来的交易日数，作为趋势持续天数代理。
+    - ma20_slope / ma20_change_pct_5d：MA20 相对 5 个交易日前的变化方向与幅度（±0.2% 阈值）。
+    """
+    metrics: Dict[str, Any] = {
+        "new_high_shrink_days": None,
+        "consecutive_up_days": None,
+        "above_ma20_days": None,
+        "days_since_20d_low": None,
+        "ma20_slope": None,
+        "ma20_change_pct_5d": None,
+    }
+    if not isinstance(rows, list) or not rows:
+        return metrics
+    closes = [safe_float(row.get("close"), None) for row in rows]
+    if any(value is None or value <= 0 for value in closes):
+        return metrics
+    n = len(closes)
+
+    if n >= 2:
+        up_days = 0
+        for idx in range(n - 1, 0, -1):
+            if closes[idx] > closes[idx - 1]:
+                up_days += 1
+            else:
+                break
+        metrics["consecutive_up_days"] = up_days
+
+    if n >= 20:
+        ma20_series: List[Optional[float]] = [None] * n
+        for idx in range(19, n):
+            ma20_series[idx] = sum(closes[idx - 19: idx + 1]) / 20.0
+        above_days = 0
+        for idx in range(n - 1, 18, -1):
+            if ma20_series[idx] is not None and closes[idx] > ma20_series[idx]:
+                above_days += 1
+            else:
+                break
+        metrics["above_ma20_days"] = above_days
+        window = min(20, n)
+        lowest = None
+        lowest_idx = None
+        for idx in range(n - window, n):
+            value = safe_float(rows[idx].get("low"), None)
+            if value is None or value <= 0:
+                value = closes[idx]
+            if lowest is None or value <= lowest:
+                lowest = value
+                lowest_idx = idx
+        if lowest_idx is not None:
+            metrics["days_since_20d_low"] = n - lowest_idx
+
+    if n >= 25:
+        ma20_now = sum(closes[-20:]) / 20.0
+        ma20_prev = sum(closes[-25:-5]) / 20.0
+        if ma20_prev > 0:
+            change_pct = (ma20_now - ma20_prev) / ma20_prev * 100.0
+            metrics["ma20_change_pct_5d"] = round(change_pct, 3)
+            metrics["ma20_slope"] = ("up" if change_pct > 0.2 else "down" if change_pct < -0.2 else "flat")
+
+    if n >= 21:
+        highs = [safe_float(row.get("high"), None) for row in rows]
+        amounts = [safe_float(row.get("amount_billion"), None) for row in rows]
+        if all(value is not None and value > 0 for value in highs) and \
+                all(value is not None and value >= 0 for value in amounts):
+            shrink_high_days = 0
+            evaluable = 0
+            for idx in range(max(20, n - 5), n):
+                prior_highs = highs[idx - 20: idx]
+                if len(prior_highs) < 20 or idx < 1:
+                    continue
+                evaluable += 1
+                if highs[idx] > max(prior_highs) and amounts[idx] < amounts[idx - 1]:
+                    shrink_high_days += 1
+            if evaluable > 0:
+                metrics["new_high_shrink_days"] = shrink_high_days
+    return metrics
+
+
+def _fetch_ths_native_sector_kline(
+    ths_code: str,
+    requested_name: str,
+    sector_code: Optional[str] = None,
+    count: int = 60,
+) -> Optional[Dict[str, Any]]:
+    """同花顺行业原生日K网关（完整 OHLCV + 成交额），供东财兜底与同花顺口径直连复用。
+
+    同一口径（ths_industry）下直接用同花顺 6 位行业代码取数，避免拿同花顺板块名去查东财
+    板块表导致名称相同但成分不同（如 电池/燃气、传媒/文化传媒）的静默错配。
+    """
+    if not ths_code or not isinstance(count, int) or not 20 <= count <= 250:
+        return None
+    cache_key = make_cache_key("ths_sector_kline", sector=f"bk_{ths_code}", count=count)
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+    try:
+        ths_url = f"https://d.10jqka.com.cn/v6/line/bk_{ths_code}/01/last.js"
+        raw_ths = http_get(ths_url, timeout=4, encoding="gbk")
+        if "(" not in raw_ths or ")" not in raw_ths:
+            return None
+        data_str = raw_ths[raw_ths.index("(") + 1: raw_ths.rindex(")")]
+        obj = json.loads(data_str)
+        parts = [b for b in obj.get("data", "").split(";") if b]
+        rows = []
+        for p in parts:
+            fields = p.split(",")
+            if len(fields) >= 7:
+                d = fields[0]
+                fmt_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else d
+                close_val = safe_float(fields[4], None)
+                open_val = safe_float(fields[1], None)
+                high_val = safe_float(fields[2], None)
+                low_val = safe_float(fields[3], None)
+                amount_val = safe_float(fields[6], None)
+                if close_val is None or close_val <= 0:
+                    continue
+                if open_val is None or high_val is None or low_val is None:
+                    continue
+                rows.append({
+                    "date": fmt_date,
+                    "open": open_val,
+                    "high": high_val,
+                    "low": low_val,
+                    "close": close_val,
+                    "amount_billion": (round(amount_val / 100000000.0, 2)
+                                       if amount_val is not None and amount_val >= 0 else None),
+                })
+        rows = rows[-count:]
+        closes = [r["close"] for r in rows]
+        n = len(closes)
+        if n < 2 or closes[-1] <= 0:
+            return None
+        amounts = [r["amount_billion"] for r in rows]
+        prev_amount = amounts[-2] if n >= 2 else None
+        latest_amount = amounts[-1]
+        valid_5d_amounts = [a for a in amounts[-min(5, n):] if a is not None]
+        res = {
+            "source": "P3_THS_Sector_Kline",
+            "sector_taxonomy": "ths_industry",
+            "data_status": "ok",
+            "ohlc_source": True,
+            "sector_code": sector_code or f"THS_{ths_code}",
+            "ths_code": f"bk_{ths_code}",
+            "sector_name": obj.get("name") or requested_name,
+            "requested_name": requested_name,
+            "valid_bars": n,
+            "latest_date": rows[-1]["date"],
+            "latest_close": closes[-1],
+            "latest_open": rows[-1]["open"],
+            "latest_high": rows[-1]["high"],
+            "latest_low": rows[-1]["low"],
+            "latest_change_pct": _sector_return(closes, 1),
+            "ma5": _sector_ma(closes, 5),
+            "ma10": _sector_ma(closes, 10),
+            "ma20": _sector_ma(closes, 20),
+            "ma60": _sector_ma(closes, 60),
+            "recent_3d_return": _sector_return(closes, 3),
+            "recent_5d_return": _sector_return(closes, 5),
+            "recent_10d_return": _sector_return(closes, 10),
+            "recent_20d_return": _sector_return(closes, 20),
+            "recent_60d_return": _sector_return(closes, 60),
+            "high_20d": max(r["high"] for r in rows[-min(20, n):]),
+            "low_20d": min(r["low"] for r in rows[-min(20, n):]),
+            "high_60d": max(r["high"] for r in rows[-min(60, n):]),
+            "low_60d": min(r["low"] for r in rows[-min(60, n):]),
+            "latest_amount_billion": latest_amount,
+            "prev_amount_billion": prev_amount,
+            "amount_ratio_1d": (
+                round(latest_amount / prev_amount, 2)
+                if latest_amount is not None and prev_amount and prev_amount > 0 else None
+            ),
+            **_compute_sector_volume_horizon(amounts),
+            "note": "同花顺行业原生日K网关(完整OHLCV+真实成交额口径)；使用前核对 latest_date；amount_ratio_1d 即板块资金延续评分成交连续度 V 项的直接输入",
+        }
+        res.update(_sector_derived_metrics(rows))
+        if n < count:
+            res["data_status"] = "partial"
+            res["note"] += f"；实际仅取得 {n} 根 (不足请求的 {count} 根)"
+        set_cached(cache_key, res, ttl=ttl_for_history(rows[-1]["date"]))
+        return res
+    except Exception:
+        return None
+
+
 def _sector_return(closes: List[float], window: int) -> str:
     n = len(closes)
     w = min(window, n - 1)  # 序列不足窗口时退化为可得区间
@@ -1979,42 +2462,83 @@ def _sector_return(closes: List[float], window: int) -> str:
     return f"{((closes[-1] - base) / base * 100):+.2f}%" if base > 0 else "N/A"
 
 
-def _compute_sector_volume_horizon(amounts: List[float]) -> Dict[str, Any]:
+def _compute_sector_volume_horizon(amounts: List[Optional[float]]) -> Dict[str, Any]:
     """计算板块 3/5/10 日成交额均值与活跃度斜率，补齐资金延续时间维度。"""
     n = len(amounts)
     if n == 0:
         return {}
-    avg_3 = round(sum(amounts[-min(3, n):]) / min(3, n), 2)
-    avg_5 = round(sum(amounts[-min(5, n):]) / min(5, n), 2)
-    avg_10 = round(sum(amounts[-min(10, n):]) / min(10, n), 2)
+
+    def _window_avg(window: int) -> Optional[float]:
+        slice_vals = amounts[-min(window, n):]
+        valid = [v for v in slice_vals if v is not None]
+        if len(valid) != len(slice_vals) or not valid:
+            return None
+        return round(sum(valid) / len(valid), 2)
+
+    avg_3 = _window_avg(3)
+    avg_5 = _window_avg(5)
+    avg_10 = _window_avg(10)
     return {
         "avg_amount_3d_billion": avg_3,
         "avg_amount_5d_billion": avg_5,
         "avg_amount_10d_billion": avg_10,
-        "amount_ratio_3d_vs_10d": round(avg_3 / avg_10, 2) if avg_10 > 0 else None,
-        "amount_ratio_5d_vs_10d": round(avg_5 / avg_10, 2) if avg_10 > 0 else None,
+        "amount_ratio_3d_vs_10d": round(avg_3 / avg_10, 2) if avg_3 is not None and avg_10 and avg_10 > 0 else None,
+        "amount_ratio_5d_vs_10d": round(avg_5 / avg_10, 2) if avg_5 is not None and avg_10 and avg_10 > 0 else None,
     }
 
 
 def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
     """
-    获取东财行业板块指数日K序列、均线体系、区间涨幅与资金证据
-    主源为东财标准K线 (完整OHLCV+成交额, 支撑板块资金延续评分的成交额对比);
-    主源不可用时自动兜底 fflow daykline (收盘序列+主力净额, 高低点为收盘价口径)
-    直供 stock-analysis L4 行业基准、daily-review 资金延续 V 项与 L2 板块强度证据
+    获取行业板块指数日K序列、均线体系、区间涨幅与资金证据。
+    主源策略（同花顺主源化）：
+    - 传入 THS 代码或中文行业名时优先直连同花顺行业原生日K（完整 OHLCV + 成交额，绕开东财 clist/push2his）；
+    - 显式传入东财 BK 代码，或同花顺未覆盖/不可用时，走东财标准K线 → fflow daykline → 等权篮子兜底。
     """
     if not isinstance(count, int) or not 20 <= count <= 250:
         return {"error": "count 必须是 20 至 250 的整数", "data_status": "unavailable"}
+
+    clean = sector.strip()
+    upper = clean.upper().replace("90.", "")
+    explicit_bk = upper.startswith("BK") and upper[2:].isdigit()
+    explicit_ths = _extract_ths_raw_code(clean)
+    failed_sources: List[str] = []
+
+    cache_key = make_cache_key("sector_kline", sector=(f"THS_{explicit_ths}" if explicit_ths else clean), count=count)
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+
+    # 1. 同花顺显式代码或中文行业名优先走同花顺原生行业K线（避免触发东财 clist/push2his）
+    if explicit_ths:
+        ths_res = _fetch_ths_native_sector_kline(explicit_ths, clean, None, count)
+        if ths_res:
+            set_cached(cache_key, ths_res, ttl=ttl_for_history(ths_res.get("latest_date")))
+            return ths_res
+        return {
+            "error": f"未获取到同花顺板块日K序列: {sector}",
+            "data_status": "unavailable",
+            "source_unavailable": True,
+            "unavailable_sources": [f"ths_native_kline(bk_{explicit_ths})"],
+        }
+
+    ths_primary_code = None if explicit_bk else resolve_ths_sector_code(clean)
+    if ths_primary_code:
+        ths_res = _fetch_ths_native_sector_kline(ths_primary_code, clean, None, count)
+        if ths_res:
+            set_cached(cache_key, ths_res, ttl=ttl_for_history(ths_res.get("latest_date")))
+            return ths_res
+        failed_sources.append("ths_native_kline(响应无有效K线)")
+
+    # 2. 显式 BK 代码或同花顺未覆盖/失败：回退东财行业解析与标准K线
     sector_code = resolve_sector_code(sector)
     if not sector_code:
         err: Dict[str, Any] = {
-            "error": f"无法解析板块: {sector} (仅支持东财行业板块中文名或 BK 代码; 板块代码可用 get_sector_fund_flow 查询)",
+            "error": f"无法解析板块: {sector} (支持行业中文名、同花顺 THS_881xxx 或东财 BK 代码)",
             "data_status": "unavailable",
         }
-        # 名称可能命中多个板块 (如"电网"同时前缀匹配 电网设备/电网自动化设备), 给出候选让调用方改对, 不静默二选一
         try:
             boards = fetch_industry_board_list()
-            candidates = [f"{b['name']}({b['code']})" for b in boards if sector.strip() and sector.strip() in b["name"]][:8]
+            candidates = [f"{b['name']}({b['code']})" for b in boards if clean and clean in b["name"]][:8]
             if candidates:
                 err["sector_candidates"] = candidates
                 err["error"] += f"；相关行业板块候选: {', '.join(candidates)}"
@@ -2022,14 +2546,12 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
             pass
         return err
 
-    cache_key = make_cache_key("sector_kline", sector=sector_code, count=count)
-    cached = get_cached(cache_key)
-    if cached:
-        return cached
+    bk_cache_key = make_cache_key("sector_kline", sector=sector_code, count=count)
+    cached_bk = get_cached(bk_cache_key)
+    if cached_bk:
+        return cached_bk
 
-    failed_sources: List[str] = []
-
-    # 主源: 东财标准K线 (完整 OHLCV + 成交额)
+    # 东财标准K线 (完整 OHLCV + 成交额)
     try:
         kline_url = (
             "/api/qt/stock/kline/get"
@@ -2057,6 +2579,7 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
             prev_amount = amounts[-2] if n >= 2 else None
             res = {
                 "source": "P3_Eastmoney_Sector_Kline",
+                "sector_taxonomy": "eastmoney_industry",
                 "data_status": "ok",
                 "ohlc_source": True,
                 "sector_code": sector_code,
@@ -2087,85 +2610,24 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
                 **_compute_sector_volume_horizon(amounts),
                 "note": "完整OHLCV+成交额口径 (东财板块标准K线)；amount_ratio_1d 即板块资金延续评分 (Capital Continuity) 成交连续度 V 项的直接输入",
             }
+            res.update(_sector_derived_metrics(rows))
             if n < count:
                 res["data_status"] = "partial"
                 res["note"] += f"；实际仅取得 {n} 根 (不足请求的 {count} 根)"
-            set_cached(cache_key, res, ttl=ttl_for_history(rows[-1]["date"]))
+            set_cached(bk_cache_key, res, ttl=ttl_for_history(rows[-1]["date"]))
             return res
         failed_sources.append("eastmoney_standard_kline(响应无有效K线)")
     except Exception as exc:
         failed_sources.append(f"eastmoney_standard_kline({type(exc).__name__})")
 
-    # 备源 1: 同花顺板块原生日K网关 (完整 OHLCV + 真实成交额)
+    # 备源 1: 同花顺板块原生日K (主要兜底显式 BK 代码传入且东财失败场景)
     ths_code = resolve_ths_sector_code(sector, sector_code)
-    if ths_code:
-        try:
-            ths_url = f"https://d.10jqka.com.cn/v6/line/bk_{ths_code}/01/last.js"
-            raw_ths = http_get(ths_url, timeout=4, encoding="gbk")
-            if "(" in raw_ths and ")" in raw_ths:
-                data_str = raw_ths[raw_ths.index("(") + 1 : raw_ths.rindex(")")]
-                obj = json.loads(data_str)
-                parts = [b for b in obj.get("data", "").split(";") if b]
-                rows = []
-                for p in parts[-count:]:
-                    fields = p.split(",")
-                    if len(fields) >= 7:
-                        d = fields[0]
-                        fmt_date = f"{d[:4]}-{d[4:6]}-{d[6:8]}" if len(d) == 8 else d
-                        rows.append({
-                            "date": fmt_date,
-                            "open": safe_float(fields[1], 0.0),
-                            "high": safe_float(fields[2], 0.0),
-                            "low": safe_float(fields[3], 0.0),
-                            "close": safe_float(fields[4], 0.0),
-                            "amount_billion": round(safe_float(fields[6], 0.0) / 100000000.0, 2),
-                        })
-                closes = [r["close"] for r in rows]
-                n = len(closes)
-                if n >= 2 and closes[-1] > 0:
-                    amounts = [r["amount_billion"] for r in rows]
-                    prev_amount = amounts[-2] if n >= 2 else None
-                    res = {
-                        "source": "P3_THS_Sector_Kline",
-                        "data_status": "ok",
-                        "ohlc_source": True,
-                        "sector_code": sector_code,
-                        "ths_code": f"bk_{ths_code}",
-                        "sector_name": obj.get("name") or sector,
-                        "valid_bars": n,
-                        "latest_date": rows[-1]["date"],
-                        "latest_close": closes[-1],
-                        "latest_open": rows[-1]["open"],
-                        "latest_high": rows[-1]["high"],
-                        "latest_low": rows[-1]["low"],
-                        "latest_change_pct": _sector_return(closes, 1),
-                        "ma5": _sector_ma(closes, 5),
-                        "ma10": _sector_ma(closes, 10),
-                        "ma20": _sector_ma(closes, 20),
-                        "ma60": _sector_ma(closes, 60),
-                        "recent_3d_return": _sector_return(closes, 3),
-                        "recent_5d_return": _sector_return(closes, 5),
-                        "recent_10d_return": _sector_return(closes, 10),
-                        "recent_20d_return": _sector_return(closes, 20),
-                        "recent_60d_return": _sector_return(closes, 60),
-                        "high_20d": max(r["high"] for r in rows[-min(20, n):]),
-                        "low_20d": min(r["low"] for r in rows[-min(20, n):]),
-                        "high_60d": max(r["high"] for r in rows[-min(60, n):]),
-                        "low_60d": min(r["low"] for r in rows[-min(60, n):]),
-                        "latest_amount_billion": amounts[-1],
-                        "prev_amount_billion": prev_amount,
-                        "amount_ratio_1d": round(amounts[-1] / prev_amount, 2) if prev_amount and prev_amount > 0 else None,
-                        **_compute_sector_volume_horizon(amounts),
-                        "note": "东财标准K线不可用，已自动切换同花顺行业原生日K网关(完整OHLCV+真实成交额口径)；同花顺源日更时点可能滞后，使用前核对 latest_date；amount_ratio_1d 即板块资金延续评分成交连续度 V 项的直接输入",
-                    }
-                    if n < count:
-                        res["data_status"] = "partial"
-                        res["note"] += f"；实际仅取得 {n} 根 (不足请求的 {count} 根)"
-                    set_cached(cache_key, res, ttl=ttl_for_history(rows[-1]["date"]))
-                    return res
-            failed_sources.append("ths_native_kline(响应无有效K线)")
-        except Exception as exc:
-            failed_sources.append(f"ths_native_kline({type(exc).__name__})")
+    if ths_code and ths_code != ths_primary_code:
+        ths_res = _fetch_ths_native_sector_kline(ths_code, sector, sector_code, count)
+        if ths_res:
+            set_cached(bk_cache_key, ths_res, ttl=ttl_for_history(ths_res.get("latest_date")))
+            return ths_res
+        failed_sources.append("ths_native_kline(响应无有效K线)")
 
     # 备源 2: fflow daykline (收盘序列 + 主力净额, 无盘中高低价与成交额)
     url = (
@@ -2215,6 +2677,7 @@ def fetch_sector_kline(sector: str, count: int = 130) -> Dict[str, Any]:
                     "cum_main_net_inflow_20d_billion": round(sum(r["main_net_inflow_billion"] for r in rows[-min(20, n):]), 2),
                     "note": "收盘序列来自东财板块资金流日K网关 (无盘中高低价与成交额, 高低点为收盘价口径)；近5/20日主力净流入累计为板块资金延续证据",
                 }
+                res.update(_sector_derived_metrics(rows))
                 if n < count:
                     res["data_status"] = "partial"
                     res["note"] += f"；实际仅取得 {n} 根 (不足请求的 {count} 根)"
@@ -2391,10 +2854,504 @@ def _basket_return(levels: List[Dict[str, Any]], window: int) -> str:
     return f"{((levels[-1]['level'] - levels[-(w + 1)]['level']) / levels[-(w + 1)]['level'] * 100):+.2f}%"
 
 
+DEFENSIVE_SECTOR_KEYWORDS = (
+    "银行", "保险", "电力", "公用事业", "煤炭", "石油", "燃气", "高速公路",
+    "港口", "水务", "白酒", "食品饮料", "红利",
+)
+SECTOR_FLOW_SNAPSHOT_KEEP = 30
+
+
+def _defensive_flow_summary(sectors: List[Dict[str, Any]]) -> Tuple[Optional[float], Optional[bool]]:
+    """从全量行业资金流计算防御板块净流入合计与是否净流入（用于轮动 State 2/3 分流证据）。"""
+    matched = [
+        item for item in sectors
+        if isinstance(item, dict) and any(key in str(item.get("name") or "") for key in DEFENSIVE_SECTOR_KEYWORDS)
+    ]
+    if not matched:
+        return None, None
+    total = round(sum(safe_float(item.get("net_inflow_billion"), 0.0) or 0.0 for item in matched), 2)
+    return total, total > 0
+
+
+def _sector_flow_cache_dir() -> Optional[Path]:
+    """本地按日板块资金流快照目录（东财限流/同花顺兜底时恢复多日覆盖）。"""
+    try:
+        override = os.environ.get("STOCK_PROMPT_SECTOR_CACHE_DIR")
+        base = Path(override).expanduser() if override else (
+            Path(os.environ["STOCK_PROMPT_HOME"]).expanduser() / "cache" / "sector_fund_flow"
+            if os.environ.get("STOCK_PROMPT_HOME")
+            else Path.home() / ".stock-prompt" / "cache" / "sector_fund_flow"
+        )
+        return base
+    except Exception:
+        return None
+
+
+def _persist_sector_flow_snapshot(res: Dict[str, Any], sectors: List[Dict[str, Any]]) -> Optional[str]:
+    """收盘后把当日全量板块资金流快照落盘（仅 15:00 后；盘中快照不固化，避免污染历史）。
+
+    仅保存与响应一致的 sector_taxonomy，后续回补只在相同 taxonomy 内拼接，避免同花顺/东财口径混用。
+    """
+    try:
+        now = _now_cn()
+        if now.hour < 15:
+            return None
+        cache_dir = _sector_flow_cache_dir()
+        if not cache_dir:
+            return None
+        date_str = normalize_date(res.get("date")) or now.strftime("%Y-%m-%d")
+        if not date_str:
+            return None
+        payload = {
+            "date": date_str,
+            "source": res.get("source"),
+            "sector_taxonomy": res.get("sector_taxonomy") or "eastmoney_industry",
+            "captured_at": now.strftime("%Y-%m-%d %H:%M:%S"),
+            "sectors": [
+                {
+                    "name": item.get("name"),
+                    "code": item.get("code"),
+                    "ths_code": item.get("ths_code"),
+                    "change_pct": item.get("change_pct"),
+                    "change_val": item.get("change_val"),
+                    "net_inflow_billion": item.get("net_inflow_billion"),
+                    "turnover_billion": item.get("turnover_billion"),
+                    "top_stock_name": item.get("top_stock_name"),
+                    "top_stock_code": item.get("top_stock_code"),
+                }
+                for item in sectors if isinstance(item, dict) and item.get("name")
+            ],
+        }
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        target = cache_dir / f"{date_str}.json"
+        tmp = cache_dir / f".{date_str}.json.tmp"
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, target)
+        # 只保留最近 N 个交易日快照，避免目录无限增长
+        files = sorted(cache_dir.glob("????-??-??.json"))
+        for stale in files[:-SECTOR_FLOW_SNAPSHOT_KEEP]:
+            try:
+                stale.unlink()
+            except OSError:
+                pass
+        return date_str
+    except Exception:
+        return None
+
+
+def _load_sector_flow_snapshots(taxonomy: str, days: int, before_date: Optional[str] = None) -> List[Dict[str, Any]]:
+    """加载与当前 taxonomy 一致的历史日快照（按日期升序，最多 days 个）。"""
+    cache_dir = _sector_flow_cache_dir()
+    if not cache_dir or not cache_dir.is_dir():
+        return []
+    snapshots: List[Dict[str, Any]] = []
+    for path in sorted(cache_dir.glob("????-??-??.json")):
+        date_str = path.stem
+        if before_date and date_str >= before_date:
+            continue
+        try:
+            payload = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            continue
+        if not isinstance(payload, dict) or (payload.get("sector_taxonomy") or "eastmoney_industry") != taxonomy:
+            continue
+        if not isinstance(payload.get("sectors"), list) or not payload["sectors"]:
+            continue
+        payload["date"] = normalize_date(payload.get("date") or date_str) or date_str
+        snapshots.append(payload)
+    return snapshots[-max(days, 1):]
+
+
+def _merge_local_sector_history(
+    res: Dict[str, Any],
+    sectors: List[Dict[str, Any]],
+    taxonomy: str,
+    days: int,
+    anchor_date: Optional[str],
+) -> None:
+    """把同日历本地快照合并进资金流历史，并输出实际观测天数与逐日领涨排行。
+
+    - 远程历史优先（同日期覆盖本地快照），本地只补缺失日期；
+    - 仅合并同 taxonomy 快照，跨口径不拼接；
+    - observed_dates 包含当日（当前响应日期），供覆盖率审计按实际覆盖天数计。
+    """
+    if days <= 1:
+        return
+    anchor = anchor_date or normalize_date(res.get("date")) or _now_cn().strftime("%Y-%m-%d")
+    snapshots = _load_sector_flow_snapshots(taxonomy, days - 1, before_date=anchor)
+    by_date: Dict[str, Dict[str, Dict[str, Any]]] = {}
+    for snap in snapshots:
+        date_str = snap.get("date")
+        if not date_str:
+            continue
+        mapping: Dict[str, Dict[str, Any]] = {}
+        for item in snap.get("sectors") or []:
+            if not isinstance(item, dict) or not item.get("name"):
+                continue
+            mapping[str(item["name"])] = item
+            if item.get("code"):
+                mapping[str(item["code"])] = item
+        by_date[date_str] = mapping
+    # 当日响应自身作为 T 日行参与合并（仅当至少有一个历史本地快照可合并时才补，避免伪造历史）
+    today_map: Dict[str, Dict[str, Any]] = {}
+    for item in sectors or []:
+        if not isinstance(item, dict) or not item.get("name"):
+            continue
+        today_map[str(item["name"])] = item
+        if item.get("code"):
+            today_map[str(item["code"])] = item
+
+    used_local = False
+    for entry_key in ("top_inflow_sectors", "top_outflow_sectors"):
+        for entry in res.get(entry_key) or []:
+            if not isinstance(entry, dict):
+                continue
+            name = str(entry.get("name") or "")
+            code = str(entry.get("code") or "")
+            existing = [row for row in (entry.get("history") or []) if isinstance(row, dict) and row.get("date")]
+            merged: Dict[str, Dict[str, Any]] = {
+                normalize_date(row.get("date")) or str(row.get("date")): dict(row) for row in existing
+            }
+            added_local = False
+            for date_str, mapping in by_date.items():
+                if date_str in merged:
+                    continue
+                snap_item = mapping.get(name) or (mapping.get(code) if code else None)
+                if not snap_item:
+                    continue
+                merged[date_str] = {
+                    "date": date_str,
+                    "main_net_inflow_billion": round(safe_float(snap_item.get("net_inflow_billion"), 0.0) or 0.0, 2),
+                    "change_pct": snap_item.get("change_pct") or "N/A",
+                    "source": "local_snapshot_cache",
+                }
+                used_local = True
+                added_local = True
+            date_today_current = normalize_date(res.get("date")) or anchor
+            if added_local and date_today_current:
+                if date_today_current not in merged:
+                    today_item = today_map.get(name) or (today_map.get(code) if code else None)
+                    if today_item:
+                        merged[date_today_current] = {
+                            "date": date_today_current,
+                            "main_net_inflow_billion": round(
+                                safe_float(today_item.get("net_inflow_billion"), 0.0) or 0.0, 2),
+                            "change_pct": today_item.get("change_pct") or "N/A",
+                            "source": "current_response",
+                        }
+            if merged:
+                rows = [merged[key] for key in sorted(merged)][-days:]
+                entry["history"] = rows
+                entry["cum_net_inflow_billion"] = round(
+                    sum(safe_float(row.get("main_net_inflow_billion"), 0.0) or 0.0 for row in rows), 2)
+                entry["fund_flow_trend"] = fund_flow_trend_label(rows)
+                row_sources = {row.get("source") for row in rows}
+                if "local_snapshot_cache" in row_sources:
+                    non_local = row_sources - {"local_snapshot_cache", "current_response"}
+                    entry["history_source"] = "remote+local_snapshot" if non_local else "local_snapshot_cache"
+
+    # 当前交易日领涨排行（用于 migration_rankings 的 T 日）
+    snapshot_rankings: Dict[str, List[str]] = {}
+    date_today = normalize_date(res.get("date")) or anchor
+    if sectors:
+        sorted_today = sorted(
+            [s for s in sectors if isinstance(s, dict) and s.get("name")],
+            key=lambda s: safe_float(s.get("net_inflow_billion"), 0.0) or 0.0,
+            reverse=True,
+        )
+        snapshot_rankings[date_today] = [str(s["name"]) for s in sorted_today[:12]]
+    for snap in snapshots:
+        date_str = snap.get("date")
+        if not date_str:
+            continue
+        sorted_snap = sorted(
+            [s for s in snap["sectors"] if isinstance(s, dict) and s.get("name")],
+            key=lambda s: safe_float(s.get("net_inflow_billion"), 0.0) or 0.0,
+            reverse=True,
+        )
+        snapshot_rankings[date_str] = [str(s["name"]) for s in sorted_snap[:12]]
+
+    observed_dates = {date_today} if date_today else set()
+    for entry_key in ("top_inflow_sectors", "top_outflow_sectors"):
+        for entry in res.get(entry_key) or []:
+            if not isinstance(entry, dict):
+                continue
+            for row in entry.get("history") or []:
+                if isinstance(row, dict) and row.get("date"):
+                    normalized = normalize_date(row.get("date"))
+                    if normalized:
+                        observed_dates.add(normalized)
+    observed = sorted(day for day in observed_dates if day <= (anchor or day))[-days:]
+    res["history_days_requested"] = days
+    res["history_days_observed"] = len(observed)
+    res["history_days"] = len(observed)
+    res["observed_dates"] = observed
+    res["history_status"] = (
+        "complete" if len(observed) >= days else "partial" if len(observed) > 1 else "unavailable"
+    )
+    res["history_unavailable"] = len(observed) <= 1
+    if len(observed) <= 1:
+        reason = res.get("history_unavailable_reason") or (
+            "上游无 N 日历史回补，且本地尚无同口径按日快照；history/cum/trend 字段缺失"
+        )
+        res["history_unavailable_reason"] = reason
+    if used_local:
+        res["history_source"] = "local_snapshot_cache"
+    if snapshot_rankings:
+        res["local_snapshot_rankings"] = snapshot_rankings
+    res["history_note"] = (
+        f"实际观测 {len(observed)}/{days} 个交易日；本地按日快照仅在同 sector_taxonomy 内拼接，"
+        "远程历史优先，缺失日才用本地快照补齐；不得跨口径合并"
+    )
+
+
+def _fetch_ths_sector_fund_flow(count: int, days: int) -> Dict[str, Any]:
+    """同花顺行业资金流主源抓取与结构化组装（同口径本地快照补历史）。"""
+    ths_url = "https://data.10jqka.com.cn/funds/hyzjl/"
+    ths_raw = http_get(ths_url, timeout=5, encoding="gbk")
+    rows = re.findall(r"<tr[^>]*>(.*?)</tr>", ths_raw, re.DOTALL)
+    sectors: List[Dict[str, Any]] = []
+    for r in rows[1:]:
+        cols = [re.sub(r"<[^>]+>", "", c).strip() for c in re.findall(r"<td[^>]*>(.*?)</td>", r, re.DOTALL)]
+        if len(cols) >= 10:
+            code_match = re.search(r"/detail/code/(\d+)/", r)
+            ths_code = code_match.group(1) if code_match else ""
+            stock_match = re.search(r"stockpage\.10jqka\.com\.cn/(\d+)/", r)
+            stock_code = stock_match.group(1) if stock_match else ""
+            s_name = cols[1]
+            if ths_code and s_name:
+                _THS_DYNAMIC_CODE_MAP[s_name] = ths_code
+            stripped_name = s_name.rstrip("行业").rstrip("板块")
+            # 同花顺口径保留原生 THS_881xxx 身份，避免映射到东财 BK 代码后跨口径串号
+            s_code = (f"THS_{ths_code}" if ths_code else "") or STATIC_SECTOR_MAP.get(s_name) \
+                or STATIC_SECTOR_MAP.get(stripped_name) or "N/A"
+            chg_val = safe_float(cols[3].rstrip("%"), 0.0)
+            net_inflow_b = safe_float(cols[6], 0.0)
+            inflow_b = safe_float(cols[4], 0.0)
+            outflow_b = safe_float(cols[5], 0.0)
+            turnover_b = round(inflow_b + outflow_b, 2)
+            sectors.append({
+                "code": s_code,
+                "ths_code": ths_code,
+                "name": s_name,
+                "change_pct": f"{chg_val:+.2f}%",
+                "change_val": chg_val,
+                "turnover_billion": turnover_b,
+                "net_inflow_billion": net_inflow_b,
+                "top_stock_name": cols[8],
+                "top_stock_code": stock_code,
+                "top_stock_pct": cols[9],
+            })
+    if not sectors:
+        raise ValueError("同花顺行业资金流返回为空")
+
+    sorted_by_inflow = sorted(sectors, key=lambda x: x["net_inflow_billion"], reverse=True)
+    top_inflows = sorted_by_inflow[:count]
+    top_outflows = sorted_by_inflow[-count:][::-1]
+    sorted_by_gain = sorted(sectors, key=lambda x: x["change_val"], reverse=True)
+    top_gainers = sorted_by_gain[:count]
+    top_losers = sorted_by_gain[-count:][::-1]
+
+    res: Dict[str, Any] = {
+        "source": "P3_THS_Sector_Fund_Flow",
+        "data_status": "ok",
+        "sector_taxonomy": "ths_industry",
+        "date": _now_cn().strftime("%Y-%m-%d"),
+        "note": (
+            "同花顺 50 大行业资金流主源（ths_industry 口径，绕开东财 push2 限流）；"
+            "主力净流入与成交额为实时口径，跨时点对比前先核对 sector_taxonomy"
+        ),
+        "active_sectors_count": sum(1 for s in sectors if abs(s["change_val"]) >= 2.0),
+        "active_sectors_definition": "涨跌幅绝对值 >= 2.0% 的行业板块数",
+        "total_sectors_tracked": len(sectors),
+        "top_inflow_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "code": s["code"],
+                "ths_code": s.get("ths_code"),
+                "change_pct": s["change_pct"],
+                "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
+                "net_inflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
+                "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})" if s["top_stock_code"] else s["top_stock_name"],
+            }
+            for i, s in enumerate(top_inflows)
+        ],
+        "top_outflow_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "code": s["code"],
+                "ths_code": s.get("ths_code"),
+                "change_pct": s["change_pct"],
+                "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
+                "net_outflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
+                "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})" if s["top_stock_code"] else s["top_stock_name"],
+            }
+            for i, s in enumerate(top_outflows)
+        ],
+        "top_gainer_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "code": s["code"],
+                "change_pct": s["change_pct"],
+                "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
+                "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
+                "leader": f"{s['top_stock_name']}({s['top_stock_code']})" if s["top_stock_code"] else s["top_stock_name"],
+            }
+            for i, s in enumerate(top_gainers)
+        ],
+        "top_loser_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "code": s["code"],
+                "change_pct": s["change_pct"],
+                "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
+                "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
+            }
+            for i, s in enumerate(top_losers)
+        ],
+        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    defensive_total, defensive_flag = _defensive_flow_summary(sectors)
+    res["defensive_net_inflow_billion"] = defensive_total
+    res["defensive_flow"] = defensive_flag
+    if days > 1:
+        res["history_unavailable_reason"] = (
+            "同花顺主源仅提供当日主力净流入, 由同口径本地按日快照补齐 N 日历史；缺失日不得估算"
+        )
+        _merge_local_sector_history(res, sectors, "ths_industry", days, res["date"])
+        if res.get("history_status") != "complete":
+            res["data_status"] = "partial"
+    else:
+        res["observed_dates"] = [res["date"]]
+    _persist_sector_flow_snapshot(res, sectors)
+    return res
+
+
+def _fetch_em_sector_fund_flow(count: int, days: int, primary_err: Exception) -> Dict[str, Any]:
+    """东财行业资金流备源（当同花顺主源不可用时启用，显式标注 partial）。"""
+    data = fetch_industry_board_rows("f12,f14,f2,f3,f5,f6,f62,f184,f204,f205", fid="f62")
+    if not data:
+        raise ValueError("东财行业资金流返回为空")
+
+    sectors = []
+    for item in data:
+        net_inflow_yuan = safe_float(item.get("f62"), 0.0)
+        net_inflow_billion = round(net_inflow_yuan / 100000000.0, 2)
+        turnover_yuan = safe_float(item.get("f6"), None)
+        sectors.append({
+            "code": item.get("f12"),
+            "name": item.get("f14"),
+            "change_pct": f"{safe_float(item.get('f3'), 0.0):+.2f}%",
+            "change_val": safe_float(item.get("f3"), 0.0),
+            "net_inflow_billion": net_inflow_billion,
+            "net_inflow_ratio": f"{safe_float(item.get('f184'), 0.0):+.2f}%",
+            "turnover_billion": None if turnover_yuan is None else round(turnover_yuan / 100000000.0, 2),
+            "top_stock_name": item.get("f204", "--"),
+            "top_stock_code": item.get("f205", "--"),
+        })
+
+    sorted_by_inflow = sorted(sectors, key=lambda x: x["net_inflow_billion"], reverse=True)
+    top_inflows = sorted_by_inflow[:count]
+    top_outflows = sorted_by_inflow[-count:][::-1]
+    sorted_by_gain = sorted(sectors, key=lambda x: x["change_val"], reverse=True)
+    top_gainers = sorted_by_gain[:count]
+    top_losers = sorted_by_gain[-count:][::-1]
+
+    res: Dict[str, Any] = {
+        "source": "P3_Eastmoney_Sector_Fund_Flow",
+        "data_status": "partial",
+        "sector_taxonomy": "eastmoney_industry",
+        "unavailable_sources": [f"ths_sector_fund_flow({type(primary_err).__name__})"],
+        "date": _now_cn().strftime("%Y-%m-%d"),
+        "note": f"同花顺主源不可用({type(primary_err).__name__})，已切换东财行业资金流备源（eastmoney_industry 口径）",
+        "active_sectors_count": sum(1 for s in sectors if abs(s["change_val"]) >= 2.0),
+        "active_sectors_definition": "涨跌幅绝对值 >= 2.0% 的行业板块数",
+        "total_sectors_tracked": len(sectors),
+        "top_inflow_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "code": s["code"],
+                "change_pct": s["change_pct"],
+                "net_inflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
+                "inflow_ratio": s["net_inflow_ratio"],
+                "turnover_billion": s["turnover_billion"],
+                "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
+            }
+            for i, s in enumerate(top_inflows)
+        ],
+        "top_outflow_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "code": s["code"],
+                "change_pct": s["change_pct"],
+                "net_outflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
+                "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
+            }
+            for i, s in enumerate(top_outflows)
+        ],
+        "top_gainer_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "change_pct": s["change_pct"],
+                "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
+                "turnover_billion": s["turnover_billion"],
+                "leader": f"{s['top_stock_name']}({s['top_stock_code']})",
+            }
+            for i, s in enumerate(top_gainers)
+        ],
+        "top_loser_sectors": [
+            {
+                "rank": i + 1,
+                "name": s["name"],
+                "change_pct": s["change_pct"],
+                "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
+            }
+            for i, s in enumerate(top_losers)
+        ],
+        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    defensive_total, defensive_flag = _defensive_flow_summary(sectors)
+    res["defensive_net_inflow_billion"] = defensive_total
+    res["defensive_flow"] = defensive_flag
+
+    if days > 1:
+        target_codes = list(dict.fromkeys([s["code"] for s in top_inflows + top_outflows]))
+        history_map: Dict[str, List[Dict[str, Any]]] = {}
+        failed_history: List[str] = []
+        for code in target_codes:
+            try:
+                history_map[str(code)] = fetch_sector_fund_history(str(code), days)
+            except Exception:
+                failed_history.append(str(next((s["name"] for s in sectors if s["code"] == code), code)))
+            time.sleep(0.12)
+        for entry in res["top_inflow_sectors"] + res["top_outflow_sectors"]:
+            hist = history_map.get(str(entry.get("code")))
+            if hist:
+                entry["history"] = hist
+                entry["cum_net_inflow_billion"] = round(sum(h["main_net_inflow_billion"] for h in hist), 2)
+                entry["fund_flow_trend"] = fund_flow_trend_label(hist)
+        if failed_history:
+            res["history_unavailable_sectors"] = failed_history
+            res["history_unavailable_reason"] = "东财 N 日历史回补失败且本地无同口径快照"
+        _merge_local_sector_history(res, sectors, res["sector_taxonomy"], days, res["date"])
+    else:
+        res["observed_dates"] = [res["date"]]
+    _persist_sector_flow_snapshot(res, sectors)
+    return res
+
+
 def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
     """
-    获取 A 股全行业板块主力资金流向、涨跌幅排行与领涨龙头；days>1 时附各板块 N 日主力净流入历史
-    直供 daily-review L2 强势板块定位与 sector-rotation 5日资金迁移分析
+    获取 A 股全行业板块主力资金流向、涨跌幅排行与领涨龙头；days>1 时附各板块 N 日主力净流入历史。
+    默认主源为同花顺 (绕开东财 push2 限流, 历史由本地同口径日快照拼接)；
+    主源不可用时依次降级东财行业资金流备源与新浪行业网关。
     """
     if not isinstance(count, int) or not 1 <= count <= 100:
         return {"error": "count 必须是 1 至 100 的整数", "data_status": "unavailable"}
@@ -2403,174 +3360,73 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
     if days > 1 and count > 12:
         return {"error": "days > 1 时 count 上限为 12 (控制上游请求数)", "data_status": "unavailable"}
 
-    cache_key = f"sector_fund_flow_{count}_{days}"
+    cache_key = make_cache_key("sector_fund_flow", count=count, days=days)
     cached = get_cached(cache_key)
     if cached:
         return cached
 
+    ths_exc: Optional[Exception] = None
     try:
-        # 全量翻页聚合: 行业板块 total 已超单页 100 上限, 不翻页会截断流出榜尾部
-        # f6=成交额(元)、f5=成交量(手)：板块当日成交额是 SEI 的 sector_turnover_share 唯一同日口径来源。
-        data = fetch_industry_board_rows("f12,f14,f2,f3,f5,f6,f62,f184,f204,f205", fid="f62")
-        if not data:
-            return {"error": "未获取到行业资金流数据"}
+        ths_res = _fetch_ths_sector_fund_flow(count, days)
+        set_cached(cache_key, ths_res)
+        return ths_res
+    except Exception as exc:
+        ths_exc = exc
 
-        sectors = []
-        for item in data:
-            net_inflow_yuan = safe_float(item.get("f62"), 0.0)
-            net_inflow_billion = round(net_inflow_yuan / 100000000.0, 2)
-            turnover_yuan = safe_float(item.get("f6"), None)
-            sectors.append({
-                "code": item.get("f12"),
-                "name": item.get("f14"),
-                "change_pct": f"{safe_float(item.get('f3'), 0.0):+.2f}%",
-                "change_val": safe_float(item.get("f3"), 0.0),
-                "net_inflow_billion": net_inflow_billion,
-                "net_inflow_ratio": f"{safe_float(item.get('f184'), 0.0):+.2f}%",
-                # 板块当日成交额（亿元）：上游无该字段时为 None，下游按缺失处理，不得用净流入额替代
-                "turnover_billion": None if turnover_yuan is None else round(turnover_yuan / 100000000.0, 2),
-                "top_stock_name": item.get("f204", "--"),
-                "top_stock_code": item.get("f205", "--"),
-            })
+    em_exc: Optional[Exception] = None
+    try:
+        em_res = _fetch_em_sector_fund_flow(count, days, ths_exc)
+        set_cached(cache_key, em_res)
+        return em_res
+    except Exception as exc:
+        em_exc = exc
 
-        sorted_by_inflow = sorted(sectors, key=lambda x: x["net_inflow_billion"], reverse=True)
-        top_inflows = sorted_by_inflow[:count]
-        top_outflows = sorted_by_inflow[-count:][::-1]
-
-        sorted_by_gain = sorted(sectors, key=lambda x: x["change_val"], reverse=True)
-        top_gainers = sorted_by_gain[:count]
-        top_losers = sorted_by_gain[-count:][::-1]
-
-        res = {
-            "source": "P3_Eastmoney_Sector_Fund_Flow",
-            "data_status": "ok",
-            "sector_taxonomy": "eastmoney_industry",
-            "total_sectors_tracked": len(sectors),
-            "top_inflow_sectors": [
-                {
-                    "rank": i + 1,
-                    "name": s["name"],
-                    "code": s["code"],
-                    "change_pct": s["change_pct"],
-                    "net_inflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
-                    "inflow_ratio": s["net_inflow_ratio"],
-                    "turnover_billion": s["turnover_billion"],
-                    "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
-                }
-                for i, s in enumerate(top_inflows)
-            ],
-            "top_outflow_sectors": [
-                {
-                    "rank": i + 1,
-                    "name": s["name"],
-                    "code": s["code"],
-                    "change_pct": s["change_pct"],
-                    "net_outflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
-                    "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
-                }
-                for i, s in enumerate(top_outflows)
-            ],
-            "top_gainer_sectors": [
-                {
-                    "rank": i + 1,
-                    "name": s["name"],
-                    "change_pct": s["change_pct"],
-                    "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
-                    "turnover_billion": s["turnover_billion"],
-                    "leader": f"{s['top_stock_name']}({s['top_stock_code']})",
-                }
-                for i, s in enumerate(top_gainers)
-            ],
-            "top_loser_sectors": [
-                {
-                    "rank": i + 1,
-                    "name": s["name"],
-                    "change_pct": s["change_pct"],
-                    "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
-                }
-                for i, s in enumerate(top_losers)
-            ],
-            "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
-        }
-
-        # days > 1: 对流入/流出榜板块逐个回补主力资金 N 日历史 (单板块失败不影响整体, 标记 partial)
-        if days > 1:
-            target_codes = list(dict.fromkeys([s["code"] for s in top_inflows + top_outflows]))
-            history_map: Dict[str, List[Dict[str, Any]]] = {}
-            failed_history: List[str] = []
-            for code in target_codes:
-                try:
-                    history_map[str(code)] = fetch_sector_fund_history(str(code), days)
-                except Exception:
-                    failed_history.append(str(next((s["name"] for s in sectors if s["code"] == code), code)))
-                time.sleep(0.12)  # 批量回补时节流, 避免触发上游限流
-            for entry in res["top_inflow_sectors"] + res["top_outflow_sectors"]:
-                hist = history_map.get(str(entry.get("code")))
-                if hist:
-                    entry["history"] = hist
-                    entry["cum_net_inflow_billion"] = round(
-                        sum(h["main_net_inflow_billion"] for h in hist), 2)
-                    entry["fund_flow_trend"] = fund_flow_trend_label(hist)
-            res["history_days"] = days
-            if failed_history:
-                res["data_status"] = "partial"
-                res["history_unavailable_sectors"] = failed_history
-
-        set_cached(cache_key, res)
-        return res
-    except Exception as e:
-        # 降级备源 1: 同花顺全行业资金流网关 (含50大行业真实主力净流入额、流入流出、领涨股)
-        try:
-            ths_url = "https://data.10jqka.com.cn/funds/hyzjl/"
-            ths_raw = http_get(ths_url, timeout=5, encoding="gbk")
-            rows = re.findall(r'<tr[^>]*>(.*?)</tr>', ths_raw, re.DOTALL)
+    # 降级备源 2: 新浪全行业 49 大板块实时网关 (总成交额与涨跌排行口径)
+    try:
+        sina_url = "https://money.finance.sina.com.cn/q/view/newSinaHy.php"
+        sina_raw = http_get(sina_url, timeout=5, encoding="gbk")
+        if "=" in sina_raw:
+            payload_str = sina_raw.split("=", 1)[1].strip().rstrip(";")
+            sina_data = json.loads(payload_str)
             sectors = []
-            for r in rows[1:]:
-                cols = [re.sub(r'<[^>]+>', '', c).strip() for c in re.findall(r'<td[^>]*>(.*?)</td>', r, re.DOTALL)]
-                if len(cols) >= 10:
-                    code_match = re.search(r'/detail/code/(\d+)/', r)
-                    ths_code = code_match.group(1) if code_match else ''
-                    stock_match = re.search(r'stockpage\.10jqka\.com\.cn/(\d+)/', r)
-                    stock_code = stock_match.group(1) if stock_match else ''
-                    s_name = cols[1]
-                    # 兜底循环仅查静态表, 不走在线解析: 逐名联想曾实测 42.9s/135 次调用;
-                    # 静态未命中的行业保留 THS_881xxx 原生身份 (sector_taxonomy=ths_industry 口径自洽)
-                    stripped_name = s_name.rstrip("行业").rstrip("板块")
-                    s_code = (STATIC_SECTOR_MAP.get(s_name)
-                              or STATIC_SECTOR_MAP.get(stripped_name)
-                              or (f"THS_{ths_code}" if ths_code else "N/A"))
-                    chg_val = safe_float(cols[3].rstrip("%"), 0.0)
-                    net_inflow_b = safe_float(cols[6], 0.0)
-                    inflow_b = safe_float(cols[4], 0.0)
-                    outflow_b = safe_float(cols[5], 0.0)
-                    turnover_b = round(inflow_b + outflow_b, 2)
+            for _, val_str in sina_data.items():
+                parts = val_str.split(",")
+                if len(parts) >= 13:
+                    s_name = parts[1].strip()
+                    s_code = resolve_sector_code(s_name) or "N/A"
+                    chg = safe_float(parts[5], 0.0)
+                    turnover_b = round(safe_float(parts[7], 0.0) / 100000000.0, 2)
                     sectors.append({
                         "code": s_code,
-                        "ths_code": ths_code,
                         "name": s_name,
-                        "change_pct": f"{chg_val:+.2f}%",
-                        "change_val": chg_val,
+                        "change_pct": f"{chg:+.2f}%",
+                        "change_val": chg,
                         "turnover_billion": turnover_b,
-                        "net_inflow_billion": net_inflow_b,
-                        "top_stock_name": cols[8],
-                        "top_stock_code": stock_code,
-                        "top_stock_pct": cols[9],
+                        "net_inflow_billion": 0.0,
+                        "top_stock_name": parts[12].strip(),
+                        "top_stock_code": parts[8].strip(),
                     })
             if sectors:
-                sorted_by_inflow = sorted(sectors, key=lambda x: x["net_inflow_billion"], reverse=True)
-                top_inflows = sorted_by_inflow[:count]
-                top_outflows = sorted_by_inflow[-count:][::-1]
-
+                sorted_by_turnover = sorted(sectors, key=lambda x: x["turnover_billion"], reverse=True)
+                top_turnovers = sorted_by_turnover[:count]
                 sorted_by_gain = sorted(sectors, key=lambda x: x["change_val"], reverse=True)
                 top_gainers = sorted_by_gain[:count]
                 top_losers = sorted_by_gain[-count:][::-1]
 
                 fallback_res = {
-                    "source": "P3_THS_Sector_Fund_Flow",
+                    "source": "P3_Sina_Industry_Fallback",
                     "data_status": "partial",
-                    "sector_taxonomy": "ths_industry",
-                    "unavailable_sources": [f"eastmoney_main_net_flow({type(e).__name__})"],
-                    "note": f"东财主力净流入不可用({type(e).__name__})，已切换同花顺行业资金流网关；板块名称为同花顺行业口径(与东财行业板块不同体系, 如传媒↔文化传媒)，主力净流入为实时口径，跨时点对比前先核对 sector_taxonomy",
+                    "sector_taxonomy": "sina_industry",
+                    "date": _now_cn().strftime("%Y-%m-%d"),
+                    "unavailable_sources": [
+                        f"ths_sector_fund_flow({type(ths_exc).__name__})",
+                        f"eastmoney_main_net_flow({type(em_exc).__name__})",
+                    ],
+                    "note": f"同花顺与东财主力净流入均不可用，已降级为新浪行业全景网关(全天总成交额与涨跌排行口径)；跨时点对比前先核对 sector_taxonomy",
+                    "active_sectors_count": sum(1 for s in sectors if abs(s["change_val"]) >= 2.0),
+                    "active_sectors_definition": "涨跌幅绝对值 >= 2.0% 的行业板块数",
+                    "defensive_net_inflow_billion": None,
+                    "defensive_flow": None,
                     "total_sectors_tracked": len(sectors),
                     "top_inflow_sectors": [
                         {
@@ -2579,22 +3435,10 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                             "code": s["code"],
                             "change_pct": s["change_pct"],
                             "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                            "net_inflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
-                            "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})" if s['top_stock_code'] else s['top_stock_name'],
+                            "net_inflow_billion": "N/A (新浪降级)",
+                            "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
                         }
-                        for i, s in enumerate(top_inflows)
-                    ],
-                    "top_outflow_sectors": [
-                        {
-                            "rank": i + 1,
-                            "name": s["name"],
-                            "code": s["code"],
-                            "change_pct": s["change_pct"],
-                            "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                            "net_outflow_billion": f"{s['net_inflow_billion']:+.2f} 亿",
-                            "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})" if s['top_stock_code'] else s['top_stock_name'],
-                        }
-                        for i, s in enumerate(top_outflows)
+                        for i, s in enumerate(top_turnovers)
                     ],
                     "top_gainer_sectors": [
                         {
@@ -2603,8 +3447,7 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                             "code": s["code"],
                             "change_pct": s["change_pct"],
                             "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                            "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
-                            "leader": f"{s['top_stock_name']}({s['top_stock_code']})" if s['top_stock_code'] else s['top_stock_name'],
+                            "leader": f"{s['top_stock_name']}({s['top_stock_code']})",
                         }
                         for i, s in enumerate(top_gainers)
                     ],
@@ -2615,105 +3458,26 @@ def fetch_sector_fund_flow(count: int = 20, days: int = 1) -> Dict[str, Any]:
                             "code": s["code"],
                             "change_pct": s["change_pct"],
                             "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                            "net_inflow": f"{s['net_inflow_billion']:+.2f} 亿",
                         }
                         for i, s in enumerate(top_losers)
                     ],
-                        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
-                    }
+                    "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
+                }
                 if days > 1:
-                    # 同花顺兜底无 N 日历史回补能力, 必须显式声明而非静默省略 (曾致资金延续结论不可复现)
-                    fallback_res["history_days"] = days
+                    fallback_res["history_days_requested"] = days
+                    fallback_res["history_days_observed"] = 1
+                    fallback_res["history_days"] = 1
+                    fallback_res["observed_dates"] = [fallback_res["date"]]
+                    fallback_res["history_status"] = "unavailable"
                     fallback_res["history_unavailable"] = True
-                    fallback_res["history_unavailable_reason"] = "同花顺兜底源仅提供当日主力净流入, 不支持 N 日历史回补; history/cum/trend 字段仅在东财主源 (sector_taxonomy=eastmoney_industry) 下提供"
+                    fallback_res["history_unavailable_reason"] = "新浪兜底源仅提供当日总成交额与涨跌排行, 无主力净流入及 N 日历史"
+                else:
+                    fallback_res["observed_dates"] = [fallback_res["date"]]
                 set_cached(cache_key, fallback_res)
                 return fallback_res
-        except Exception:
-            pass
-
-        # 降级备源 2: 新浪全行业 49 大板块实时网关 (总成交额与涨跌排行口径)
-        try:
-            sina_url = "https://money.finance.sina.com.cn/q/view/newSinaHy.php"
-            sina_raw = http_get(sina_url, timeout=5, encoding="gbk")
-            if "=" in sina_raw:
-                payload_str = sina_raw.split("=", 1)[1].strip().rstrip(";")
-                sina_data = json.loads(payload_str)
-                sectors = []
-                for _, val_str in sina_data.items():
-                    parts = val_str.split(",")
-                    if len(parts) >= 13:
-                        s_name = parts[1].strip()
-                        s_code = resolve_sector_code(s_name) or "N/A"
-                        chg = safe_float(parts[5], 0.0)
-                        turnover_b = round(safe_float(parts[7], 0.0) / 100000000.0, 2)
-                        sectors.append({
-                            "code": s_code,
-                            "name": s_name,
-                            "change_pct": f"{chg:+.2f}%",
-                            "change_val": chg,
-                            "turnover_billion": turnover_b,
-                            "net_inflow_billion": 0.0,
-                            "top_stock_name": parts[12].strip(),
-                            "top_stock_code": parts[8].strip(),
-                        })
-                if sectors:
-                    sorted_by_turnover = sorted(sectors, key=lambda x: x["turnover_billion"], reverse=True)
-                    top_turnovers = sorted_by_turnover[:count]
-                    sorted_by_gain = sorted(sectors, key=lambda x: x["change_val"], reverse=True)
-                    top_gainers = sorted_by_gain[:count]
-                    top_losers = sorted_by_gain[-count:][::-1]
-
-                    fallback_res = {
-                        "source": "P3_Sina_Industry_Fallback",
-                        "data_status": "partial",
-                        "sector_taxonomy": "sina_industry",
-                        "unavailable_sources": [f"eastmoney_main_net_flow({type(e).__name__})", "ths_industry_fund_flow"],
-                        "note": f"东财主力净流入上游不可用({type(e).__name__})，已降级为新浪行业全景网关(全天总成交额与涨跌排行口径)；跨时点对比前先核对 sector_taxonomy",
-                        "total_sectors_tracked": len(sectors),
-                        "top_inflow_sectors": [
-                            {
-                                "rank": i + 1,
-                                "name": s["name"],
-                                "code": s["code"],
-                                "change_pct": s["change_pct"],
-                                "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                                "net_inflow_billion": "N/A (新浪降级)",
-                                "leading_stock": f"{s['top_stock_name']}({s['top_stock_code']})",
-                            }
-                            for i, s in enumerate(top_turnovers)
-                        ],
-                        "top_gainer_sectors": [
-                            {
-                                "rank": i + 1,
-                                "name": s["name"],
-                                "code": s["code"],
-                                "change_pct": s["change_pct"],
-                                "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                                "leader": f"{s['top_stock_name']}({s['top_stock_code']})",
-                            }
-                            for i, s in enumerate(top_gainers)
-                        ],
-                        "top_loser_sectors": [
-                            {
-                                "rank": i + 1,
-                                "name": s["name"],
-                                "code": s["code"],
-                                "change_pct": s["change_pct"],
-                            "turnover_billion": f"{s['turnover_billion']:.2f} 亿",
-                        }
-                        for i, s in enumerate(top_losers)
-                    ],
-                        "timestamp": _now_cn().strftime("%Y-%m-%d %H:%M:%S"),
-                    }
-                    if days > 1:
-                        fallback_res["history_days"] = days
-                        fallback_res["history_unavailable"] = True
-                        fallback_res["history_unavailable_reason"] = "新浪兜底源仅提供当日总成交额与涨跌排行, 无主力净流入及 N 日历史"
-                    set_cached(cache_key, fallback_res)
-                    return fallback_res
-        except Exception:
-            pass
-        return {"error": f"获取行业资金流向出错: {str(e)}"}
+    except Exception:
+        pass
+    return {"error": f"获取行业资金流向出错: {str(ths_exc or em_exc)}"}
 
 
 def fetch_longhubang_detail(symbol: Optional[str] = None, date_str: Optional[str] = None) -> Dict[str, Any]:
@@ -3578,35 +4342,54 @@ def _amount_billion(value: Optional[Any]) -> Optional[float]:
         return None
 
 
-def _historical_turnovers_from_index(dates: List[str]) -> Optional[Tuple[Dict[str, float], str]]:
-    """用沪深指数日K成交额回补历史两市成交额（亿元）。任一市场不可用返回 None。
-
-    沪市取上证指数(1.000001)、深市取深证综指(0.399106)，与 `fetch_market_sentiment`
-    的历史成交额口径一致，避免同一指标两套来源。
-    """
-    wanted = [item for item in dates if item]
-    if len(wanted) < 2:
-        return None
-    lookback = len(wanted) + 3
-    try:
-        sh_rows = fetch_em_index_daily("1.000001", lookback)
-        sz_rows = fetch_em_index_daily("0.399106", lookback)
-    except Exception:
-        return None
+def _extract_turnover_mapping(
+    wanted: List[str],
+    sh_rows: List[Dict[str, Any]],
+    sz_rows: List[Dict[str, Any]],
+) -> Dict[str, float]:
     sh_map = {row.get("date"): row.get("amount_yuan") for row in sh_rows if isinstance(row, dict)}
     sz_map = {row.get("date"): row.get("amount_yuan") for row in sz_rows if isinstance(row, dict)}
     mapping: Dict[str, float] = {}
     for item in wanted:
         sh_amount = safe_float(sh_map.get(item), None)
         sz_amount = safe_float(sz_map.get(item), None)
-        if sh_amount is None or sz_amount is None:
+        if sh_amount is None or sz_amount is None or sh_amount <= 0 or sz_amount <= 0:
             continue
         total = (sh_amount + sz_amount) / 100000000.0
         if total > 0:
             mapping[item] = total
-    if len(mapping) < 3:
+    return mapping
+
+
+def _historical_turnovers_from_index(dates: List[str]) -> Optional[Tuple[Dict[str, float], str]]:
+    """用沪深指数日K成交额回补历史两市成交额（亿元）。任一市场不可用返回 None。
+
+    默认主源取同花顺指数日K（zs_1A0001 上证 + zs_399106 深证综指），绕开东财 push2his 限流；
+    同花顺不可用或未覆盖足量日期时回退东财指数日K（1.000001 + 0.399106）。
+    """
+    wanted = [item for item in dates if item]
+    if len(wanted) < 2:
         return None
-    return mapping, "fetch_em_index_daily(沪深指数日K成交额)"
+    lookback = len(wanted) + 3
+
+    try:
+        sh_rows = fetch_ths_index_daily("zs_1A0001", lookback)
+        sz_rows = fetch_ths_index_daily("zs_399106", lookback)
+        ths_mapping = _extract_turnover_mapping(wanted, sh_rows, sz_rows)
+        if len(ths_mapping) >= 3:
+            return ths_mapping, "fetch_ths_index_daily(同花顺沪深指数日K成交额)"
+    except Exception:
+        pass
+
+    try:
+        sh_rows = fetch_em_index_daily("1.000001", lookback)
+        sz_rows = fetch_em_index_daily("0.399106", lookback)
+    except Exception:
+        return None
+    em_mapping = _extract_turnover_mapping(wanted, sh_rows, sz_rows)
+    if len(em_mapping) < 3:
+        return None
+    return em_mapping, "fetch_em_index_daily(沪深指数日K成交额)"
 
 
 def _preopen_volume_block(index_result: Any, anchor: Optional[str]) -> Optional[Dict[str, Any]]:
@@ -3892,7 +4675,8 @@ def collect_sentiment_raw_inputs(
     if result["premium"] is None:
         result["unavailable"].append("premium")
         result["unavailable_reasons"]["premium"] = (
-            "昨涨停溢价需逐只昨日涨停股今日涨幅，公开网关无批量接口或当前日期未核验匹配；"
+            "昨涨停溢价仅最近交易日可由昨日涨停池批量行情推导（相对市场基准超额）；"
+            "历史回溯日、批量行情不可得或日期未核验匹配时保持 null；"
             "不得用指数涨跌幅或板块涨幅替代，缺此项按权重归一化并披露覆盖率"
         )
         missing.append("premium")
@@ -4506,22 +5290,165 @@ def _describe_ma_alignment(kline_res: Dict[str, Any]) -> str:
     return "mixed: 均线排列分歧，需结合量能确认"
 
 
+ROTATION_INDEX_COUNT = 65
+
+
+def _normalize_sector_token(name: Any) -> str:
+    text = str(name or "").strip()
+    for suffix in ("行业", "板块", "Ⅱ", "Ⅲ", "Ⅰ", "II", "III", "I"):
+        if text.endswith(suffix) and len(text) > len(suffix):
+            text = text[: -len(suffix)]
+    return text.replace(" ", "")
+
+
+def _sector_names_compatible(requested: Any, returned: Any) -> bool:
+    """校验同源板块名一致性：允许别名包含关系（传媒↔文化传媒），拒绝 电池↔燃气 式串号。"""
+    left = _normalize_sector_token(requested)
+    right = _normalize_sector_token(returned)
+    if not left or not right:
+        return False
+    return left == right or left in right or right in left
+
+
+def _parse_ladder_code_heights(ladder_res: Any) -> Dict[str, int]:
+    """从连板天梯提取 {6位代码: 连板高度}。"""
+    mapping: Dict[str, int] = {}
+    if not isinstance(ladder_res, dict) or ladder_res.get("error"):
+        return mapping
+    distribution = ladder_res.get("ladder_distribution")
+    if not isinstance(distribution, list):
+        return mapping
+    for entry in distribution:
+        if not isinstance(entry, dict):
+            continue
+        match = re.search(r"(\d+)", str(entry.get("height") or ""))
+        if not match:
+            continue
+        height = int(match.group(1))
+        for leader in entry.get("all_leaders") or entry.get("leaders") or []:
+            code_match = re.search(r"\((\d{6})\)", str(leader))
+            if code_match:
+                mapping[code_match.group(1)] = height
+    return mapping
+
+
+def _extract_six_digit_code(text: Any) -> Optional[str]:
+    match = re.search(r"(\d{6})", str(text or ""))
+    return match.group(1) if match else None
+
+
+def _attach_big_face_to_sentiment(sent_res: Any, snapshot_res: Any) -> Any:
+    """把全市场快照推导的大面家数回注到市场情绪副本（不修改缓存原对象）。"""
+    if not _core_result_ready(sent_res):
+        return sent_res
+    big_face = snapshot_res.get("big_face_count") if _core_result_ready(snapshot_res) else None
+    if big_face is None:
+        return sent_res
+    patched = dict(sent_res)
+    extreme = dict(sent_res.get("extreme_loss_inputs") or {})
+    extreme["big_face_count"] = big_face
+    extreme["big_face_source"] = "full_market_snapshot"
+    extreme["big_face_note"] = "日内最高>=5% 且收盘<=-3% 的大面家数，由全市场个股快照（f15/f2/f18）推导"
+    patched["extreme_loss_inputs"] = extreme
+    return patched
+
+
+def _ladder_total_count(ladder_res: Any) -> Optional[int]:
+    """涨停家数：优先 total_limit_up，缺失时回退 ladder_distribution 各层 count 之和。"""
+    if not isinstance(ladder_res, dict) or ladder_res.get("error"):
+        return None
+    total = ladder_res.get("total_limit_up")
+    if isinstance(total, int) and not isinstance(total, bool):
+        return total
+    distribution = ladder_res.get("ladder_distribution")
+    if isinstance(distribution, list) and distribution:
+        counts = [tier.get("count") for tier in distribution if isinstance(tier, dict)]
+        if any(isinstance(c, (int, float)) and not isinstance(c, bool) for c in counts):
+            return int(sum(c for c in counts if isinstance(c, (int, float)) and not isinstance(c, bool)))
+    return None
+
+
+def _net_flow_for_sector(fund_payload: Dict[str, Any], names: List[str]) -> Optional[float]:
+    """从资金流响应（流入/流出/涨幅榜/跌幅榜）提取指定板块的主力净流入（亿元）。"""
+    targets = {str(name) for name in names if name}
+    if not targets:
+        return None
+    for key in ("top_inflow_sectors", "top_outflow_sectors", "top_gainer_sectors", "top_loser_sectors"):
+        for item in fund_payload.get(key) or []:
+            if not isinstance(item, dict) or str(item.get("name")) not in targets:
+                continue
+            for field in ("net_inflow_billion", "net_outflow_billion", "net_inflow"):
+                value = _amount_billion(item.get(field))
+                if value is not None:
+                    return value
+    return None
+
+
+def _core_trend_label(kline_res: Dict[str, Any]) -> Optional[str]:
+    """把板块 K 线收盘价与 ma5/ma20 的相对位置映射为 Layer 3 的 core_trend 枚举。"""
+    if not isinstance(kline_res, dict):
+        return None
+    close = safe_float(kline_res.get("latest_close"), None)
+    ma20 = safe_float(kline_res.get("ma20"), None)
+    ma5 = safe_float(kline_res.get("ma5"), None)
+    if close is None or ma20 is None:
+        return None
+    if close < ma20:
+        return "break_ma20"
+    if ma5 is None:
+        return "above_ma20"
+    if close < ma5:
+        return "break_ma5"
+    if ma5 >= ma20:
+        return "above_ma5"
+    return "mixed"
+
+
+def _limit_up_clusters_from_ladder(ladder_res: Any, sector_name: Optional[str]) -> Optional[int]:
+    """从连板天梯各层 industry_distribution（hybk 缩写）累加目标板块涨停家数。
+
+    天梯每层仅列前 5 个行业，未命中不等于 0 家，因此只在命中时返回计数，否则 None。
+    """
+    if not isinstance(ladder_res, dict) or ladder_res.get("error") or not sector_name:
+        return None
+    distribution = ladder_res.get("ladder_distribution")
+    if not isinstance(distribution, list) or not distribution:
+        return None
+    total = 0
+    matched = False
+    for tier in distribution:
+        if not isinstance(tier, dict):
+            continue
+        for item in tier.get("industry_distribution") or []:
+            match = re.match(r"^(.+?)\((\d+)\s*家\)$", str(item).strip())
+            if not match:
+                continue
+            industry, count = match.group(1), int(match.group(2))
+            if industry_hybk_matches(industry, sector_name) or _sector_names_compatible(industry, sector_name):
+                total += count
+                matched = True
+    return total if matched else None
+
+
 def fetch_rotation_context(
     days: int = 5,
     sector_count: int = 10,
 ) -> Dict[str, Any]:
     """聚合 A 股 N 日板块轮动标准化证据包（并发多线程）。
 
-    payload 固定包含 5 个板块：
+    payload 包含 4 个核心区块 + 3 个 SEI 区块 + 5 个四层框架输入区块：
     - sector_fund_flows      行业主力净流入/净流出与涨幅榜（东财/同花顺口径显式标注）
-    - index_trend            核心宽基指数走势对比
+    - index_trend            核心宽基指数走势对比（≥65 根窗口，含 MA20 斜率）
     - breadth_trend          市场广度 / 红盘率序列
-    - dominant_sectors_kline 核心主线板块 5/20/60 日区间涨幅与均线排列（逐板块聚合）
+    - dominant_sectors_kline 核心主线板块 5/20/60 日区间涨幅、均线排列与逐日派生指标
     - coverage_audit         计划权重、日覆盖、分块覆盖与量化评分门槛判定
+    - sei_inputs / sei_inputs_source  SEI 客观推导输入与来源披露
+    - timeframe_inputs / rotation_effectiveness_inputs / leader_core_inputs
+    - migration_rankings / rotation_state_inputs  四层框架其余输入（无源字段显式 unavailable）
 
     日期门禁（v8.1.9）：指数/广度按「最近已完成交易日」锚定，盘中调用会剔除当日
-    未完成 bar 并强制 partial；资金流保留 `partial` 兜底（同花顺口径）但只按 1 日
-    历史计入覆盖率，避免东财单源抖动时整块丢失。
+    未完成 bar 并强制 partial；资金流保留 `partial` 兜底（同花顺口径），可结合同口径
+    本地按日快照补齐历史覆盖，但跨 taxonomy 绝不拼接。
     """
     if not isinstance(days, int) or isinstance(days, bool) or not 2 <= days <= 10:
         return {"error": "days 必须是 2 至 10 的整数", "data_status": "unavailable"}
@@ -4536,8 +5463,11 @@ def fetch_rotation_context(
 
     tasks = {
         "sector_fund_flows": lambda: fetch_sector_fund_flow(count=fund_count, days=days),
-        "index_trend": lambda: fetch_index_kline(["SHCI", "CYB", "CSIALL"], count=min(130, days + 2)),
+        # 至少 65 根：支持 MA20/MA60 与 MA20 斜率（Layer 1 trend_ma20_slope 必需）
+        "index_trend": lambda: fetch_index_kline(["SHCI", "CYB", "CSIALL"], count=ROTATION_INDEX_COUNT),
         "breadth_trend": lambda: fetch_market_breadth(days=min(10, days + 1)),
+        # 全市场快照：供 SEI low_position_spillover 与大面家数复用
+        "full_market_snapshot": lambda: fetch_full_market_snapshot(),
     }
     task_res = _run_parallel_tasks(tasks)
 
@@ -4583,32 +5513,75 @@ def fetch_rotation_context(
     else:
         missing.append("breadth_trend")
 
-    # 核心主线板块量价结构：取净流入前列板块，并发补 5/20/60 日区间涨幅与均线排列
+    # 核心主线板块量价结构：取净流入前列板块，并发补 5/20/60 日区间涨幅与均线排列。
+    # 口径规则：同花顺兜底时直接走同花顺原生行业 K 线（THS 代码），不再拿同花顺板块名查东财板块
+    # 表/K线；东财口径取数后校验返回板块名与请求名一致，拒绝 电池→燃气 式静默串号。
     dominant_sectors: List[Dict[str, Any]] = []
     dominant_failed: List[str] = []
+    failed_reasons: Dict[str, str] = {}
+    taxonomy_mismatches: List[Dict[str, Any]] = []
     fund_payload = payload.get("sector_fund_flows") or {}
-    leader_names = [
-        item.get("name")
-        for item in (fund_payload.get("top_inflow_sectors") or [])
+    fund_source = str(fund_payload.get("source") or "")
+    fund_taxonomy = fund_payload.get("sector_taxonomy") or (
+        "eastmoney_industry" if "Eastmoney" in fund_source else "unknown"
+    )
+    leader_entries = [
+        item for item in (fund_payload.get("top_inflow_sectors") or [])
         if isinstance(item, dict) and item.get("name")
     ][: min(sector_count, 5)]
+    leader_names = [str(item.get("name")) for item in leader_entries]
 
-    if leader_names:
-        sector_tasks = {
-            name: (lambda n=name: fetch_sector_kline(n, count=max(60, days)))
-            for name in leader_names
-        }
-        sec_kline_res = _run_parallel_tasks(sector_tasks, max_workers=5)
-        for name in leader_names:
-            kline_res, k_exc = sec_kline_res.get((name), (None, None))
+    if leader_entries:
+        pending_sectors: List[Tuple[str, str, str, Optional[str], Any]] = []
+        sector_tasks: Dict[str, Callable[[], Any]] = {}
+        for idx, entry in enumerate(leader_entries):
+            name = str(entry.get("name"))
+            key = f"{idx}:{name}"
+            if fund_taxonomy == "ths_industry":
+                raw_code = str(entry.get("code") or "")
+                ths_code = entry.get("ths_code") or (
+                    raw_code[4:] if raw_code.startswith("THS_") else None
+                ) or resolve_ths_sector_code(name)
+                if not ths_code:
+                    dominant_failed.append(name)
+                    failed_reasons[name] = "ths_code_unresolved"
+                    continue
+                pending_sectors.append((key, name, "ths_industry", str(ths_code), entry.get("leading_stock")))
+                sector_tasks[key] = (
+                    lambda code=str(ths_code), n=name: _fetch_ths_native_sector_kline(
+                        code, n, None, max(60, days))
+                )
+            else:
+                pending_sectors.append((key, name, "eastmoney_industry", None, entry.get("leading_stock")))
+                sector_tasks[key] = (lambda n=name: fetch_sector_kline(n, count=max(60, days)))
+        sec_kline_res = _run_parallel_tasks(sector_tasks, max_workers=5) if sector_tasks else {}
+        for key, name, kline_taxonomy, ths_code, leading_stock in pending_sectors:
+            kline_res, k_exc = sec_kline_res.get(key, (None, None))
             if k_exc is not None or not _core_result_ready(kline_res):
                 dominant_failed.append(name)
+                failed_reasons[name] = f"kline_unavailable({type(k_exc).__name__ if k_exc else 'no_data'})"
+                continue
+            returned_name = kline_res.get("sector_name") or name
+            if not _sector_names_compatible(name, returned_name):
+                dominant_failed.append(name)
+                failed_reasons[name] = f"taxonomy_mismatch: requested={name}, returned={returned_name}"
+                taxonomy_mismatches.append({
+                    "requested": name,
+                    "returned": returned_name,
+                    "returned_code": kline_res.get("sector_code"),
+                    "reason": "板块名不一致，已拒绝静默错配",
+                })
                 continue
             dominant_sectors.append({
-                "name": kline_res.get("sector_name") or name,
+                "name": returned_name,
+                "requested_name": name,
                 "code": kline_res.get("sector_code"),
+                "source": kline_res.get("source"),
+                "taxonomy": kline_taxonomy,
+                "ths_code": kline_res.get("ths_code") or (f"bk_{ths_code}" if ths_code else None),
                 "data_status": kline_res.get("data_status"),
                 "valid_bars": kline_res.get("valid_bars"),
+                "latest_date": kline_res.get("latest_date"),
                 "recent_5d_return": kline_res.get("recent_5d_return"),
                 "recent_20d_return": kline_res.get("recent_20d_return"),
                 "recent_60d_return": kline_res.get("recent_60d_return"),
@@ -4616,77 +5589,482 @@ def fetch_rotation_context(
                 "ma10": kline_res.get("ma10"),
                 "ma20": kline_res.get("ma20"),
                 "ma60": kline_res.get("ma60"),
+                "ma20_slope": kline_res.get("ma20_slope"),
+                "ma20_change_pct_5d": kline_res.get("ma20_change_pct_5d"),
                 "latest_close": kline_res.get("latest_close"),
                 "avg_amount_5d_billion": kline_res.get("avg_amount_5d_billion"),
+                "new_high_shrink_days": kline_res.get("new_high_shrink_days"),
+                "consecutive_up_days": kline_res.get("consecutive_up_days"),
+                "above_ma20_days": kline_res.get("above_ma20_days"),
+                "days_since_20d_low": kline_res.get("days_since_20d_low"),
+                "leading_stock": leading_stock,
                 "ma_alignment": _describe_ma_alignment(kline_res),
             })
     mainline_coverage = (len(dominant_sectors) / len(leader_names)) if leader_names else 0.0
+    used_kline_taxonomies = sorted({
+        str(item.get("taxonomy")) for item in dominant_sectors if item.get("taxonomy")
+    })
+    kline_taxonomy_used = (
+        used_kline_taxonomies[0] if len(used_kline_taxonomies) == 1
+        else ("mixed" if used_kline_taxonomies else None)
+    )
+    if fund_taxonomy in {"eastmoney_industry", "ths_industry"} and used_kline_taxonomies:
+        taxonomy_consistent = (
+            all(tax == fund_taxonomy for tax in used_kline_taxonomies) and not taxonomy_mismatches
+        )
+    else:
+        taxonomy_consistent = None
+    taxonomy_validation = {
+        "fund_taxonomy": fund_taxonomy,
+        "kline_taxonomy": kline_taxonomy_used,
+        "consistent": taxonomy_consistent,
+        "mode": (
+            "native_same_taxonomy" if fund_taxonomy == "ths_industry" and kline_taxonomy_used == "ths_industry"
+            else "eastmoney_name_verified"
+        ),
+        "mismatched": taxonomy_mismatches,
+        "note": (
+            "同花顺资金流只配同花顺原生行业K线（THS 代码），东财资金流只配东财板块K线并校验返回板块名；"
+            "跨 taxonomy 不混用，名称不一致一律拒绝并列入 failed_sectors"
+        ),
+    }
     if dominant_sectors:
         payload["dominant_sectors_kline"] = {
             "sectors": dominant_sectors,
             "failed_sectors": dominant_failed,
+            "failed_reasons": failed_reasons,
             "mainline_coverage_pct": round(mainline_coverage * 100, 2),
-            "note": "均线排列由 ma5/ma10/ma20/ma60 与最新收盘价推导，用于判定多周期趋势级别；口径为东财行业板块指数。",
+            "taxonomy_validation": taxonomy_validation,
+            "note": "均线排列由 ma5/ma10/ma20/ma60 与最新收盘价推导，用于判定多周期趋势级别；"
+                    "K线口径与资金流 sector_taxonomy 保持一致（见 taxonomy_validation）",
         }
     else:
         missing.append("dominant_sectors_kline")
 
-    # SEI 输入供给：顶背离占比与断板率可从证据包/天梯推导，板块炸板率取主线板块封板质量；
-    # 成交额占比与逐日量价无公开批量来源，按契约显式标注不可得（不得估算）。
+    # ── 共享证据准备：连板天梯 / 市场情绪 / 封板质量 / 全市场快照（SEI 与四层框架输入复用，只抓一次） ──
+    ladder_today = ladder_prev = promotion_value = leader_quality = None
+    market_sentiment = market_sentiment_prev = None
+    quality_by_name: Dict[str, Any] = {}
+    quality_taxonomy_status = "not_requested"
+    full_snapshot_res, full_snapshot_exc = task_res.get("full_market_snapshot", (None, None))
+    full_snapshot_ready = _core_result_ready(full_snapshot_res)
+
+    index_days = ((payload.get("index_trend") or {}).get("SHCI") or {}).get("days") or []
+    prev_session = normalize_date(index_days[-2].get("date")) if len(index_days) >= 2 else None
+    # 盘中调用时锚点已回退至上一交易日：天梯/情绪必须取锚点当日，不能拿当日未完成数据
+    ladder_sentiment_date = anchor if intraday_incomplete and anchor else None
+    inflow_ranked = [item for item in (fund_payload.get("top_inflow_sectors") or []) if isinstance(item, dict)]
+    flow_entries = [
+        item for item in ((fund_payload.get("top_inflow_sectors") or []) + (fund_payload.get("top_outflow_sectors") or []))
+        if isinstance(item, dict)
+    ]
+    leader_turnover = next(
+        (_amount_billion(item.get("turnover_billion")) for item in inflow_ranked
+         if _amount_billion(item.get("turnover_billion")) is not None),
+        None,
+    )
+
+    prep_tasks: Dict[str, Callable[[], Any]] = {
+        "ladder_today": lambda: fetch_limit_up_ladder(ladder_sentiment_date),
+        "market_sentiment": lambda: fetch_market_sentiment(ladder_sentiment_date),
+    }
+    if prev_session:
+        prep_tasks["ladder_prev"] = lambda: fetch_limit_up_ladder(prev_session)
+        prep_tasks["market_sentiment_prev"] = lambda: fetch_market_sentiment(prev_session)
+    quality_keys: List[Tuple[str, str]] = []
+    if fund_payload and fund_taxonomy == "eastmoney_industry":
+        for idx, item in enumerate(inflow_ranked[:2]):
+            if not item.get("name"):
+                continue
+            q_key = f"quality:{idx}:{item['name']}"
+            quality_keys.append((q_key, str(item["name"])))
+            prep_tasks[q_key] = (
+                lambda code_or_name=str(item.get("code") or item["name"]): fetch_sector_limit_quality(code_or_name)
+            )
+        if quality_keys:
+            quality_taxonomy_status = "eastmoney_verified"
+    elif fund_payload and fund_taxonomy not in {"eastmoney_industry", "unknown"}:
+        # 同花顺板块名与东财 hybk/板块表体系不同，禁止用同花顺名称反推东财封板质量
+        quality_taxonomy_status = f"skipped_taxonomy_mismatch({fund_taxonomy})"
+
+    prep_res = _run_parallel_tasks(prep_tasks, max_workers=5)
+    ladder_today, _ = prep_res.get("ladder_today", (None, None))
+    ladder_prev, _ = prep_res.get("ladder_prev", (None, None))
+    market_sentiment, _ = prep_res.get("market_sentiment", (None, None))
+    market_sentiment_prev, _ = prep_res.get("market_sentiment_prev", (None, None))
+    # 全市场快照推导的大面家数回注到当日情绪副本（共享同一次抓取）
+    if full_snapshot_ready and _core_result_ready(market_sentiment):
+        market_sentiment = _attach_big_face_to_sentiment(market_sentiment, full_snapshot_res)
+    if _core_result_ready(ladder_today) and _core_result_ready(ladder_prev):
+        promotion = calculate_promotion_rate(ladder_today.get("ladder_distribution"),
+                                             ladder_prev.get("ladder_distribution"))
+        if promotion.get("status") in {"complete", "partial"} and promotion.get("value") != "N/A":
+            promotion_value = promotion["value"]
+    break_rates = []
+    for q_key, q_name in quality_keys:
+        quality, _ = prep_res.get(q_key, (None, None))
+        quality_by_name[q_name] = quality
+        if _core_result_ready(quality) and quality.get("sector_break_rate"):
+            break_rates.append(quality.get("sector_break_rate"))
+    if leader_names:
+        leader_quality = quality_by_name.get(leader_names[0])
+    market_amount = (safe_float(market_sentiment.get("total_turnover_billion"), None)
+                     if _core_result_ready(market_sentiment) else None)
+    prev_market_amount = (safe_float(market_sentiment_prev.get("total_turnover_billion"), None)
+                          if _core_result_ready(market_sentiment_prev) else None)
+    market_amount_ratio = (
+        round(market_amount / prev_market_amount, 4)
+        if market_amount is not None and prev_market_amount and prev_market_amount > 0 else None
+    )
+    low_position_spillover = (
+        full_snapshot_res.get("low_position_spillover") if full_snapshot_ready else None
+    )
+    today_ladder_heights = _parse_ladder_code_heights(ladder_today)
+    prev_ladder_heights = _parse_ladder_code_heights(ladder_prev)
+    ladder_total_limit_up = _ladder_total_count(ladder_today) if _core_result_ready(ladder_today) else None
+
+    # SEI 输入供给：顶背离占比/断板率/炸板率/成交额占比/缩量创新高/低位扩散逐项推导并披露来源。
     if payload.get("dominant_sectors_kline"):
-        index_days = ((payload.get("index_trend") or {}).get("SHCI") or {}).get("days") or []
-        prev_session = normalize_date(index_days[-2].get("date")) if len(index_days) >= 2 else None
-        inflow_names = [str(item.get("name")) for item in
-                        ((payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or [])[:2]
-                        if item.get("name")]
-        sei_tasks: Dict[str, Callable[[], Any]] = {
-            "ladder_today": lambda: fetch_limit_up_ladder(None),
-            # 当日两市成交额：与板块当日成交额同为当日口径，供 sector_turnover_share 使用
-            "market_sentiment": lambda: fetch_market_sentiment(None),
-        }
-        if prev_session:
-            sei_tasks["ladder_prev"] = lambda: fetch_limit_up_ladder(prev_session)
-        for name in inflow_names:
-            sei_tasks[f"quality:{name}"] = (lambda n=name: fetch_sector_limit_quality(n))
-        sei_res = _run_parallel_tasks(sei_tasks, max_workers=4)
-        ladder_today, _ = sei_res.get("ladder_today", (None, None))
-        ladder_prev, _ = sei_res.get("ladder_prev", (None, None))
-        promotion_value = None
-        if _core_result_ready(ladder_today) and _core_result_ready(ladder_prev):
-            promotion = calculate_promotion_rate(ladder_today.get("ladder_distribution"),
-                                                 ladder_prev.get("ladder_distribution"))
-            if promotion.get("status") in {"complete", "partial"} and promotion.get("value") != "N/A":
-                promotion_value = promotion["value"]
-        break_rates = []
-        for name in inflow_names:
-            quality, _ = sei_res.get(f"quality:{name}", (None, None))
-            if _core_result_ready(quality) and quality.get("sector_break_rate"):
-                break_rates.append(quality.get("sector_break_rate"))
-        flows = ((payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or []) + \
-                ((payload.get("sector_fund_flows") or {}).get("top_outflow_sectors") or [])
-        market_sentiment, _ = sei_res.get("market_sentiment", (None, None))
-        market_amount = (safe_float(market_sentiment.get("total_turnover_billion"), None)
-                         if _core_result_ready(market_sentiment) else None)
-        # 主线成交额：优先取涨幅榜/资金流榜首板块的当日成交额（f6 链路），缺失即 None
-        inflow_ranked = (payload.get("sector_fund_flows") or {}).get("top_inflow_sectors") or []
-        leader_turnover = next((_amount_billion(item.get("turnover_billion")) for item in inflow_ranked
-                                if _amount_billion(item.get("turnover_billion")) is not None), None)
         payload["sei_inputs"] = calculate_sei_inputs(
             dominant_sectors=(payload.get("dominant_sectors_kline") or {}).get("sectors"),
-            sector_flows=flows,
+            sector_flows=flow_entries,
             promotion=promotion_value,
             sector_break_rates=break_rates,
             leader_turnover_yi=leader_turnover,
             market_total_amount_yi=market_amount,
+            low_position_spillover=low_position_spillover,
+        )
+        shrink_sector = next(
+            (item.get("name") for item in dominant_sectors if item.get("new_high_shrink_days") is not None),
+            None,
         )
         payload["sei_inputs_source"] = {
             "leader_turnover_billion": leader_turnover,
             "market_total_amount_billion": market_amount,
-            "sector_taxonomy": (payload.get("sector_fund_flows") or {}).get("sector_taxonomy"),
-            "note": ("板块成交额：东财口径取板块列表 f6 字段；同花顺兜底口径为主动买+主动卖合计。"
-                     "两者同为当日口径，可与当日两市成交额相比，但板块名体系不同（sector_taxonomy 已标注），"
-                     "跨口径不可直接对比板块之间；上游不返回成交额时保持缺失，不得用净流入额或 5 日均额替代"),
+            "sector_taxonomy": fund_taxonomy,
+            "new_high_shrink_days_sector": shrink_sector,
+            "low_position_spillover_source": (
+                "full_market_snapshot" if full_snapshot_ready else
+                f"unavailable({type(full_snapshot_exc).__name__})" if full_snapshot_exc
+                else "unavailable"
+            ),
+            "low_position_snapshot_sample": (
+                full_snapshot_res.get("low_position_sample") if full_snapshot_ready else None
+            ),
+            "limit_quality_taxonomy_status": quality_taxonomy_status,
+            "taxonomy_validation": taxonomy_validation,
+            "note": ("板块成交额：东财口径取板块列表 f6 字段；同花顺兜底口径为主动买+主动卖合计，"
+                     "两者同为当日口径，可与当日两市成交额相比。板块 K 线严格按同 taxonomy 取数"
+                     "（同花顺→THS 原生 K 线，东财→东财 K 线并校验名称）；同花顺兜底时跳过东财封板质量，"
+                     "不得用同花顺名称反推东财 hybk；上游不返回成交额时保持缺失，不得用净流入额或 5 日均额替代"),
         }
+
+    # ── 四层轮动框架输入（Layer 1–4）：能确定性推导的推导，无源字段显式 unavailable ──
+    sei_values = ((payload.get("sei_inputs") or {}).get("value") or {}).get("values") or {}
+    mainline_sector = dominant_sectors[0] if dominant_sectors else {}
+    mainline_name = str(mainline_sector.get("name") or "").strip() or (
+        str(leader_entries[0].get("name")).strip() if leader_entries and leader_entries[0].get("name") else None
+    )
+    mainline_requested = str(mainline_sector.get("requested_name") or mainline_name or "").strip() or None
+    sh_info = payload.get("index_trend", {}).get("SHCI") or {}
+    sh_days = (sh_info.get("days") if isinstance(sh_info, dict) else None) or []
+
+    # Layer 1：resolve_rotation_timeframe(catalyst_scope, duration_days, trend_ma20_slope)
+    duration_days = None
+    duration_basis = None
+    if mainline_sector:
+        candidate_days = mainline_sector.get("days_since_20d_low")
+        if isinstance(candidate_days, int) and not isinstance(candidate_days, bool) and candidate_days >= 1:
+            duration_days = candidate_days
+            duration_basis = "主线板块 K 线 days_since_20d_low（自近 20 日低点以来交易日数）"
+        else:
+            candidate_days = mainline_sector.get("above_ma20_days")
+            if isinstance(candidate_days, int) and not isinstance(candidate_days, bool) and candidate_days >= 1:
+                duration_days = candidate_days
+                duration_basis = "主线板块 K 线 above_ma20_days（连续站上 20 日均线天数，趋势持续天数代理）"
+    trend_ma20_slope = sh_info.get("ma20_slope") if isinstance(sh_info, dict) else None
+    trend_ma20_slope_source = "index_trend.SHCI.ma20_slope"
+    if trend_ma20_slope not in {"up", "flat", "down"}:
+        trend_ma20_slope = None
+        for sector in dominant_sectors:
+            slope = sector.get("ma20_slope")
+            if slope in {"up", "flat", "down"}:
+                trend_ma20_slope = slope
+                trend_ma20_slope_source = f"dominant_sectors_kline[{sector.get('name')}].ma20_slope"
+                break
+        else:
+            trend_ma20_slope_source = "unavailable"
+    tf_unavailable: List[str] = []
+    tf_reasons: Dict[str, str] = {}
+    if duration_days is None:
+        tf_unavailable.append("duration_days")
+        tf_reasons["duration_days"] = "主线板块 K 线未提供 days_since_20d_low / above_ma20_days（OHLCV 或有效根数不足）"
+    if trend_ma20_slope is None:
+        tf_unavailable.append("trend_ma20_slope")
+        tf_reasons["trend_ma20_slope"] = "指数与主线板块 K 线均未给出 MA20 斜率（有效窗口不足 25 根或均线缺失）"
+    tf_unavailable.append("catalyst_scope")
+    tf_reasons["catalyst_scope"] = (
+        "催化级别需由模型结合消息面定性判定（macro_trend / industry_revolution / event_pulsed 等），数据层不得推断"
+    )
+    payload["timeframe_inputs"] = {
+        "layer": "Layer 1 resolve_rotation_timeframe",
+        "catalyst_scope": None,
+        "duration_days": duration_days,
+        "trend_ma20_slope": trend_ma20_slope,
+        "duration_days_basis": duration_basis,
+        "trend_ma20_slope_source": trend_ma20_slope_source if trend_ma20_slope else "unavailable",
+        "mainline_sector": mainline_name,
+        "unavailable": tf_unavailable,
+        "unavailable_reasons": tf_reasons,
+        "derivable_inputs_ready": duration_days is not None and trend_ma20_slope is not None,
+        "ready": duration_days is not None and trend_ma20_slope is not None,
+        "requires_model_input": ["catalyst_scope"],
+        "note": ("Layer 1 三项证据必填；数据层已推导出 duration_days 与 trend_ma20_slope，"
+                 "catalyst_scope 属定性输入，本数据包不伪造，需模型给出后再调用 resolve_rotation_timeframe"),
+    }
+
+    # Layer 2：assess_rotation_effectiveness(active_sectors_count, leader_turnover_share,
+    #                                       limit_up_clusters, market_amount_ratio)
+    active_sectors_count = fund_payload.get("active_sectors_count")
+    if isinstance(active_sectors_count, bool) or not isinstance(active_sectors_count, int):
+        active_sectors_count = None
+    leader_turnover_share = sei_values.get("sector_turnover_share")
+    if leader_turnover_share is None and leader_turnover is not None and market_amount and market_amount > 0:
+        leader_turnover_share = round(leader_turnover / market_amount * 100.0, 4)
+    limit_up_clusters = None
+    limit_up_clusters_basis = None
+    if mainline_name:
+        quality = quality_by_name.get(mainline_requested) or quality_by_name.get(mainline_name)
+        if _core_result_ready(quality) and isinstance(quality.get("sealed_count"), int):
+            limit_up_clusters = quality["sealed_count"]
+            limit_up_clusters_basis = "东财板块封板质量 sealed_count（板块涨停家数）"
+        elif fund_taxonomy == "eastmoney_industry" and ladder_total_limit_up is not None:
+            clusters = _limit_up_clusters_from_ladder(ladder_today, mainline_requested or mainline_name)
+            if clusters is not None:
+                limit_up_clusters = clusters
+                limit_up_clusters_basis = "连板天梯 industry_distribution 按 hybk 归属累加"
+    l2_unavailable: List[str] = []
+    l2_reasons: Dict[str, str] = {}
+    if active_sectors_count is None:
+        l2_unavailable.append("active_sectors_count")
+        l2_reasons["active_sectors_count"] = "资金流响应未提供 active_sectors_count（上游未返回板块涨跌幅全量分布）"
+    if leader_turnover_share is None:
+        l2_unavailable.append("leader_turnover_share")
+        l2_reasons["leader_turnover_share"] = "缺少主线板块当日成交额或当日两市成交额，无法计算占比"
+    if limit_up_clusters is None:
+        l2_unavailable.append("limit_up_clusters")
+        l2_reasons["limit_up_clusters"] = (
+            f"资金流口径为 {fund_taxonomy}，与东财封板质量 hybk 体系不一致，已跳过跨口径取数"
+            if fund_taxonomy not in {"eastmoney_industry"}
+            else "主线板块封板质量与连板天梯 industry_distribution 均未给出可核验的板块涨停家数"
+        )
+    if market_amount_ratio is None:
+        l2_unavailable.append("market_amount_ratio")
+        l2_reasons["market_amount_ratio"] = "需当日与前一交易日两市成交额（两日 market_sentiment 均为 ok 才可用）"
+    payload["rotation_effectiveness_inputs"] = {
+        "layer": "Layer 2 assess_rotation_effectiveness",
+        "active_sectors_count": active_sectors_count,
+        "active_sectors_definition": fund_payload.get("active_sectors_definition"),
+        "leader_turnover_share": leader_turnover_share,
+        "limit_up_clusters": limit_up_clusters,
+        "limit_up_clusters_basis": limit_up_clusters_basis,
+        "market_amount_ratio": market_amount_ratio,
+        "market_total_amount_billion": market_amount,
+        "prev_market_total_amount_billion": prev_market_amount,
+        "mainline_sector": mainline_name,
+        "unavailable": l2_unavailable,
+        "unavailable_reasons": l2_reasons,
+        "ready": not l2_unavailable,
+        "note": "Layer 2 四项输入缺一即不可评估；不得为缺失项填乐观默认值",
+    }
+
+    # Layer 3：calculate_leader_core_divergence(core_trend, core_net_flow, leader_state,
+    #                                          leader_height, inner_up_ratio)
+    core_trend = _core_trend_label(mainline_sector) if mainline_sector else None
+    core_net_flow = _net_flow_for_sector(fund_payload, [n for n in (mainline_name, mainline_requested) if n])
+    leading_stock_text = mainline_sector.get("leading_stock") if mainline_sector else None
+    if not leading_stock_text and leader_entries:
+        leading_stock_text = leader_entries[0].get("leading_stock")
+    leader_code = _extract_six_digit_code(leading_stock_text)
+    leader_state = None
+    leader_height = None
+    leader_state_basis = None
+    if leader_code and _core_result_ready(ladder_today):
+        if leader_code in today_ladder_heights:
+            leader_state = "limit_up"
+            leader_height = today_ladder_heights[leader_code]
+            leader_state_basis = "今日连板天梯命中（涨停）"
+        elif leader_code in prev_ladder_heights:
+            leader_state = "failed"
+            leader_height = 0
+            leader_state_basis = "昨日连板天梯命中、今日未涨停（断板）"
+        else:
+            leader_state = "neutral"
+            leader_height = 0
+            leader_state_basis = "今日连板天梯未包含该股（非涨停）；缺少个股跌停/核按钮明细，按中性处理"
+    l3_unavailable: List[str] = []
+    l3_reasons: Dict[str, str] = {}
+    if core_trend is None:
+        l3_unavailable.append("core_trend")
+        l3_reasons["core_trend"] = "主线板块 K 线缺失或 ma20 不可得，无法判定 close 与 ma5/ma20 相对位置"
+    if core_net_flow is None:
+        l3_unavailable.append("core_net_flow")
+        l3_reasons["core_net_flow"] = "资金流响应未提供主线板块主力净流入（如命中新浪兜底或名称未出现在榜单）"
+    if leader_state is None:
+        l3_unavailable.append("leader_state")
+        l3_reasons["leader_state"] = "缺少主线板块领涨股代码，或今日连板天梯不可用，无法判定龙头状态"
+    if leader_height is None:
+        l3_unavailable.append("leader_height")
+        l3_reasons["leader_height"] = "领涨股未出现在今日连板天梯，无法取得连板高度"
+    l3_unavailable.append("inner_up_ratio")
+    l3_reasons["inner_up_ratio"] = (
+        "需主线板块成分股当日涨跌家数；全市场快照不含板块归属，公开网关未提供批量成分映射，"
+        "不得用全市场红盘率或板块涨跌幅替代"
+    )
+    payload["leader_core_inputs"] = {
+        "layer": "Layer 3 calculate_leader_core_divergence",
+        "core_trend": core_trend,
+        "core_trend_basis": "主线板块 K 线 latest_close 与 ma5/ma20：跌破 ma20=break_ma20；跌破 ma5=break_ma5；均线上方且 ma5>=ma20=above_ma5；均线上方但 ma5<ma20=mixed",
+        "core_net_flow": core_net_flow,
+        "leader_state": leader_state,
+        "leader_state_basis": leader_state_basis,
+        "leader_height": leader_height,
+        "inner_up_ratio": None,
+        "mainline_sector": mainline_name,
+        "leading_stock": leading_stock_text,
+        "leader_code": leader_code,
+        "unavailable": l3_unavailable,
+        "unavailable_reasons": l3_reasons,
+        "ready": not l3_unavailable,
+        "note": "Layer 3 五项证据全为必填；缺 inner_up_ratio 时函数返回 N/A，不得用代理指标补齐后输出背离结论",
+    }
+
+    # Layer 4a：calculate_rotation_migration(daily_rankings, top_n) 的逐日排名序列
+    migration_dates = [normalize_date(day.get("date")) for day in sh_days if isinstance(day, dict)]
+    migration_dates = [d for d in migration_dates if d][-days:]
+    if not migration_dates and anchor:
+        migration_dates = [anchor]
+    remote_rank_map: Dict[str, Dict[str, float]] = {}
+    for entry in flow_entries:
+        name = str(entry.get("name") or "")
+        if not name:
+            continue
+        for row in entry.get("history") or []:
+            if not isinstance(row, dict):
+                continue
+            date_str = normalize_date(row.get("date"))
+            amount = safe_float(row.get("main_net_inflow_billion"), None)
+            if date_str and amount is not None:
+                remote_rank_map.setdefault(date_str, {})[name] = amount
+    local_rankings = fund_payload.get("local_snapshot_rankings")
+    if not isinstance(local_rankings, dict):
+        local_rankings = {}
+    daily_rankings: List[Optional[List[str]]] = []
+    rank_source_by_date: Dict[str, str] = {}
+    for date_str in migration_dates:
+        ranking: Optional[List[str]] = None
+        source = None
+        if remote_rank_map.get(date_str):
+            ranking = [
+                name for name, _ in sorted(
+                    remote_rank_map[date_str].items(), key=lambda item: (-item[1], item[0])
+                )
+            ]
+            source = "remote_history"
+        elif isinstance(local_rankings.get(date_str), list) and local_rankings.get(date_str):
+            ranking = [str(name) for name in local_rankings[date_str]]
+            source = "local_snapshot_cache"
+        daily_rankings.append(ranking)
+        rank_source_by_date[date_str] = source or "unavailable"
+    migration_observed = sum(1 for ranking in daily_rankings if ranking)
+    payload["migration_rankings"] = {
+        "layer": "Layer 4 calculate_rotation_migration",
+        "as_of": anchor,
+        "taxonomy": fund_taxonomy,
+        "dates": migration_dates,
+        "daily_rankings": daily_rankings,
+        "days_observed": migration_observed,
+        "min_days_required": 3,
+        "rank_source_by_date": rank_source_by_date,
+        "ranking_basis": (
+            "逐日主力净流入降序；远程历史仅覆盖流入/流出榜样本板块（≤24），"
+            "本地快照覆盖全量行业榜前 12；缺失日保持 null，不插值不补零"
+        ),
+        "ready": migration_observed >= 3,
+        "note": "daily_rankings 可直接传给 calculate_rotation_migration(daily_rankings=...)；观测不足 3 日时函数返回 N/A",
+    }
+
+    # Layer 4b：calculate_rotation_state(core_share, positive_days, limit_up_count,
+    #                                   defensive_flow, high_level_selloff, low_position_inflow)
+    core_share = sei_values.get("sector_turnover_share")
+    if core_share is None:
+        core_share = leader_turnover_share
+    positive_days = None
+    if mainline_sector:
+        candidate_positive = mainline_sector.get("consecutive_up_days")
+        if isinstance(candidate_positive, int) and not isinstance(candidate_positive, bool) and candidate_positive >= 0:
+            positive_days = candidate_positive
+    limit_up_count = ladder_total_limit_up
+    if limit_up_count is None and _core_result_ready(market_sentiment):
+        zt_count = market_sentiment.get("zt_count")
+        if isinstance(zt_count, int) and not isinstance(zt_count, bool):
+            limit_up_count = zt_count
+    defensive_flow = fund_payload.get("defensive_flow")
+    if not isinstance(defensive_flow, bool):
+        defensive_flow = None
+    high_level_selloff = None
+    low_position_inflow = None
+    low_position_inflow_is_proxy = None
+    if low_position_spillover is not None:
+        low_position_inflow = bool(low_position_spillover >= 0.5)
+        low_position_inflow_is_proxy = True
+    l4b_unavailable: List[str] = []
+    l4b_reasons: Dict[str, str] = {}
+    if core_share is None:
+        l4b_unavailable.append("core_share")
+        l4b_reasons["core_share"] = "缺少主线板块当日成交额或两市成交额，无法计算核心成交占比"
+    if positive_days is None:
+        l4b_unavailable.append("positive_days")
+        l4b_reasons["positive_days"] = "主线板块 K 线未提供 consecutive_up_days（OHLCV 不足）"
+    if limit_up_count is None:
+        l4b_unavailable.append("limit_up_count")
+        l4b_reasons["limit_up_count"] = "连板天梯与市场情绪的涨停家数均不可得"
+    if defensive_flow is None:
+        l4b_unavailable.append("defensive_flow")
+        l4b_reasons["defensive_flow"] = "资金流响应未提供防御板块（银行/电力/煤炭/白酒等）净流入汇总或当前为新浪兜底"
+    l4b_unavailable.append("high_level_selloff")
+    l4b_reasons["high_level_selloff"] = (
+        "需高位连板股当日涨跌明细（核按钮/跌停家数），天梯仅覆盖涨停股；不得用炸板率或断板率替代"
+    )
+    if low_position_inflow is None:
+        l4b_unavailable.append("low_position_inflow")
+        l4b_reasons["low_position_inflow"] = "全市场快照未给出可用的低位扩散比率，无法判断资金是否转向低位"
+    payload["rotation_state_inputs"] = {
+        "layer": "Layer 4 calculate_rotation_state",
+        "core_share": core_share,
+        "positive_days": positive_days,
+        "limit_up_count": limit_up_count,
+        "defensive_flow": defensive_flow,
+        "defensive_net_inflow_billion": fund_payload.get("defensive_net_inflow_billion"),
+        "high_level_selloff": high_level_selloff,
+        "low_position_inflow": low_position_inflow,
+        "low_position_inflow_is_proxy": low_position_inflow_is_proxy,
+        "low_position_spillover": low_position_spillover,
+        "proxy_evidence": {
+            "big_face_count": full_snapshot_res.get("big_face_count") if full_snapshot_ready else None,
+            "limit_down_count": market_sentiment.get("dt_count") if _core_result_ready(market_sentiment) else None,
+            "promotion_pct": promotion_value,
+            "ladder_max_height_today": ladder_today.get("max_height") if _core_result_ready(ladder_today) else None,
+            "ladder_max_height_prev": ladder_prev.get("max_height") if _core_result_ready(ladder_prev) else None,
+        },
+        "unavailable": l4b_unavailable,
+        "unavailable_reasons": l4b_reasons,
+        "sufficient_for_rules": high_level_selloff is not None or (
+            core_share is not None and positive_days is not None
+        ),
+        "note": ("low_position_inflow 由 low_position_spillover>=0.5 代理（仅补充 state_2 证据状态）；"
+                 "high_level_selloff 缺失时无法判定 state_2/3/4，仅当 core_share>=8 且 positive_days>=3 时可判 state_1"),
+    }
 
     # 覆盖率审计：日权重覆盖 + 分块覆盖 + 主线块覆盖 + 量化评分门槛
     planned_sections = ("sector_fund_flows", "index_trend", "breadth_trend", "dominant_sectors_kline")
@@ -4698,9 +6076,18 @@ def fetch_rotation_context(
     breadth_days = len((payload.get("breadth_trend") or {}).get("days_window") or [])
     fund_days = 0
     if "sector_fund_flows" in payload:
-        fund_days = 1
-        if not payload["sector_fund_flows"].get("history_unavailable"):
-            fund_days = int(payload["sector_fund_flows"].get("history_days") or 1)
+        fund_cov = payload["sector_fund_flows"]
+        observed_dates = [
+            normalize_date(day) for day in (fund_cov.get("observed_dates") or [])
+            if normalize_date(day)
+        ]
+        if observed_dates:
+            # 本地按日快照补齐后按真实观测到的交易日数计（同日历去重）
+            fund_days = min(len(set(observed_dates)), days)
+        elif not fund_cov.get("history_unavailable"):
+            fund_days = min(int(fund_cov.get("history_days") or 1), days)
+        else:
+            fund_days = 1
     observed_candidates = [count for count in (index_days, breadth_days, fund_days) if count > 0]
     days_observed = min(observed_candidates) if observed_candidates else 0
     weights = _rotation_weights(days)
@@ -4766,6 +6153,12 @@ def fetch_rotation_context(
     def _fund_date(res: Any) -> Optional[str]:
         if not isinstance(res, dict):
             return None
+        observed = [
+            normalize_date(day) for day in (res.get("observed_dates") or [])
+            if normalize_date(day)
+        ]
+        if observed:
+            return max(observed)
         if res.get("date"):
             return normalize_date(res.get("date"))
         dates = []
@@ -5120,7 +6513,7 @@ def fetch_stock_diagnostic_context(
 # -----------------------------------------------------------------------------
 SERVER_INFO = {
     "name": "marketgraph-data",
-    "version": "2.5.5",
+    "version": "2.6.0",
 }
 
 def _dispatch_tool_call(name: str, arguments: Dict[str, Any]) -> Dict[str, Any]:

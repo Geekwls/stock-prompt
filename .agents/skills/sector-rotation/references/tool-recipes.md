@@ -4,13 +4,15 @@
 
 1. **优先调用 MCP `get_rotation_context`**：
    - 入参：`{"days": 5, "sector_count": 10}`（`days` 取 2–10，`sector_count` 取 5–30）
-   - 返回标准结构（payload 固定 5 个区块）：
-     * `sector_fund_flows`：行业主力净流入/净流出与涨幅榜（东财行业口径，含 `top_inflow_sectors` / `top_outflow_sectors`）；
-     * `index_trend`：核心宽基指数（沪指、创业板指、中证全指）走势对比；
+   - 返回标准结构（信封含 4 个核心区块 + 3 个 SEI 区块 + 5 个四层输入区块）：
+     * `sector_fund_flows`：行业主力净流入/净流出与涨幅榜（东财行业口径优先，东财不可用时同花顺兜底并显式 `sector_taxonomy` / `partial`），含 `top_inflow_sectors` / `top_outflow_sectors`；
+     * `index_trend`：核心宽基指数（沪指、创业板指、中证全指）走势对比及 `ma20_slope`；
      * `breadth_trend`：市场广度 / 红盘率序列；
-     * `dominant_sectors_kline`：净流入前列主线板块逐板块的 5/20/60 日区间涨幅、均线排列（`ma_alignment`）与成交额；
+     * `dominant_sectors_kline`：净流入前列主线板块逐板块的 5/20/60 日区间涨幅、均线排列（`ma_alignment`）、成交额与派生指标（`new_high_shrink_days` / `consecutive_up_days` / `above_ma20_days` 等），附 `taxonomy_validation` 校验资金流与 K 线同口径；
+     * `sei_inputs` / `sei_inputs_source`：SEI 六项原始指标与来源明细（缩量创新高由主线板块 K 线 OHLCV 推导、低位扩散由全市场快照推导，缺口列入 `unavailable`）；
+     * `timeframe_inputs`（Layer 1）、`rotation_effectiveness_inputs`（Layer 2）、`leader_core_inputs`（Layer 3）、`migration_rankings` 与 `rotation_state_inputs`（Layer 4）：可推导项已填值并标注来源，公开源不可得项（`catalyst_scope` / `inner_up_ratio` / `high_level_selloff` / `break_rate` 跨口径等）显式列入 `unavailable`；
      * `coverage_audit`：计划权重（T-4 至 T，近期不低于远期）、`days_observed` / `weighted_coverage_pct`（按实际覆盖天数加权，缺失日按未覆盖计）、分块覆盖、`mainline_coverage_pct`、`intraday_incomplete` 与量化分门槛判定（`score_gate`）。
-   - 降级规则：未注册 MCP 时，按定向模版检索 5 日成交、行业资金流与连板复盘；覆盖天数 <3 日或有效权重 <70% 时禁用 5 日量化分。资金流 `partial`（同花顺兜底）保留用于定性分析，但只按 1 日历史计入覆盖率。
+   - 降级规则：未注册 MCP 时，按定向模版检索 5 日成交、行业资金流与连板复盘；覆盖天数 <3 日或有效权重 <70% 时禁用 5 日量化分。资金流 `partial`（同花顺兜底）保留用于定性分析，历史覆盖天数按 `history_days_observed` / `observed_dates` 实际观测天数计入（本地按日同口径快照可补齐历史；跨口径快照不合并）。
    - **量化分门槛**：`coverage_audit.score_gate == "enabled"` 才允许输出 5 日精确量化分；要求 `days_observed >= min(3, days)`、`weighted_coverage_pct >= 70%`、主线块覆盖率 ≥50%，且 `intraday_incomplete == false`。盘中调用或主线块覆盖不足时强制 `disabled_qualitative_only`。
 
 2. **席位与产业链深度补数**：
@@ -30,7 +32,7 @@
 | **电风扇无效轮动过滤器** | `python scripts/calculate.py assess_rotation_effectiveness --json '{"active_sectors_count": 5, "leader_turnover_share": 4.5, "limit_up_clusters": 1, "market_amount_ratio": 0.95}'` | `active_sectors_count`, `leader_turnover_share`, `limit_up_clusters`, `market_amount_ratio`（**四者均必填**，缺任一即返回 `N/A` / `unavailable`，不再有乐观默认值） |
 | **中军与龙头背离审计** | `python scripts/calculate.py calculate_leader_core_divergence --json '{"core_trend": "break_ma20", "core_net_flow": -15.0, "leader_state": "limit_up", "leader_height": 4, "inner_up_ratio": 30.0}'` | `core_trend`, `core_net_flow`, `leader_state`, `leader_height`, `inner_up_ratio` **五项必填**，缺任一或未知枚举即 `N/A` |
 | **多周期时间尺度识别** | `python scripts/calculate.py resolve_rotation_timeframe --json '{"catalyst_scope": "macro_trend", "duration_days": 25, "trend_ma20_slope": "up"}'` | `catalyst_scope`, `duration_days`, `trend_ma20_slope` **三项必填**；`trend_ma20_slope` 仅接受 up/flat/down |
-| **SEI 输入供给（先看这里）** | `python scripts/calculate.py calculate_sei_inputs --json '{"dominant_sectors": [{"name": "半导体", "recent_5d_return": "+6.20%"}], "sector_flows": [{"name": "半导体", "net_inflow_billion": "+12.00 亿"}], "promotion": 22.64, "sector_break_rates": ["25.0%", "40.0%"], "leader_turnover_yi": 480.0, "market_total_amount_yi": 15000.0}'` | 通常直接读证据包 `sei_inputs`；确定性推导 `divergence_ratio` / `relay_failed_ratio` / `break_rate` / `sector_turnover_share`（需板块当日成交额与两市成交额同为当日口径），`new_high_shrink_days` / `low_position_spillover` 保持 `null` 并说明；输出 `derivable_points`（如 70/100）、`sei_computable` 与 `degradation` |
+| **SEI 输入供给（先看这里）** | `python scripts/calculate.py calculate_sei_inputs --json '{"dominant_sectors": [{"name": "半导体", "recent_5d_return": "+6.20%"}], "sector_flows": [{"name": "半导体", "net_inflow_billion": "+12.00 亿"}], "promotion": 22.64, "sector_break_rates": ["25.0%", "40.0%"], "leader_turnover_yi": 480.0, "market_total_amount_yi": 15000.0, "new_high_shrink_days": 1, "low_position_spillover": 0.35}'` | 通常直接读证据包 `sei_inputs`；确定性推导 `divergence_ratio` / `relay_failed_ratio` / `break_rate` / `sector_turnover_share`（需板块当日成交额与两市成交额同为当日口径），并接受 `new_high_shrink_days`（主线板块 K 线逐日 OHLCV）与 `low_position_spillover`（全市场快照）；缺口按实际缺失写入 `unavailable_reasons`（如同一口径切换导致 `break_rate` 不可得）；输出 `derivable_points`（六项齐全 100/100，同花顺兜底常见 75/100）、`sei_computable` 与 `degradation` |
 | **主线衰竭指数 (SEI 客观自动推导)** | `python scripts/calculate.py calculate_sector_exhaustion --json '{"new_high_shrink_days": 2, "divergence_ratio": 0.5, "relay_failed_ratio": 0.4, "break_rate": 0.2, "sector_turnover_share": 12, "low_position_spillover": 0.2, "auto_derive": true}'` | 缩量天数、背离比率、断板率、炸板率、成交占比、低位扩散比率 **六项齐全**才推导；缺任一即 `N/A`（不得把缺失项当 0），输出 `components` 三项子分与 `calibration_status=uncalibrated` |
 | **SEI 与生命周期一致性映射** | `python scripts/calculate.py map_exhaustion_to_lifecycle --json '{"sei": 55, "lifecycle_state": "高位分歧"}'` | `sei`（0–100）与/或 `lifecycle_state`；半开区间 `(0,30]/(30,60]/(60,80]/(80,100]`（首档含 0），`allowed_lifecycles` 为规范状态；生命周期先经 `normalize_lifecycle_state`（`高位分歧`→`分歧`、`衰竭期`→`退潮`），未知枚举返回 `unavailable` / `N/A`；同时传入时输出 `consistent` 校验与 `conflict_note` |
 | **轮动状态机 (State 1–4)** | `python scripts/calculate.py calculate_rotation_state --json '{"high_level_selloff": true, "low_position_inflow": true, "defensive_flow": false}'` | `core_share`, `positive_days`, `limit_up_count`, `defensive_flow`, `high_level_selloff`, 可选 `low_position_inflow`；state_2 且 `defensive_flow` 缺省时返回 `partial`（无法区分 state_2/state_3），State 2 输出 `high_to_low_status`（confirmed/failed/unverified） |

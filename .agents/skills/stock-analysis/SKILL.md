@@ -85,6 +85,8 @@ description: >-
 
 ## 五、实战报告输出模版与术语白话化
 
+> 行文按公共契约《报告写法》执行：用日常中文、先结论后依据，小标题直接写内容；不要照抄本文件里的口号式标题、emoji 或夸张词。
+
 输出严格按以下结构组织（缺失项标 `N/A`）：
 1. **首屏摘要卡（必须置顶）**：固定输出 `summary`、**时间基准（日期 + 星期 + 目标交易日，由 `trading_calendar.py` 生成）**、三轴结论、覆盖率、数据状态、最大风险与可继续操作按钮（`next_actions`：“查看专属证据”“查看执行预案”“生成长图”）。先让用户看懂结论，再展开详情。
    同时输出机器可读 `summary_card`：`summary`、`time_basis`、`logic_health`、`structure_position`、`confidence`、`coverage`、`data_status`、`risk_flags`、`next_actions`。

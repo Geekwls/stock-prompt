@@ -143,6 +143,17 @@ class DailyReviewPipelineTest(unittest.TestCase):
         self.assertEqual(weak["value"]["continuity_verdict"], "weakened_or_falsified")
         self.assertEqual(weak["value"]["lifecycle_stage"], "衰退")
 
+    def test_pipeline_surfaces_missing_quality_and_opportunity(self):
+        """封板质量不可用时，顶层 missing/status 必须暴露机会分缺失而非 complete。"""
+        ctx = self._sample_context()
+        ctx["payload"]["mainline_limit_quality_status"] = "unavailable"
+        ctx["payload"].pop("mainline_limit_quality", None)
+        res = calculate_daily_review_pipeline(context=ctx, market_regime="S3")
+        self.assertEqual(res["status"], "partial")
+        self.assertIn("mainline_limit_quality", res["missing"])
+        self.assertIn("opportunity_score", res["missing"])
+        self.assertIsNone(res["value"]["summary"]["opportunity_score"])
+
     def test_pipeline_runs_capacity_and_previous_mainline_evolution(self):
         ctx = self._sample_context()
         ctx["payload"]["sentiment"]["total_turnover_billion"] = 18000.0

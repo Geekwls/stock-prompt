@@ -2193,5 +2193,13 @@ def calculate_daily_review_pipeline(
         missing.append("sentiment_total")
     if market_regime is None:
         missing.append("market_regime")
+    if qual_status != "ok":
+        missing.append("mainline_limit_quality")
+    if continuity_res.get("usable_for_opportunity") is False:
+        missing.append("capital_continuity")
+    opportunity_value = opportunity_res.get("value")
+    if not isinstance(opportunity_value, (int, float)) or isinstance(opportunity_value, bool):
+        missing.append("opportunity_score")
+    missing = list(dict.fromkeys(missing))
     status = "partial" if missing else "complete"
     return result(value, "daily-review-pipeline-v2", input_snapshot_id, missing, status)

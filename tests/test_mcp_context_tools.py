@@ -312,6 +312,78 @@ class MCPContextToolsTest(unittest.TestCase):
         self.assertEqual(coverage["usable_sectors"], ["半导体"])
         self.assertEqual(coverage["failed_sectors"][0]["sector"], "农业种植")
 
+    def test_close_review_candidate_snapshots_include_gainers_and_lhb(self):
+        """候选快照必须覆盖涨幅榜 leader 字段与龙虎榜净买前 3，不能被高标截断。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
+        fund = dict(mock_fund)
+        fund["top_gainer_sectors"] = [{"rank": 1, "name": "农业种植", "leader": "凯撒旅业(000796)"}]
+        fund["top_inflow_sectors"] = [{"rank": 1, "name": "半导体", "leading_stock": "交通银行(601328)"}]
+        ladder = dict(mock_ladder, ladder_distribution=[
+            {"height": "4 连板", "count": 1, "leaders": ["国光电器(002045)"]},
+            {"height": "1 连板", "count": 15, "leaders": ["海汽集团(603069)"]},
+        ])
+        lhb = dict(mock_lhb, top_net_buy_stocks=[
+            {"code": "002119", "name": "康强电子"},
+            {"code": "002642", "name": "荣联科技"},
+            {"code": "002017", "name": "东信和平"},
+        ])
+
+        def fake_quotes(symbols):
+            return {
+                c: {
+                    "code": c, "name": f"股{c}", "price": 10.0, "change_pct": 5.0,
+                    "turnover_billion": 1.0, "turnover_rate": "2%",
+                    "float_market_cap_billion": 50.0, "is_capacity_core": False,
+                    "core_role_tag": "常规标的", "date": "2026-09-10",
+                }
+                for c in symbols
+            }
+
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=ladder), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=lhb), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline), \
+             patch.object(SERVER, "fetch_batch_quotes", side_effect=fake_quotes), \
+             patch.object(SERVER, "fetch_stock_kline", return_value={
+                 "moving_averages": {"ma5": 9.0, "ma10": 8.5, "ma20": 8.0},
+                 "recent_5d_return": "+3.0%",
+             }):
+            res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
+
+        snapshots = res["payload"].get("candidate_snapshots") or []
+        codes = [item["code"] for item in snapshots]
+        self.assertIn("000796", codes)
+        self.assertIn("601328", codes)
+        self.assertIn("002045", codes)
+        self.assertIn("002119", codes)
+        self.assertIn("002642", codes)
+        self.assertIn("002017", codes)
+
+    def test_close_review_no_date_rejects_stale_longhubang(self):
+        """省略 date_str 时也必须按最新数据锚点剔除过期龙虎榜。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
+        stale_lhb = dict(mock_lhb, date="2015-07-07")
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=stale_lhb), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=mock_quality), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
+            res = SERVER.fetch_close_review_context(top_sectors_count=3)
+
+        self.assertNotIn("longhubang", res["payload"])
+        self.assertIn("longhubang(date_mismatch:2015-07-07)", res["missing"])
+        self.assertTrue(any("最新数据锚点" in item for item in res["conflicts"]))
+        self.assertEqual(res["date_consistency"]["blocks"]["longhubang"], "2015-07-07")
+
     def test_close_review_context_blocks_cross_date_stitching(self):
         """请求历史日期时，日期不一致或无法核验的子块必须按缺失处理。"""
         mocks = self._close_review_mocks()

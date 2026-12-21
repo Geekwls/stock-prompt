@@ -5,20 +5,20 @@
 ### 盘中快照（交易日 09:30–15:00）
 
 - 分别调用 `get_index_kline`、`get_market_breadth`、`get_market_sentiment`、`get_sector_fund_flow`，必要时用 `get_stock_quote` 核验异动标的。
-- 所有结论以当前 `as_of` 为截止点，`status=partial`；调用 `filter_intraday_impulse` 识别 10:00 分水岭真伪脉冲；不写 `result` / `record-daily` 收盘台账。
+- 所有结论以当前 `as_of` 为截止点，`status=partial`；调用 `filter_intraday_impulse` 识别 10:00 分水岭真伪脉冲；`is_above_vwap` / `turnover_increasing` 只能取板块龙头股 `get_stock_timeline` 作为代理并标注代理口径，无数据时保持缺失；不写 `result` / `record-daily` 收盘台账。
 - 收盘作战池写入 `next_day_watchlist`；次日由 `reconcile_watchlist_triggers` 按触发器和观测证据核销，不将自然语言建议当作已执行状态；`reconciled_phase` 记录终态核销阶段（`auction` / `close_review`），另一阶段只读继承。
 
 ### 收盘事实（15:00 后）
 
 1. **优先调用 MCP `get_close_review_context`**：
-   - 入参：`{"date_str": "YYYYMMDD", "top_sectors_count": 5}`（复盘最近已收盘交易日时可省略 `date_str`）；
+   - 入参：`{"date_str": "YYYYMMDD", "top_sectors_count": 5}`（收盘复盘默认显式传最近已收盘交易日的 `date_str`，避免网关返回过期子块）；
    - 返回标准结构：`indices`（收盘、涨跌幅与 **OHLC**，窗口 `count=25`，含 `atr14` / `ma5` / `ma20` 与真实 20 日高低）、`sentiment`（两市量能与真实炸板率，并附 `extreme_loss_inputs`）、`breadth`（精确红盘率分布与中位数）、`top_fund_flow_sectors` / `top_gainer_sectors` / `top_outflow_sectors`、`limit_up_ladder`、`longhubang`、`mainline_limit_quality`（取样口径见 `mainline_limit_quality_basis`）、`mainline_sector_kline` / `capital_continuity_inputs`；
-   - **partial 资金流**：东财抖动走同花顺兜底时 `sector_fund_flow_status=partial`，榜单仍保留用于定性分析，但不得作为精确评分输入；`sector_taxonomy` 会显式标注口径；
+   - **资金流口径门禁**：只有 `data_status=ok` 且 `sector_taxonomy=eastmoney_industry` 才可作为精确评分输入；东财抖动走同花顺兜底时可能返回 `sector_fund_flow_status=ok` 但 `sector_taxonomy=ths_industry`，榜单仅保留用于定性分析，严禁精确评分或与东财封板质量跨口径拼接；
    - **封板质量门禁**：`mainline_limit_quality_status=ok` 且 `seal_quality_q` 非空才可用于机会分；`mainline_limit_quality_partial` / `mainline_limit_quality_no_q` 只作审计；`mainline_limit_quality_coverage` 披露采样/可用/失败；
    - 派生确定性块：`index_candle_audit.SHCI`（假阳线与日内回落幅度）、`divergence_inputs`（撕裂指数全部入参）与 `sentiment_raw_inputs`（情绪五项分原始指标 + `subscores` + `scored_weight`），直接透传纯函数，不要重新心算；
-   - `sentiment_raw_inputs` 中 `volume_dev` / `promotion` 为确定性推导（附 `provenance` 与失败日期），`premium` 在最新交易日由昨日涨停池批量行情相对基准超额推导（可达 100% 权重；历史日期或批量不可得时为 `null`），四项可得时权重 80% 亦可越过 70% 门禁；`calculate_market_sentiment_score` 按可得权重归一化并返回 `normalized_from_weight`（如 `0.80`）。
-   - `candidate_snapshots`：自动汇总高标、主线领涨与龙虎榜前 3 的现价、成交额、5/10/20 日均线与容量中军标签，供作战池直接引用。
-   - **日期一致性门禁**：`date_str` 只对情绪 / 天梯 / 龙虎榜 / 板块封板质量生效；指数、广度、资金流网关无历史日期参数。请求日期与子块真实日期不一致或无法核验时，该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`。复盘更早历史日期时二八撕裂与资金延续审计不可执行，必须降级为定性结论。
+   - `sentiment_raw_inputs` 中 `volume_dev` / `promotion` 为确定性推导（附 `provenance` 与失败日期），`premium` 在最新交易日由昨日涨停池批量行情相对基准超额推导（历史日期或批量不可得时为 `null`）；五项权重为 25/20/20/20/15，`calculate_market_sentiment_score` 按可得权重归一化并返回 `normalized_from_weight` 与 `scored_weight`（如缺 `premium` 为 0.80，仅缺 `volume_dev` 为 0.85），有效权重 `<70%` 返回 `N/A`。
+   - `candidate_snapshots`：自动汇总高标、主线领涨（涨幅榜与净流入榜龙头）与龙虎榜净买前 3 的现价、成交额、5/10/20 日均线与容量中军标签（去重后最多 12 只），供作战池直接引用。
+   - **日期一致性门禁**：`date_str` 对情绪 / 天梯 / 龙虎榜 / 板块封板质量生效；指数、广度、资金流网关无历史日期参数。请求日期与子块真实日期不一致或无法核验时，该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`；省略 `date_str` 时也会以数据锚点日期校验并剔除过期子块。复盘更早历史日期时二八撕裂与资金延续审计不可执行，必须降级为定性结论。
 2. **多日资金延续性核验**：
    - 优先消费 `capital_continuity_inputs`：`amount_ratio` 取 `mainline_sector_kline.amount_ratio_1d`，`break_rate` 取板块炸板率，`trigger_count` 取 `touched_count`；**不得用净流入占比冒充成交额比**；
    - 需要跨日核验时调用 MCP `get_sector_fund_flow(count=10, days=2)`；`days>1` 时任一板块历史失败即整体 `data_status=partial`，按公共契约不得参与精确计算，此时退化为 `days=1` 的定性描述，或直接标注资金延续不可用；
@@ -81,7 +81,7 @@ python scripts/stock_prompt.py eval result --date YYYY-MM-DD --z-atr 0.22 \
     --top-sectors 农业种植,半导体,城市更新 --close 3940.55 --high 3955.0 --low 3930.0 --top1-sector-change 3.8 \
     --coverage 85% --coverage-band high --data-status ok --as-of "YYYY-MM-DD 15:00 +08:00"
 
-# 记录每日情绪与主线状态（自动双写 daily_score Artifact）
+# 记录每日情绪与主线状态（自动双写 daily_score Artifact；--normalized-from-weight 传函数实际返回值，五项齐全传 1.0）
 python scripts/stock_prompt.py eval record-daily --date YYYY-MM-DD \
     --sentiment-total 33.55 --normalized-from-weight 0.80 --capital-continuity 70 --opportunity 41 \
     --mainline-sector 农业种植 --mainline-state 分歧 --market-divergence-type extreme_polarization \

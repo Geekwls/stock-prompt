@@ -25,6 +25,30 @@ class DailyReviewTacticsTest(unittest.TestCase):
         self.assertEqual(res["value"]["score_penalty"], 20.0)
         self.assertIn("权重掩护出货警示", res["value"]["tactical_guidance"])
 
+    def test_market_divergence_requires_0_2_index_gate(self):
+        """指数涨幅未达 0.2% 时，即使红盘率与中位数极弱也只判中性，不得误扣 20 分。"""
+        below_gate = calculate_market_divergence_index(
+            index_pct=0.1,
+            breadth_ratio=28.52,
+            median_pct=-0.66,
+            fake_positive_trap=False,
+            intraday_pullback_pct=0.5946,
+        )
+        self.assertEqual(below_gate["value"]["divergence_type"], "neutral")
+        self.assertEqual(below_gate["value"]["score_penalty"], 0.0)
+        self.assertFalse(below_gate["value"]["cap_applied"])
+
+        at_gate = calculate_market_divergence_index(
+            index_pct=0.2,
+            breadth_ratio=28.52,
+            median_pct=-0.66,
+            fake_positive_trap=False,
+            intraday_pullback_pct=0.5946,
+        )
+        self.assertEqual(at_gate["value"]["divergence_type"], "extreme_polarization")
+        self.assertEqual(at_gate["value"]["score_penalty"], 20.0)
+        self.assertTrue(at_gate["value"]["cap_applied"])
+
     def test_market_divergence_healthy_rise(self):
         # 指数收红，红盘率 70%，中位数 +1.2% -> 健康普涨
         res = calculate_market_divergence_index(

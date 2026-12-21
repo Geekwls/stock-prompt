@@ -4849,7 +4849,8 @@ def fetch_close_review_context(
 
     日期一致性门禁：`date_str` 只对情绪/天梯/龙虎榜/板块封板质量生效；指数、广度与资金流网关
     没有历史日期参数，永远返回「最新交易日」。因此请求日期与子块真实日期不一致（或无法核验）时，
-    该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`，绝不跨日拼接。
+    该子块按**缺失**处理并写入 `missing` / `conflicts` / `date_consistency`，绝不跨日拼接；
+    省略 `date_str` 时同样会以最新数据锚点日期校验并剔除过期子块。
     """
     requested = normalize_date_str(date_str) if date_str else None
     if date_str and not requested:
@@ -4874,8 +4875,16 @@ def fetch_close_review_context(
     latest_session_date: Optional[str] = None
 
     def _accept(block: str, actual_date: Optional[str], *, latest_snapshot: bool = False) -> bool:
-        """日期一致性门禁：请求日期与子块真实日期不一致或无法核验时按缺失处理。"""
+        """日期一致性门禁：请求日期（或省略时以最新数据锚点日期）与子块真实日期不一致时按缺失处理。"""
         if requested is None:
+            anchor = latest_session_date or data_date
+            if actual_date and anchor and actual_date != anchor:
+                missing.append(f"{block}(date_mismatch:{actual_date})")
+                conflicts.append(
+                    f"{block} 数据日期 {actual_date} 与最新数据锚点 {anchor} 不一致，已按缺失处理；禁止跨日拼接"
+                )
+                date_consistency["blocks"][block] = actual_date
+                return False
             date_consistency["blocks"][block] = actual_date or "unverified"
             return True
         if actual_date is None:
@@ -5326,14 +5335,17 @@ def fetch_close_review_context(
                 for item in (tier.get("leaders") or [])[:2]:
                     _add_cand(item, f"高标({tier.get('height', '')})")
         for sec in (gainers[:2] + inflow[:2]):
-            if isinstance(sec, dict) and sec.get("leading_stock"):
-                _add_cand(sec.get("leading_stock"), f"主线领涨({sec.get('name', '')})")
+            if isinstance(sec, dict):
+                leader_raw = sec.get("leading_stock") or sec.get("leader")
+                if leader_raw:
+                    _add_cand(leader_raw, f"主线领涨({sec.get('name', '')})")
         lhb_stocks = (payload.get("longhubang") or {}).get("top_net_buy_stocks") or []
         for item in lhb_stocks[:3]:
             if isinstance(item, dict) and item.get("code"):
                 _add_cand(item.get("code"), "龙虎榜净买前3")
 
-        cand_codes = cand_codes[:6]
+        # 高标最多 4 + 主线领涨最多 4 + 龙虎榜前 3（去重后最多 12），确保龙虎榜不被高标截断
+        cand_codes = cand_codes[:12]
         if cand_codes and (requested is None or raw_anchor == latest_session_date):
             quotes_map = fetch_batch_quotes(cand_codes)
             kline_cand_tasks = {

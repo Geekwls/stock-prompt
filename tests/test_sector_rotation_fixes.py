@@ -12,7 +12,12 @@
 - calculate_sector_ranking 缺失评分板块排序兜底。
 """
 
+import json
+import os
+import subprocess
+import sys
 import unittest
+from pathlib import Path
 
 from tools.calculations.sector import (
     assess_rotation_effectiveness,
@@ -23,8 +28,11 @@ from tools.calculations.sector import (
     calculate_sector_ranking,
     map_capital_seesaw_matrix,
     map_exhaustion_to_lifecycle,
+    resolve_rotation_timeframe,
     validate_sector_capacity,
 )
+
+ROOT = Path(__file__).resolve().parents[1]
 
 
 class RotationEffectivenessNoOptimisticDefaultTest(unittest.TestCase):
@@ -330,6 +338,43 @@ class SectorRankingNoneSortTest(unittest.TestCase):
         ])
         ids = [item["id"] for item in res["value"]]
         self.assertEqual(ids, ["high", "low", "missing"])
+
+
+class SectorRotationAuditFixesTest(unittest.TestCase):
+    def test_resolve_rotation_timeframe_rejects_unknown_catalyst_scope(self):
+        res = resolve_rotation_timeframe(
+            catalyst_scope="unknown_scope", duration_days=25, trend_ma20_slope="up"
+        )
+        self.assertEqual(res["status"], "unavailable")
+        self.assertEqual(res["value"], "N/A")
+        self.assertIn("catalyst_scope", res["missing"])
+
+    def test_seesaw_acceleration_is_active_outflow(self):
+        res = map_capital_seesaw_matrix(current_mainline="AI算力", current_lifecycle="加速")
+        self.assertTrue(res["value"]["is_active_outflow"])
+        self.assertNotIn("健康主升阶段", res["value"]["tactical_instruction"])
+
+    def test_sector_capacity_mega_threshold_fields_consistent(self):
+        res = validate_sector_capacity(sector_amount_yi=200.0, market_total_amount_yi=5000.0)
+        self.assertEqual(res["value"]["amount_share_pct"], 4.0)
+        self.assertEqual(res["value"]["capacity_type"], "mega_mainline")
+        self.assertEqual(res["value"]["mega_amount_threshold_yi"], 180.0)
+        self.assertTrue(res["value"]["amount_mega_by_absolute"])
+
+    def test_normalize_lifecycle_state_cli(self):
+        env = dict(os.environ)
+        env["PYTHONUTF8"] = "1"
+        env["PYTHONIOENCODING"] = "utf-8"
+        proc = subprocess.run(
+            [
+                sys.executable, str(ROOT / "scripts" / "calculate.py"),
+                "normalize_lifecycle_state", "--json",
+                json.dumps({"value": "高位分歧"}, ensure_ascii=False),
+            ],
+            cwd=str(ROOT), env=env, capture_output=True, text=True, encoding="utf-8",
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr + proc.stdout)
+        self.assertEqual(json.loads(proc.stdout), "分歧")
 
 
 if __name__ == "__main__":

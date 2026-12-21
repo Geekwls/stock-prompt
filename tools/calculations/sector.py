@@ -880,6 +880,12 @@ def calculate_leader_core_divergence(
     return result(value, "leader-core-divergence-v2", input_snapshot_id)
 
 
+ROTATION_CATALYST_SCOPES = {
+    "macro_trend", "industry_revolution", "major",
+    "pulsed", "event_pulsed", "news_flash", "rumor",
+}
+
+
 def resolve_rotation_timeframe(
     catalyst_scope=None,
     duration_days=None,
@@ -905,6 +911,8 @@ def resolve_rotation_timeframe(
         return result("N/A", "rotation-timeframe-v2", input_snapshot_id, missing, "unavailable")
     scope = str(catalyst_scope).strip().lower()
     slope = str(trend_ma20_slope).strip().lower()
+    if scope not in ROTATION_CATALYST_SCOPES:
+        return result("N/A", "rotation-timeframe-v2", input_snapshot_id, ["catalyst_scope"], "unavailable")
     if slope not in {"up", "flat", "down"}:
         return result("N/A", "rotation-timeframe-v2", input_snapshot_id, ["trend_ma20_slope"], "unavailable")
     if isinstance(duration_days, bool) or not isinstance(duration_days, int) or not 1 <= duration_days <= 250:
@@ -934,7 +942,6 @@ def resolve_rotation_timeframe(
 
 
 REFERENCE_MARKET_AMOUNT_YI = 10000.0
-MEGA_AMOUNT_YI = 350.0
 STANDARD_AMOUNT_YI = 180.0
 
 
@@ -986,7 +993,7 @@ def validate_sector_capacity(
         threshold_scale = baseline / REFERENCE_MARKET_AMOUNT_YI
         threshold_basis = f"normalized_to_baseline_{round(baseline, 2)}yi"
 
-    mega_amount_threshold = MEGA_AMOUNT_YI * threshold_scale
+    mega_amount_threshold = STANDARD_AMOUNT_YI * threshold_scale
     standard_amount_threshold = STANDARD_AMOUNT_YI * threshold_scale
     amount_share = (sec_amt / mkt_amt) * 100.0
 
@@ -1123,7 +1130,7 @@ def map_capital_seesaw_matrix(
         }
         matched_keywords = []
 
-    is_active_outflow = lifecycle in ("分歧", "弱化", "退潮")
+    is_active_outflow = lifecycle in ("加速", "分歧", "弱化", "退潮")
     lifecycle_codes = {
         "启动": "startup", "强化": "strengthen", "加速": "acceleration",
         "分歧": "divergence", "弱化": "weakening", "退潮": "retreat",

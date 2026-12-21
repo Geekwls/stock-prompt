@@ -620,6 +620,69 @@ class MCPContextToolsTest(unittest.TestCase):
         self.assertEqual(audit["weighted_coverage_pct"], 70.0)
         self.assertEqual(audit["score_gate"], "disabled_qualitative_only")
 
+    def test_rotation_context_gate_blocks_partial_or_date_mismatch_fund(self):
+        """score_gate 必须遵守资金数据隔离：partial 或日期冲突时不得开启量化分。"""
+        dates = [f"2026-09-{day:02d}" for day in range(6, 11)]
+        base_fund = {
+            "source": "P3_Eastmoney_Sector_Fund_Flow", "data_status": "ok", "date": "2026-09-10",
+            "sector_taxonomy": "eastmoney_industry", "history_days": 5,
+            "observed_dates": dates,
+            "top_inflow_sectors": [
+                {"rank": 1, "name": "半导体", "code": "BK1036", "change_pct": "+2.1%"},
+                {"rank": 2, "name": "通信设备", "code": "BK0448", "change_pct": "+1.6%"},
+            ],
+        }
+        mock_idx = {
+            "source": "P3_Tencent_Index_KLine", "data_status": "ok", "latest_date": "2026-09-10",
+            "indices": {"SHCI": {"name": "上证指数", "days": [
+                {"date": d, "open": 3900.0, "close": 3905.0, "high": 3910.0, "low": 3895.0,
+                 "change_pct": "+0.50%"} for d in dates
+            ]}},
+        }
+        mock_breadth = {
+            "source": "P3_Public_Financial_Gateways", "data_status": "ok",
+            "latest_exact_snapshot": {"date": "2026-09-10", "up_count": 2500, "down_count": 2500,
+                                      "flat_count": 100, "total_stocks": 5100, "red_rate": "49.02%"},
+            "days_window": [{"date": d, "red_rate": "49.02%"} for d in dates],
+        }
+        mock_sector_kline = {
+            "source": "P3_Eastmoney_Sector_KLine", "data_status": "ok",
+            "sector_taxonomy": "eastmoney_industry", "valid_bars": 120,
+            "recent_5d_return": "+6.20%", "recent_20d_return": "+12.40%",
+            "recent_60d_return": "+25.10%", "ma5": 1010.0, "ma10": 990.0,
+            "ma20": 960.0, "ma60": 900.0, "latest_close": 1030.0, "avg_amount_5d_billion": 480.0,
+        }
+
+        cases = [
+            ("partial", dict(base_fund, data_status="partial"), "data_status"),
+            ("date_mismatch", dict(base_fund, date="2026-09-09",
+                                   observed_dates=["2026-09-03", "2026-09-04", "2026-09-07",
+                                                   "2026-09-08", "2026-09-09"]), "日期"),
+        ]
+        for label, fund, note_keyword in cases:
+            with self.subTest(case=label):
+                with patch.object(SERVER, "fetch_sector_fund_flow", return_value=fund), \
+                     patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+                     patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+                     patch.object(SERVER, "fetch_sector_kline",
+                                  side_effect=lambda sector, count=130, **kwargs: {
+                                      **mock_sector_kline, "sector_name": sector,
+                                  }), \
+                     patch.object(SERVER, "fetch_full_market_snapshot",
+                                  return_value={"data_status": "unavailable"}), \
+                     patch.object(SERVER, "fetch_limit_up_ladder",
+                                  return_value={"data_status": "unavailable"}), \
+                     patch.object(SERVER, "fetch_market_sentiment",
+                                  return_value={"data_status": "unavailable"}), \
+                     patch.object(SERVER, "fetch_sector_limit_quality",
+                                  return_value={"data_status": "unavailable"}):
+                    res = SERVER.fetch_rotation_context(days=5, sector_count=10)
+                audit = res["payload"]["coverage_audit"]
+                self.assertEqual(audit["score_gate"], "disabled_qualitative_only")
+                self.assertIn(note_keyword, audit["gate_note"])
+                if label == "date_mismatch":
+                    self.assertFalse(res["date_consistency"]["consistent"])
+
     def test_stock_diagnostic_context_aggregation(self):
         """测试 get_stock_diagnostic_context 聚合个股八层诊断所需数据。"""
         mock_quote = {"source": "P3_Tencent_Public_Gateway", "data_status": "ok", "date": "2026-09-10", "current_price": 50.0, "turnover_rate": "4.2%"}

@@ -6243,80 +6243,6 @@ def fetch_rotation_context(
                  "high_level_selloff 缺失时无法判定 state_2/3/4，仅当 core_share>=8 且 positive_days>=3 时可判 state_1"),
     }
 
-    # 覆盖率审计：日权重覆盖 + 分块覆盖 + 主线块覆盖 + 量化评分门槛
-    planned_sections = ("sector_fund_flows", "index_trend", "breadth_trend", "dominant_sectors_kline")
-    available_sections = [name for name in planned_sections if name in payload]
-    section_coverage = len(available_sections) / len(planned_sections) * 100.0
-
-    sh_info = payload.get("index_trend", {}).get("SHCI") or {}
-    index_days = len(sh_info.get("days") or []) if isinstance(sh_info, dict) else 0
-    breadth_days = len((payload.get("breadth_trend") or {}).get("days_window") or [])
-    fund_days = 0
-    if "sector_fund_flows" in payload:
-        fund_cov = payload["sector_fund_flows"]
-        observed_dates = [
-            normalize_date(day) for day in (fund_cov.get("observed_dates") or [])
-            if normalize_date(day)
-        ]
-        if observed_dates:
-            # 本地按日快照补齐后按真实观测到的交易日数计（同日历去重）
-            fund_days = min(len(set(observed_dates)), days)
-        elif not fund_cov.get("history_unavailable"):
-            fund_days = min(int(fund_cov.get("history_days") or 1), days)
-        else:
-            fund_days = 1
-    observed_candidates = [count for count in (index_days, breadth_days, fund_days) if count > 0]
-    days_observed = min(observed_candidates) if observed_candidates else 0
-    weights = _rotation_weights(days)
-    min_days_required = min(3, days)
-    weighted_coverage = round(sum(weights[-days_observed:]) * 100, 2) if 0 < days_observed <= days else 0.0
-    mainline_ready = bool(dominant_sectors) and mainline_coverage >= 0.5
-    score_ready = (
-        days_observed >= min_days_required
-        and weighted_coverage >= 70.0
-        and mainline_ready
-        and not intraday_incomplete
-    )
-    if score_ready:
-        gate_note = "日权重覆盖与主线块覆盖均达标，可输出 5 日量化分。"
-    elif intraday_incomplete:
-        gate_note = "盘中调用：5 日窗口包含未完成交易日，按契约禁止输出精确量化分，仅输出定性观察。"
-    elif days_observed < min_days_required:
-        gate_note = f"覆盖天数 {days_observed} < {min_days_required}，按契约禁止输出精确量化分。"
-    elif weighted_coverage < 70.0:
-        gate_note = f"日权重覆盖率 {weighted_coverage}% < 70%，按契约禁止输出精确量化分。"
-    elif not mainline_ready:
-        gate_note = "主线板块量价块覆盖不足（需至少 50% 领涨板块成功），禁止输出精确量化分。"
-    else:
-        gate_note = "分块覆盖率 < 70%，按契约禁止输出精确量化分。"
-
-    payload["coverage_audit"] = {
-        "planned_days": days,
-        "planned_weights": weights,
-        "weight_order": f"T-{days - 1} 至 T（近期权重不低于远期，合计归一化为 1）",
-        "sections_planned": list(planned_sections),
-        "sections_available": available_sections,
-        "section_coverage_pct": round(section_coverage, 2),
-        "days_observed": days_observed,
-        "min_days_required": min_days_required,
-        "weighted_coverage_pct": weighted_coverage,
-        "component_days": {
-            "index_trend": index_days,
-            "breadth_trend": breadth_days,
-            "sector_fund_flows": fund_days,
-        },
-        "mainline_block_present": bool(dominant_sectors),
-        "mainline_coverage_pct": round(mainline_coverage * 100, 2),
-        "intraday_incomplete": intraday_incomplete,
-        "sector_count_effective": fund_count,
-        "score_gate": "enabled" if score_ready else "disabled_qualitative_only",
-        "gate_note": gate_note,
-    }
-
-    if intraday_incomplete:
-        missing.append("completed_trading_day")
-        conflicts.append("盘中调用：5 日轮动证据包含当日未完成交易日，已按 partial 处理，15:00 后再做确定性复盘")
-
     # 日期一致性：指数/广度为锚点日；资金流优先取真实数据日期，取不到则记未核验（不拿采集时间冒充交易日）
     def _breadth_date(res: Any) -> Optional[str]:
         if not isinstance(res, dict):
@@ -6373,6 +6299,99 @@ def fetch_rotation_context(
         date_consistency["consistent"] = None
     else:
         date_consistency["consistent"] = True
+
+    # 覆盖率审计：日权重覆盖 + 分块覆盖 + 主线块覆盖 + 量化评分门槛
+    planned_sections = ("sector_fund_flows", "index_trend", "breadth_trend", "dominant_sectors_kline")
+    available_sections = [name for name in planned_sections if name in payload]
+    section_coverage = len(available_sections) / len(planned_sections) * 100.0
+
+    sh_info = payload.get("index_trend", {}).get("SHCI") or {}
+    index_days = len(sh_info.get("days") or []) if isinstance(sh_info, dict) else 0
+    breadth_days = len((payload.get("breadth_trend") or {}).get("days_window") or [])
+    fund_days = 0
+    if "sector_fund_flows" in payload:
+        fund_cov = payload["sector_fund_flows"]
+        observed_dates = [
+            normalize_date(day) for day in (fund_cov.get("observed_dates") or [])
+            if normalize_date(day)
+        ]
+        if observed_dates:
+            # 本地按日快照补齐后按真实观测到的交易日数计（同日历去重）
+            fund_days = min(len(set(observed_dates)), days)
+        elif not fund_cov.get("history_unavailable"):
+            fund_days = min(int(fund_cov.get("history_days") or 1), days)
+        else:
+            fund_days = 1
+    observed_candidates = [count for count in (index_days, breadth_days, fund_days) if count > 0]
+    days_observed = min(observed_candidates) if observed_candidates else 0
+    weights = _rotation_weights(days)
+    min_days_required = min(3, days)
+    weighted_coverage = round(sum(weights[-days_observed:]) * 100, 2) if 0 < days_observed <= days else 0.0
+    mainline_ready = bool(dominant_sectors) and mainline_coverage >= 0.5
+    fund_status_ok = normalize_data_status(fund_payload.get("data_status")) == "ok"
+    taxonomy_ok = taxonomy_validation.get("consistent") is True
+    date_ok = date_consistency.get("consistent") is True
+    section_ok = section_coverage >= 70.0
+    score_ready = (
+        days_observed >= min_days_required
+        and weighted_coverage >= 70.0
+        and section_ok
+        and mainline_ready
+        and fund_status_ok
+        and taxonomy_ok
+        and date_ok
+        and not intraday_incomplete
+    )
+    if score_ready:
+        gate_note = "日权重覆盖、分块覆盖、资金流状态/口径与日期一致性均达标，可输出 5 日量化分。"
+    elif intraday_incomplete:
+        gate_note = "盘中调用：5 日窗口包含未完成交易日，按契约禁止输出精确量化分，仅输出定性观察。"
+    elif days_observed < min_days_required:
+        gate_note = f"覆盖天数 {days_observed} < {min_days_required}，按契约禁止输出精确量化分。"
+    elif weighted_coverage < 70.0:
+        gate_note = f"日权重覆盖率 {weighted_coverage}% < 70%，按契约禁止输出精确量化分。"
+    elif not section_ok:
+        gate_note = f"分块覆盖率 {round(section_coverage, 2)}% < 70%，按契约禁止输出精确量化分。"
+    elif not mainline_ready:
+        gate_note = "主线板块量价块覆盖不足（需至少 50% 领涨板块成功），禁止输出精确量化分。"
+    elif not fund_status_ok:
+        gate_note = (
+            f"资金流 data_status={normalize_data_status(fund_payload.get('data_status'))}（非 ok），"
+            "按资金数据隔离规则禁用精确量化分。"
+        )
+    elif not taxonomy_ok:
+        gate_note = "资金流与板块 K 线口径不一致或未验证，按跨口径隔离规则禁用精确量化分。"
+    elif not date_ok:
+        gate_note = "数据日期一致性未通过（与锚点不一致或无法核验），按跨日隔离规则禁用精确量化分。"
+    else:
+        gate_note = "量化分门槛未全部满足，按契约禁止输出精确量化分。"
+
+    payload["coverage_audit"] = {
+        "planned_days": days,
+        "planned_weights": weights,
+        "weight_order": f"T-{days - 1} 至 T（近期权重不低于远期，合计归一化为 1）",
+        "sections_planned": list(planned_sections),
+        "sections_available": available_sections,
+        "section_coverage_pct": round(section_coverage, 2),
+        "days_observed": days_observed,
+        "min_days_required": min_days_required,
+        "weighted_coverage_pct": weighted_coverage,
+        "component_days": {
+            "index_trend": index_days,
+            "breadth_trend": breadth_days,
+            "sector_fund_flows": fund_days,
+        },
+        "mainline_block_present": bool(dominant_sectors),
+        "mainline_coverage_pct": round(mainline_coverage * 100, 2),
+        "intraday_incomplete": intraday_incomplete,
+        "sector_count_effective": fund_count,
+        "score_gate": "enabled" if score_ready else "disabled_qualitative_only",
+        "gate_note": gate_note,
+    }
+
+    if intraday_incomplete:
+        missing.append("completed_trading_day")
+        conflicts.append("盘中调用：5 日轮动证据包含当日未完成交易日，已按 partial 处理，15:00 后再做确定性复盘")
 
     # 核心真实数据块显式判定；coverage_audit 为派生审计块，不得抬高可用性。
     core_data_available = any(name in payload for name in planned_sections)

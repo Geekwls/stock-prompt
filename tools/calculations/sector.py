@@ -89,10 +89,12 @@ def _ratio(value, name):
 
     支持：
     - 字符串百分比（如 '1%', '12%', '0.5%', '100%'），无歧义解析；
-    - 0–1 标准小数比例（如 0.01 表示 1%，0.4 表示 40%）；
+    - 0–1 标准小数比例（如 0.01 表示 1%，0.4 表示 40%，1 / 1.0 表示 100%）；
     - > 1 的百分比数值（如 1.5 表示 1.5%，12 表示 12%，100 表示 100%）。
-    若恰好传入未带单位的裸数值 1 或 1.0，存在 1% 与 100% 的 100 倍严重比例歧义，
-    系统拒绝隐式猜测并抛出 ValueError，强制显式指定。
+
+    数值 1 / 1.0 明确按 100% 比例处理：上游推导会合法产出 1.0（例如晋级率为 0 时
+    relay_failed_ratio = 1 - 0 = 1.0），不得把真实边界值当成歧义抛异常。
+    如需表达 1%，请传 0.01 或显式字符串 '1%'。
     """
     if value is None:
         return None
@@ -111,12 +113,31 @@ def _ratio(value, name):
             raise ValueError(f"{name} 必须为合法的百分比或数值") from exc
     require_range(name, value, 0, 100)
     num = float(value)
-    if num == 1.0:
-        raise ValueError(
-            f"{name} 传入了数值 1（或 1.0），存在 1% 与 100% 的 100 倍比例歧义。"
-            f"若表示 1% 请传 0.01 或 '1%'；若表示 100% 请传 100 或 '100%'"
-        )
     return num / 100.0 if num > 1.0 else num
+
+
+def _share_pct(value, name):
+    """把成交额占比统一按「百分数」解析并转为 0–1 比例。
+
+    `calculate_sei_inputs` 的 `sector_turnover_share` 输出口径是百分数
+    （leader_turnover_yi / market_total_amount_yi × 100），例如 0.75 表示 0.75%，
+    1 表示 1%，12 表示 12%。这里必须按同一口径除以 100，不能走 `_ratio` 的
+    「0–1 视为小数比例」分支，否则 0.75% 会被放大成 75%，1% 会被误判成 100%。
+    """
+    if isinstance(value, bool):
+        raise ValueError(f"{name} 必须为 0–100 的百分数")
+    if isinstance(value, str):
+        text = value.strip()
+        try:
+            num = float(text[:-1].strip()) if text.endswith("%") else float(text)
+        except ValueError as exc:
+            raise ValueError(f"{name} 必须为合法的百分比或数值") from exc
+    elif isinstance(value, (int, float)):
+        num = float(value)
+    else:
+        raise ValueError(f"{name} 必须为合法的百分比或数值")
+    require_range(name, num, 0, 100)
+    return num / 100.0
 
 
 def _pct(value):
@@ -334,6 +355,11 @@ def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, c
     客观模式的三个子项均为确定性公式：量价背离 = 缩量创新高天数/5×20 + 顶背离占比×20；
     接力风险 = 断板率×15 + 炸板率×15；资金溢出 = 成交占比相对 12% 拥挤阈值×20 +
     (1-低位扩散占比)×10。直接传入的子项优先于推导值，保证旧调用完全兼容。
+
+    比例参数口径：`sector_turnover_share` 使用与 `calculate_sei_inputs` 输出一致的
+    百分数（0–100，0.75 表示 0.75%、12 表示 12%）；`divergence_ratio`、
+    `relay_failed_ratio`、`break_rate`、`low_position_spillover` 接受 0–1 标准小数
+    （1.0 表示 100%）或带 `%` / 大于 1 的百分数。
     `auto_derive` 仅为历史兼容参数：只要某组提供了任一原始指标，就会进入该组的严格推导；
     不再存在「auto_derive=False 时静默跳过」的分支。
     """
@@ -354,11 +380,14 @@ def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, c
     missing = []
 
     # 先对「已提供的比例类原始指标」做一次口径校验：即使整组证据不齐，
-    # 裸数值 1 / 1.0 的 100 倍歧义也必须在进入缺失判定前熔断。
+    # 也必须按各自明确的单位口径归一化；成交占比按百分数，其余按 0–1 比例。
     for _name in ("divergence_ratio", "relay_failed_ratio", "break_rate",
                   "sector_turnover_share", "low_position_spillover"):
         if raw_inputs[_name] is not None:
-            raw_inputs[_name] = _ratio(raw_inputs[_name], _name)
+            if _name == "sector_turnover_share":
+                raw_inputs[_name] = _share_pct(raw_inputs[_name], _name)
+            else:
+                raw_inputs[_name] = _ratio(raw_inputs[_name], _name)
     _shrink = raw_inputs["new_high_shrink_days"]
     if _shrink is not None and (
         isinstance(_shrink, bool) or not isinstance(_shrink, (int, float)) or _shrink < 0
@@ -661,6 +690,11 @@ def calculate_lifecycle_state(current_state, capital_continuity=None, accepted=F
                               distribution=False, retreat=False, new_catalyst=False, input_snapshot_id=None):
     """状态转移规则：比较前先经共享规范映射，避免「启动」与「启动期」口径漂移。"""
     state = normalize_lifecycle_state(current_state)
+    if state is None:
+        # 未知阶段/「无主线」「证据不足」不是可执行的生命周期状态，必须显式不可用，
+        # 不得把原始输入原样透传成 rule=hold 的 complete 结论。
+        return result("N/A", "lifecycle-rules-v1", input_snapshot_id,
+                      ["current_state"], "unavailable")
     if retreat:
         next_state, rule = "退潮期", "retreat"
     elif state == "弱化" and new_catalyst:
@@ -1018,7 +1052,10 @@ def map_capital_seesaw_matrix(
         return result("N/A", "capital-seesaw-matrix-v3", input_snapshot_id, missing, "unavailable")
 
     mainline_str = str(current_mainline).lower()
-    lifecycle = normalize_lifecycle_state(current_lifecycle) or str(current_lifecycle).lower()
+    lifecycle = normalize_lifecycle_state(current_lifecycle)
+    if lifecycle is None:
+        return result("N/A", "capital-seesaw-matrix-v3", input_snapshot_id,
+                      ["current_lifecycle"], "unavailable")
 
     # 经典资金跷跷板对立映射
     seesaw_rules = [
@@ -1405,6 +1442,4 @@ def calculate_mainline_evolution(
         "mainline-evolution-v1",
         input_snapshot_id,
     )
-
-
 

@@ -38,6 +38,7 @@ class DailyReviewPipelineTest(unittest.TestCase):
                     "volume_dev": 8.0,
                 },
                 "sentiment": {
+                    "data_status": "ok",
                     "dt_count": 2,
                     "extreme_loss_inputs": {
                         "limit_down_count": 2,
@@ -85,6 +86,28 @@ class DailyReviewPipelineTest(unittest.TestCase):
         self.assertEqual(res["status"], "partial")
         self.assertIn("market_regime", res["missing"])
         self.assertIsNone(res["value"]["summary"]["max_position_cap"])
+
+    def test_pipeline_rejects_partial_sentiment_instead_of_scoring_zero_pools(self):
+        ctx = self._sample_context()
+        ctx["payload"]["sentiment"] = {
+            "data_status": "partial",
+            "zt_count": 0, "zb_count": 0, "dt_count": 0,
+            "extreme_loss_inputs": {
+                "limit_down_count": 0, "limit_down_sealed_amount_yi": 0.0,
+                "nuclear_count_approx": 0, "nuclear_sealed_max_yi": 0.0,
+            },
+        }
+        res = calculate_daily_review_pipeline(context=ctx, market_regime="S3")
+        summary = res["value"]["summary"]
+        self.assertIsNone(summary["sentiment_total"])
+        self.assertIsNone(summary["opportunity_score"])
+        self.assertIsNone(summary["max_position_cap"])
+        self.assertIsNone(summary["short_term_veto"])
+        extreme = res["value"]["extreme_loss"]
+        self.assertEqual(extreme["status"], "unavailable")
+        self.assertEqual(extreme["value"], "N/A")
+        self.assertIn("sentiment(data_status=partial)", extreme["missing"])
+        self.assertNotIn("low", str(extreme["value"]))
 
     def test_cli_invocation(self):
         payload = json.dumps({"context": self._sample_context(), "market_regime": "S3"}, ensure_ascii=False)

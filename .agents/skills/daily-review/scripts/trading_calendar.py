@@ -157,7 +157,9 @@ def validate_record_date(
     - preopen/auction 的"未来日期"必须等于系统时钟推算的下一交易日；
     - 当日写入还须落在阶段允许窗口内（preopen 08:30-09:25 / auction 09:25-09:30 /
       intraday 09:30-15:00 / close_review 15:00 后；rotation 不限时段）。
-      窗口外写入属于补录，必须显式 allow_backfill=True。
+      窗口外写入属于补录，必须显式 allow_backfill=True；
+    - 过去交易日的任何阶段记录同样是补录，无论当前钟点是否落在该阶段窗口内，
+      都必须显式 allow_backfill=True，避免事后给历史交易日补写预测/结果。
     """
     try:
         day = parse_day(date_str)
@@ -193,18 +195,24 @@ def validate_record_date(
                 f"的下一交易日应为 {expected}。禁止心算日历，请以 scripts/trading_calendar.py 输出为准"
             )
 
-    # 当前时刻阶段窗口：仅在「写入目标日就是当日」时生效（与本函数文档一致）。
-    # 历史实现只要传入 current_time 就对任意日期施加窗口，等于把「补录历史日期」也拦在门外；
-    # 补录历史日期的数据本已定格，不应受当前钟点约束。
-    if day == now and phase_name in PHASE_WINDOWS:
-        start, end, label = PHASE_WINDOWS[phase_name]
-        minutes = _clock_minutes(current_time)
-        if minutes is not None and not (start <= minutes < end):
+    if phase_name in PHASE_WINDOWS:
+        if day < now:
+            # 历史交易日的记录本来就不可能在当时实时写出：不加标记放行会让
+            # 事后补写的盘前预测进入 Brier/命中率，构成系统性事后偏差。
             if not allow_backfill:
                 return False, (
-                    f"当前时刻 {minutes // 60:02d}:{minutes % 60:02d} 不在 {phase_name} "
-                    f"阶段允许窗口 {label} 内；窗口外写入视为补录，请显式 allow_backfill=True"
+                    f"{day} 是早于今日 {now} 的历史交易日，{phase_name} 记录属于事后补录；"
+                    f"历史数据已定格，请显式 allow_backfill=True（CLI: --backfill）"
                 )
+        elif day == now:
+            start, end, label = PHASE_WINDOWS[phase_name]
+            minutes = _clock_minutes(current_time)
+            if minutes is not None and not (start <= minutes < end):
+                if not allow_backfill:
+                    return False, (
+                        f"当前时刻 {minutes // 60:02d}:{minutes % 60:02d} 不在 {phase_name} "
+                        f"阶段允许窗口 {label} 内；窗口外写入视为补录，请显式 allow_backfill=True"
+                    )
     return True, ""
 
 

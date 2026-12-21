@@ -240,6 +240,33 @@ class MCPContextToolsTest(unittest.TestCase):
         self.assertTrue(any(item.startswith("sector_fund_flow(partial)") for item in res["missing"]))
         self.assertTrue(any("口径差异" in item for item in res["conflicts"]))
 
+    def test_close_review_ladder_completeness_reads_lbc_height(self):
+        """封板质量明细的连板高度字段是 lbc；只读 height 会让最高板恒为 1、梯队结构恒缺失。"""
+        mocks = self._close_review_mocks()
+        mock_idx, mock_sent, mock_breadth, mock_fund, mock_ladder, mock_lhb, mock_quality, mock_sector_kline = mocks
+        quality_with_stocks = dict(mock_quality, limit_up_stocks=[
+            {"code": "000001", "name": "甲", "lbc": 1},
+            {"code": "000002", "name": "乙", "lbc": 1},
+            {"code": "000003", "name": "丙", "lbc": 2},
+            {"code": "000004", "name": "丁", "lbc": 4},
+        ])
+        with patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value=mock_sent), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
+             patch.object(SERVER, "fetch_sector_fund_flow", return_value=mock_fund), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value=mock_ladder), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value=quality_with_stocks), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector_kline):
+            res = SERVER.fetch_close_review_context(date_str="2026-09-10", top_sectors_count=3)
+
+        dimensions = res["payload"]["sector_quality_dimensions"]["农业种植"]
+        completeness = dimensions["ladder_completeness"]
+        self.assertEqual(completeness["max_height"], 4)
+        self.assertEqual(completeness["consecutive_count"], 2)
+        self.assertEqual(completeness["first_board_count"], 2)
+        self.assertTrue(completeness["has_tier_structure"])
+
     def test_close_review_partial_quality_not_used_for_scoring(self):
         """封板质量 partial 只保留审计，不得进入可评分 Q。"""
         mocks = self._close_review_mocks()
@@ -358,6 +385,7 @@ class MCPContextToolsTest(unittest.TestCase):
         }
         mock_sector_kline = {
             "source": "P3_Eastmoney_Sector_KLine", "data_status": "ok", "sector_name": "半导体",
+            "sector_taxonomy": "eastmoney_industry",
             "sector_code": "BK1036", "valid_bars": 120, "recent_5d_return": "+6.20%",
             "recent_20d_return": "+12.40%", "recent_60d_return": "+25.10%",
             "ma5": 1010.0, "ma10": 990.0, "ma20": 960.0, "ma60": 900.0, "latest_close": 1030.0,
@@ -368,7 +396,7 @@ class MCPContextToolsTest(unittest.TestCase):
              patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
              patch.object(SERVER, "fetch_market_breadth", return_value=mock_breadth), \
              patch.object(SERVER, "fetch_sector_kline",
-                          side_effect=lambda sector, count=130: {**mock_sector_kline, "sector_name": sector}), \
+                          side_effect=lambda sector, count=130, **kwargs: {**mock_sector_kline, "sector_name": sector}), \
              patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
              patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
              patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}), \
@@ -585,6 +613,53 @@ class MCPContextToolsTest(unittest.TestCase):
             for core in ("quote", "kline_structure", "company_quality",
                          "timeline", "benchmark_kline", "sector_kline"):
                 self.assertNotIn(core, res["payload"])
+
+    def test_stock_diagnostic_reads_real_lhb_seat_fields(self):
+        """机构净买入与席位证据必须解析生产龙虎榜的 net_wan/top5_* 字段。"""
+        mock_quote = {"data_status": "ok", "date": "2026-09-10", "current_price": 50.0, "turnover_rate": "4.2%"}
+        mock_kline = {"data_status": "ok", "valid_bars": 750, "adjustment": "qfq"}
+        mock_quality = {"data_status": "ok", "financial_summary": {"net_profit_yoy": "18.0%"}}
+        mock_timeline = {"data_status": "ok"}
+        mock_lhb = {
+            "data_status": "ok",
+            "org_seat_net_wan": "+2000.00 万元",
+            "org_seat_net_details": [
+                {"seat_name": "机构专用", "net_wan": "+2000.00 万"},
+            ],
+            "top5_buyers": [
+                {"seat_name": "机构专用", "net_wan": "+5000.00 万"},
+                {"seat_name": "某机构营业部", "net_wan": "+100.00 万"},
+            ],
+            "top5_sellers": [
+                {"seat_name": "机构专用", "net_wan": "-3000.00 万"},
+            ],
+        }
+        mock_idx = {"data_status": "ok", "indices": {"CSIALL": {"close": 5200.0}}}
+        mock_sector = {"data_status": "ok", "sector": "通信设备"}
+        with patch.object(SERVER, "fetch_stock_quote", return_value=mock_quote), \
+             patch.object(SERVER, "fetch_stock_kline", return_value=mock_kline), \
+             patch.object(SERVER, "fetch_company_quality", return_value=mock_quality), \
+             patch.object(SERVER, "fetch_stock_timeline", return_value=mock_timeline), \
+             patch.object(SERVER, "fetch_longhubang_detail", return_value=mock_lhb), \
+             patch.object(SERVER, "fetch_index_kline", return_value=mock_idx), \
+             patch.object(SERVER, "fetch_sector_kline", return_value=mock_sector), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}):
+            res = SERVER.fetch_stock_diagnostic_context(
+                "300308", benchmark="CSIALL", sector="通信设备",
+            )
+
+        payload = res["payload"]
+        hints = payload["archetype_hints"]
+        self.assertEqual(hints["values"]["institutional_net_buy"], 2000.0)
+        self.assertEqual(hints["sources"]["institutional_net_buy"], "derived_longhubang_org_seats")
+        seat_evidence = payload["seat_evidence"]
+        self.assertEqual(seat_evidence["status"], "complete")
+        institutional = seat_evidence["value"]["institutional"]
+        self.assertEqual(len(institutional), 2)
+        self.assertEqual([item["net_buy"] for item in institutional], [5000.0, -3000.0])
+        unclassified = seat_evidence["value"]["unclassified"]
+        self.assertEqual(unclassified[0]["seat_name"], "某机构营业部")
+        self.assertEqual(unclassified[0]["net_buy"], 100.0)
 
     def test_core_result_ready_strict_gate(self):
         """_core_result_ready 只接受归一为 ok 且无 error 的子源结果。"""

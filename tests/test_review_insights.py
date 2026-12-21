@@ -123,7 +123,8 @@ class EvidenceClusterTest(unittest.TestCase):
                                          "model_version": "test"}, ensure_ascii=False) + "\n")
             output = run_command(EVAL.cmd_report, ledger=ledger, window=20, market_phase="preopen",
                                  validate_opportunity=False, all_versions=False,
-                                 filter_version="test", model_version=None)
+                                 filter_version="test", model_version=None,
+                                 include_backfill=True)
             self.assertIn("证据簇判读力", output)
             self.assertIn("E1 看多: 1/1", output)
             self.assertIn("E4 看空: 0/1", output)
@@ -155,6 +156,7 @@ class MainlineLedgerTest(unittest.TestCase):
                     opportunity=None, top_sector="", mainline_sector=sector,
                     mainline_state=state, sei=None, model_version="test",
                     formula_version="daily-v2", source_snapshot=None, daily_ledger=daily,
+                    backfill=True,
                 )
                 run_command(EVAL.cmd_record_daily, **vars(args))
             output = run_command(EVAL.cmd_report_mainline, daily_ledger=daily, window=120,

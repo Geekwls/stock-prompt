@@ -18,6 +18,9 @@ daily_scores.jsonl。首次运行若检测到旧版相对路径台账 ./eval/pre
 每日台账同理（--daily-ledger > STOCK_PROMPT_DAILY_LEDGER > 预测台账同目录）。
 预测与结果均采用追加式不可变修订：同一日期/阶段重复写入必须显式传入
 --revise，并保留 revision / supersedes；已有收盘结果后禁止补写或修改盘前预测。
+过去交易日的盘前/竞价预测必须显式 `--backfill` 才能补录，记录永久标记
+`backfill=true`，默认不进入 Brier/方向/命中率等样本外评估（报告可用
+`--include-backfill` 显式纳入复核）。
 """
 
 import argparse
@@ -41,6 +44,7 @@ if str(script_path.parent) not in sys.path:
     sys.path.insert(0, str(script_path.parent))
 from tools.calculations.lifecycle import LIFECYCLE_ALIASES, LIFECYCLE_STATES, normalize_lifecycle_state
 from tools.calculations.market import AUCTION_ABORT_REASONS, calculate_atr_state
+from tools.agent_tools import _point_checks
 from tools.calculations.metrics import (
     BRIER_UNIFORM_BASELINE,
     brier_grade,
@@ -110,6 +114,7 @@ def record_metadata(args, formula_default):
         "model_version": getattr(args, "model_version", None) or discover_model_version(),
         "formula_version": getattr(args, "formula_version", None) or formula_default,
         **({"source_snapshot": args.source_snapshot} if getattr(args, "source_snapshot", None) else {}),
+        **({"backfill": True} if getattr(args, "backfill", False) else {}),
     }
 
 
@@ -196,8 +201,13 @@ def zatr_to_state(z):
     return calculate_atr_state(z, 0, 1)["value"]
 
 
-def load_ledger(path, model_version=None, market_phase="preopen"):
-    """返回指定市场阶段的预测与实际；显式修订按 revision 选择，原记录始终保留。"""
+def load_ledger(path, model_version=None, market_phase="preopen", include_backfill=False):
+    """返回指定市场阶段的预测与实际；显式修订按 revision 选择，原记录始终保留。
+
+    默认排除 `backfill=true` 的预测：事后补录即便有明确标记，也不是可验证的
+    样本外预测，混入 Brier/命中率会抬高或扭曲评估。需要审计补录记录时显式
+    `include_backfill=True`。实际结果不受此过滤，仍可与当日原预测配对。
+    """
     preds, results = {}, {}
     if os.path.exists(path):
         with open(path, "r", encoding="utf-8") as f:
@@ -213,6 +223,8 @@ def load_ledger(path, model_version=None, market_phase="preopen"):
                     continue
                 if rec["type"] == "prediction":
                     if rec.get("market_phase", "preopen") != market_phase:
+                        continue
+                    if rec.get("backfill") is True and not include_backfill:
                         continue
                     current = preds.get(rec["date"])
                     if current is None or int(rec.get("revision", 1)) >= int(current.get("revision", 1)):
@@ -698,7 +710,10 @@ def cmd_report(args):
         return
     selected_version = getattr(args, "filter_version", None) or getattr(args, "model_version", None)
     phase = getattr(args, "market_phase", "preopen")
-    preds, results = load_ledger(args.ledger, selected_version, phase)
+    preds, results = load_ledger(
+        args.ledger, selected_version, phase,
+        include_backfill=getattr(args, "include_backfill", False),
+    )
     pairs = merge_pairs(preds, results)[-args.window:]
     pending = len(set(preds) - set(results))
 
@@ -711,6 +726,7 @@ def cmd_report(args):
     invalid_briers = 0
     cal_buckets = {}  # argmax 概率档位 -> [预测均值, 实际命中列表]
     point_total = point_valid = 0
+    top1_total = top1_hits = 0
     top3_any_total = top3_any_hits = top3_ge2_total = top3_ge2_hits = 0
 
     for date, pred, res in pairs:
@@ -731,10 +747,12 @@ def cmd_report(args):
         cal_buckets[bucket][0] += max_p
         cal_buckets[bucket][1].append(1.0 if argmax_state == state else 0.0)
         top1 = str(pred.get("top_sector", ""))
-        if top1 and sector_match(top1, res.get("top_sectors", [])):
-            sector_hits += 1
-        pred_top3 = [str(s) for s in pred.get("top_sectors", []) if str(s).strip()]
-        actual_top3 = [str(s) for s in res.get("top_sectors", []) if str(s).strip()]
+        actual_top3 = [str(s).strip() for s in res.get("top_sectors", []) if str(s).strip()]
+        if top1.strip() and actual_top3:
+            top1_total += 1
+            if sector_match(top1.strip(), actual_top3):
+                top1_hits += 1
+        pred_top3 = [str(s).strip() for s in pred.get("top_sectors", []) if str(s).strip()]
         if pred_top3 and actual_top3:
             hits3 = sum(1 for p in pred_top3 if sector_match(p, actual_top3))
             top3_any_total += 1
@@ -743,12 +761,11 @@ def cmd_report(args):
                 top3_any_hits += 1
             if hits3 >= 2:
                 top3_ge2_hits += 1
-        if "r1" in pred and "s1" in pred and "close" in res:
-            point_total += 1
-            high = res.get("high", res["close"])
-            low = res.get("low", res["close"])
-            if low >= pred["s1"] and high <= pred["r1"]:
-                point_valid += 1
+        # 与 tools.agent_tools._point_checks 共用三态口径：缺预测点位或实际
+        # high/low 是 unverifiable，不计入分母；不得用 close 顶替高低点。
+        point_summary = _point_checks(pred, res)["point_checks_summary"]
+        point_total += point_summary["verified"]
+        point_valid += point_summary["verified"] - point_summary["touched"]
 
     if briers:
         mean_brier = sum(briers) / len(briers)
@@ -762,12 +779,15 @@ def cmd_report(args):
         print(f"    [WARN] {invalid_briers} 条记录的概率分布非法，未计入 Brier")
     print(f"• 三态方向命中率     : {dir_hits}/{len(pairs)} = {dir_hits / len(pairs) * 100:.1f}%")
     print(f"• 预测锐度 (均值max P): {sum(max_probs) / len(max_probs):.1f}%  ({'敢于区分' if sum(max_probs) / len(max_probs) >= 50 else '过于保守'})")
-    print(f"• 主线 Top1 命中率   : {sector_hits}/{len(pairs)} = {sector_hits / len(pairs) * 100:.1f}%")
+    if top1_total:
+        print(f"• 主线 Top1 命中率   : {top1_hits}/{top1_total} = {top1_hits / top1_total * 100:.1f}%  (仅统计已记录 --top-sector 且实际主线可用的交易日)")
+    else:
+        print("• 主线 Top1 命中率   : N/A（无已记录 --top-sector 且实际主线可用的样本）")
     if top3_any_total:
         print(f"• 主线 Top3>=1 命中率: {top3_any_hits}/{top3_any_total} = {top3_any_hits / top3_any_total * 100:.1f}%  (仅统计已记录 --top-sectors 的交易日)")
         print(f"• 主线 Top3>=2 命中率: {top3_ge2_hits}/{top3_ge2_total} = {top3_ge2_hits / top3_ge2_total * 100:.1f}%")
     if point_total:
-        print(f"• 点位有效率 (S1未破且R1未破): {point_valid}/{point_total} = {point_valid / point_total * 100:.1f}%")
+        print(f"• 点位有效率 (S1未破且R1未破，按可核验点位计): {point_valid}/{point_total} = {point_valid / point_total * 100:.1f}%")
 
     abort_counts = {}
     timeout_days = []
@@ -1357,6 +1377,8 @@ def main():
     p_rpt.add_argument("--filter-version", help="指定统计某个模型版本")
     p_rpt.add_argument("--all-versions", action="store_true", help="按模型版本分组展示")
     p_rpt.add_argument("--market-phase", choices=("preopen", "auction"), default="preopen", help="分别评估盘前或竞价后验")
+    p_rpt.add_argument("--include-backfill", action="store_true",
+                       help="显式把 backfill=true 的事后补录预测纳入 Brier/命中率评估（默认排除）")
     p_rpt.add_argument("--validate-opportunity", action="store_true", help="输出机会分分层的有效性验证统计")
     p_rpt.set_defaults(func=cmd_report)
 

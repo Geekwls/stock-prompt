@@ -104,6 +104,30 @@ class TacticalPositionAndRiskTest(unittest.TestCase):
         self.assertTrue(res_severe["value"]["is_liquidity_frozen"])
         self.assertIn("流动性踩踏", res_severe["value"]["risk_prompt"])
 
+    def test_extreme_loss_veto_basis_matches_actual_triggers(self):
+        # 跌停家数 >=20 只定 severe 并警示，不单独触发一票否决
+        count_only = calculate_extreme_loss_effect(
+            limit_down_count=25, limit_down_sealed_amount_yi=12.0, nuclear_count=0,
+            big_face_count=2, nuclear_sealed_max_yi=1.0,
+        )
+        self.assertEqual(count_only["value"]["loss_effect_level"], "severe")
+        self.assertFalse(count_only["value"]["short_term_veto"])
+        self.assertEqual(count_only["value"]["veto_basis"], [])
+        self.assertFalse(count_only["value"]["is_liquidity_frozen"])
+        self.assertIn("limit_down_count>=20", count_only["value"]["severe_basis"])
+        self.assertNotIn("触发短线接力一票否决", count_only["value"]["risk_prompt"])
+
+        # 大面家数 >=15 在操作口径中确实声明为触发项，必须给出对应依据且不冒充流动性冻结
+        face_only = calculate_extreme_loss_effect(
+            limit_down_count=8, limit_down_sealed_amount_yi=5.0, nuclear_count=0,
+            big_face_count=16, nuclear_sealed_max_yi=1.0,
+        )
+        self.assertEqual(face_only["value"]["loss_effect_level"], "severe")
+        self.assertTrue(face_only["value"]["short_term_veto"])
+        self.assertEqual(face_only["value"]["veto_basis"], ["big_face_count>=15"])
+        self.assertFalse(face_only["value"]["is_liquidity_frozen"])
+        self.assertIn("大面集中爆发", face_only["value"]["risk_prompt"])
+
     def test_sector_capacity_validation(self):
         # 1. 超级大容量主线
         res_mega = validate_sector_capacity(sector_amount_yi=450.0, market_total_amount_yi=10000.0)
@@ -135,8 +159,13 @@ class TacticalPositionAndRiskTest(unittest.TestCase):
         self.assertIn("新能源", res_res["value"]["seesaw_counterpart"])
 
         # 3. 主线健康期
-        res_health = map_capital_seesaw_matrix(current_mainline="半导体芯片", current_lifecycle="markup")
+        res_health = map_capital_seesaw_matrix(current_mainline="半导体芯片", current_lifecycle="强化")
         self.assertFalse(res_health["value"]["is_active_outflow"])
+        # 未知/无主线/证据不足不是可执行生命周期状态，不得静默输出健康期战术结论
+        for invalid in ("markup", "无主线", "证据不足"):
+            rejected = map_capital_seesaw_matrix(current_mainline="半导体芯片", current_lifecycle=invalid)
+            self.assertEqual(rejected["status"], "unavailable")
+            self.assertIn("current_lifecycle", rejected["missing"])
 
     def test_dynamic_trailing_stop(self):
         # 1. 浮盈未达 8%（常规止损）

@@ -54,6 +54,20 @@ class VolumeDeviationTest(unittest.TestCase):
         self.assertEqual(res["status"], "complete")
         self.assertEqual(res["samples"], 3)
 
+    def test_volume_deviation_over_100_percent_does_not_break_sentiment_mapping(self):
+        """成交额超过 5 日均量两倍（偏离 > +100%）是合法事实，不得在分项映射处抛 ValueError。"""
+        from tools.calculations.market import calculate_sentiment_subscores
+
+        res = calculate_volume_deviation(2500.0, [1000.0, 1000.0, 1000.0, 1000.0, 1000.0])
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual(res["value"], 150.0)
+        scores = calculate_sentiment_subscores(volume_dev=res["value"])
+        self.assertNotEqual(scores["status"], "unavailable")
+        self.assertNotIn("volume_dev", scores["missing"])
+        self.assertEqual(scores["value"]["amount_score"], 100.0)
+        scores_decimal = calculate_sentiment_subscores(volume_dev=120.5)
+        self.assertEqual(scores_decimal["value"]["amount_score"], 100.0)
+
 
 class PromotionRateTest(unittest.TestCase):
     def test_count_proxy_promotion_rate(self):

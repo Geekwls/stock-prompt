@@ -56,6 +56,7 @@ def result_args(**overrides):
         model_version="test", formula_version="prediction-v2", source_snapshot=None,
         error_reasons="", revise=False, revision_reason=None, ledger=None,
         coverage="100%", coverage_band="high", data_status="ok",
+        backfill=True,
     )
     base.update(overrides)
     return base

@@ -140,7 +140,9 @@ class MarketPredictionTacticsTest(unittest.TestCase):
             {"catalyst_level": "medium", "yesterday_gain": 2.0, "expected_gap": 1.5, "consecutive_up_days": 2},
         ):
             res = assess_catalyst_exhaustion(**kwargs)
-            self.assertEqual(res["status"], "complete")
+            # 累计涨幅缺失时不得默认 0 判低透支：最多按 partial 披露缺口
+            self.assertEqual(res["status"], "partial")
+            self.assertIn("cumulative_gain", res["missing"])
             self.assertEqual(res["formula_version"], "catalyst-exhaustion-v3")
             value = res["value"]
             self.assertNotIn("bayesian_adjustment", value)
@@ -150,6 +152,24 @@ class MarketPredictionTacticsTest(unittest.TestCase):
         heavy_only = assess_catalyst_exhaustion(catalyst_level="heavy")
         self.assertEqual(heavy_only["status"], "unavailable")
         self.assertIn("expected_gap", heavy_only["missing"])
+
+    def test_catalyst_exhaustion_missing_cumulative_is_not_low_and_unknown_level_na(self):
+        missing_cum = assess_catalyst_exhaustion(
+            catalyst_level="heavy", yesterday_gain=0.5, expected_gap=1.0, consecutive_up_days=1,
+            cumulative_gain=None,
+        )
+        self.assertEqual(missing_cum["status"], "partial")
+        self.assertEqual(missing_cum["value"]["exhaustion_risk"], "medium")
+        self.assertNotEqual(missing_cum["value"]["suggested_action"], "follow_opportunity")
+        self.assertIn("cumulative_gain", missing_cum["missing"])
+
+        unknown = assess_catalyst_exhaustion(
+            catalyst_level="super-duper", yesterday_gain=5.0, expected_gap=3.0,
+            consecutive_up_days=3, cumulative_gain=12.0,
+        )
+        self.assertEqual(unknown["status"], "unavailable")
+        self.assertEqual(unknown["value"], "N/A")
+        self.assertIn("catalyst_level(invalid)", unknown["missing"])
 
     def test_auction_traffic_light_missing_inputs_returns_na(self):
         # 9:25 缺数据不得降级成「黄灯平开可低吸」

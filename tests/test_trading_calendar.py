@@ -199,12 +199,15 @@ class HandoffDateGateTest(unittest.TestCase):
 
     def test_trading_day_payload_unchanged(self):
         prepared = STORE.prepare_handoff(
-            self._payload("2026-11-16 08:35", trading_date="2026-11-16"), model_version="8.1.1")
+            self._payload("2026-11-16 08:35", trading_date="2026-11-16"), model_version="8.1.1",
+            allow_backfill=True)
         self.assertEqual(prepared["trading_date"], "2026-11-16")
         self.assertNotIn("trading_date_note", prepared)
 
     def test_non_prediction_types_keep_original_semantics(self):
-        prepared = STORE.prepare_handoff(self._payload("2026-11-16 20:00", report_type="daily"), model_version="8.1.1")
+        prepared = STORE.prepare_handoff(
+            self._payload("2026-11-16 20:00", report_type="daily"),
+            model_version="8.1.1", allow_backfill=True)
         self.assertEqual(prepared["trading_date"], "2026-11-16")
 
     def test_non_prediction_types_reject_non_trading_day(self):
@@ -363,12 +366,18 @@ class TradingCalendarCliMetaTest(unittest.TestCase):
         self.assertIn("calendar_covered_years", rejected)
         backfill = self._run(*base, "--current-time", "16:00", "--allow-backfill", **same_day)
         self.assertTrue(backfill["ok"])
-        # 时段窗口只约束当日写入：补录历史交易日不受当前钟点限制
+        # 过去交易日的补录必须显式 allow_backfill，不再因为钟点在窗口内就静默放行
         historical = self._run(
             "validate-record", "--date", "2026-11-13", "--phase", "close_review",
             "--current-time", "10:00", **same_day,
         )
-        self.assertTrue(historical["ok"])
+        self.assertFalse(historical["ok"])
+        self.assertIn("allow_backfill", historical["message"])
+        historical_allowed = self._run(
+            "validate-record", "--date", "2026-11-13", "--phase", "close_review",
+            "--current-time", "10:00", "--allow-backfill", **same_day,
+        )
+        self.assertTrue(historical_allowed["ok"])
         # 当日 10:00 写收盘台账必须被拦截
         intraday_close = self._run(
             "validate-record", "--date", "2026-11-16", "--phase", "close_review",

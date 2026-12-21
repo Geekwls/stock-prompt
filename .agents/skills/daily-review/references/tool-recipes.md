@@ -91,5 +91,5 @@ python scripts/stock_prompt.py eval record-daily --date YYYY-MM-DD \
 python scripts/stock_prompt.py handoff write --stdin
 ```
 
-- 时段门禁只约束**当日**写入（15:00 之后放行）；补录历史交易日不受当前钟点限制，但仍必须是有效交易日。
+- 当日写入才受实时时段窗口约束（`close_review` 15:00 之后放行）；过去交易日的补录以及当日窗口外写入都必须显式 `--backfill`（API `allow_backfill=True`），记录标记 `backfill=true`，且仍必须是有效交易日。补录的盘前/竞价预测默认排除在 Brier、方向与主线命中率之外，`eval report --include-backfill` 仅用于显式复核。
 - 不传 `--coverage / --coverage-band / --data-status` 时，镜像出的 Artifact 会恒为 `status=degraded` 并带 `gate_inputs_missing`，下游无法区分「真降级」与「没传字段」。

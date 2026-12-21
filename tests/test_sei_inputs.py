@@ -10,7 +10,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tools.calculations.sector import calculate_sei_inputs
+from tools.calculations.sector import calculate_sei_inputs, calculate_sector_exhaustion
 
 
 SERVER_PATH = Path(__file__).resolve().parents[1] / "mcp" / "marketgraph-mcp" / "server.py"
@@ -123,6 +123,34 @@ class SeiInputsTest(unittest.TestCase):
         self.assertAlmostEqual(values["relay_failed_ratio"], 0.6, places=4)
         self.assertAlmostEqual(values["break_rate"], 0.3, places=4)
 
+    def test_small_turnover_share_and_zero_promotion_feed_exact_sei(self):
+        """上游产出的百分数（0.75%、1%）与 100% 接力失败率可直接回灌 SEI，不再放大 100 倍或抛异常。"""
+        derived = calculate_sei_inputs(
+            dominant_sectors=DOMINANT, sector_flows=FLOWS, promotion=0.0,
+            sector_break_rates=["0.75%"], leader_turnover_yi=112.5,
+            market_total_amount_yi=15000.0,
+        )
+        values = derived["value"]["values"]
+        self.assertAlmostEqual(values["sector_turnover_share"], 0.75, places=4)
+        self.assertEqual(values["relay_failed_ratio"], 1.0)
+        self.assertAlmostEqual(values["break_rate"], 0.0075, places=4)
+
+        exhaustion = calculate_sector_exhaustion(
+            new_high_shrink_days=0, low_position_spillover=1.0,
+            divergence_ratio=values["divergence_ratio"],
+            relay_failed_ratio=values["relay_failed_ratio"],
+            break_rate=values["break_rate"],
+            sector_turnover_share=values["sector_turnover_share"],
+        )
+        self.assertEqual(exhaustion["status"], "complete")
+        expected = (
+            values["divergence_ratio"] * 20.0
+            + values["relay_failed_ratio"] * 15.0
+            + values["break_rate"] * 15.0
+            + (0.75 / 100.0) / 0.12 * 20.0
+        )
+        self.assertAlmostEqual(exhaustion["value"], round(expected, 4), places=3)
+
 
 class RotationContextSeiWiringTest(unittest.TestCase):
     def setUp(self):
@@ -146,9 +174,11 @@ class RotationContextSeiWiringTest(unittest.TestCase):
                    "days_window": [{"date": f"2026-12-{day:02d}", "red_rate": "60%",
                                     "breadth_precision": "exact"} for day in (3, 4, 7, 8, 9, 10)]}
 
-        def sector_kline(sector, count=130):
+        def sector_kline(sector, count=130, **kwargs):
             returns = {"半导体": "+6.20%", "通信设备": "-2.10%", "医药生物": "-3.40%"}
-            return {"data_status": "ok", "sector_name": sector, "sector_code": "BK0000",
+            return {"data_status": "ok", "sector_taxonomy": "eastmoney_industry",
+                    "source": "P3_Eastmoney_Sector_KLine",
+                    "sector_name": sector, "sector_code": "BK0000",
                     "valid_bars": 120, "recent_5d_return": returns.get(sector, "+1.0%"),
                     "recent_20d_return": "+12.40%", "recent_60d_return": "+25.10%",
                     "ma5": 1010.0, "ma10": 990.0, "ma20": 960.0, "ma60": 900.0,

@@ -131,6 +131,33 @@ class CalculationAliasesTest(unittest.TestCase):
         self.assertTrue(deep["value"]["is_fake_positive_trap"])
         self.assertEqual(calculate_fake_positive_candle()["status"], "unavailable")
 
+    def test_real_bullish_candle_with_pullback_is_not_fake_positive_trap(self):
+        """真实阳线即使自高点回落 ≥1.5%，K 线审计的 fake_positive_trap=False 必须被尊重。"""
+        candle = calculate_fake_positive_candle(
+            open_price=3900.0, high=4020.0, low=3890.0, close=3960.0, previous_close=3932.0,
+        )
+        self.assertFalse(candle["value"]["is_fake_positive"])
+        self.assertFalse(candle["value"]["is_fake_positive_trap"])
+        self.assertGreaterEqual(candle["value"]["intraday_pullback_pct"], 1.5)
+
+        divergence = calculate_market_divergence_index(
+            index_pct=0.8, breadth_ratio=70.0, median_pct=1.0,
+            fake_positive_trap=candle["value"]["is_fake_positive_trap"],
+            intraday_pullback_pct=candle["value"]["intraday_pullback_pct"],
+        )
+        self.assertEqual(divergence["value"]["divergence_type"], "healthy_broad_rise")
+        self.assertEqual(divergence["value"]["score_penalty"], 0.0)
+        self.assertFalse(divergence["value"]["cap_applied"])
+
+        # 仅在完全没有显式陷阱判定时，才允许用回落幅度做历史兼容回退。
+        legacy = calculate_market_divergence_index(
+            index_pct=0.8, breadth_ratio=70.0, median_pct=1.0,
+            intraday_pullback_pct=candle["value"]["intraday_pullback_pct"],
+        )
+        self.assertEqual(legacy["value"]["divergence_type"], "fake_positive_trap")
+        self.assertEqual(legacy["value"]["score_penalty"], 15.0)
+        self.assertTrue(legacy["value"]["cap_applied"])
+
     def test_sentiment_subscores_mapping(self):
         res = calculate_sentiment_subscores(
             up_ratio=58, premium=2.4, promotion=55, break_rate=18, volume_dev=16,

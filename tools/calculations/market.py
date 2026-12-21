@@ -4,6 +4,7 @@ import math
 import re
 
 from tools.probability_contract import SUM_TOLERANCE, probability_scale
+from tools.data_gate import normalize_data_status
 
 from .common import clamp, coerce_percent, require_range, result
 
@@ -180,7 +181,10 @@ def calculate_sentiment_subscores(
         missing.append("volume_dev")
         scores["amount_score"] = None
     else:
-        scores["amount_score"] = clamp(50.0 + coerce_percent("volume_dev", volume_dev, -100.0, 100.0) * 2.5)
+        # 量能偏离是相对均量的百分比，数学上可超过 +100%（成交额大于均量两倍），
+        # 不得把 +100% 当取值上界抛错；得分在本行 clamp 到 0–100 饱和。
+        deviation = coerce_percent("volume_dev", volume_dev, -100.0, float("inf"))
+        scores["amount_score"] = clamp(50.0 + deviation * 2.5)
 
     available = {name: value for name, value in scores.items() if value is not None}
     scored_weight = round(sum(SENTIMENT_WEIGHTS[name] for name in available) * 100, 2)
@@ -1227,7 +1231,10 @@ def assess_catalyst_exhaustion(
     `consecutive_up_days`）均为必填，缺任一即 `N/A`。历史版本用 0/1 默认值，
     空调用会命中 `low` 分支并输出 +0.2 看涨似然加成，等于在无证据时给出
     「底部首发、可跟进」。
-    `cumulative_gain` 可选；缺失时仅不参与 high 判定，不得由默认 0 反向抬高结论。
+    `cumulative_gain` 可选但不可用默认 0 替代：缺失时既不参与 high 判定，也不得满足
+    low 判定所要求的「累计涨幅 < 3%」，结果按 partial 披露缺口，不得给出「底部首发」。
+    催化剂等级只接受明确枚举（heavy/major/high、medium/mid/moderate、
+    light/minor/low）；未知词返回 N/A，不得静默按 medium 继续推演。
 
     自 catalyst-exhaustion-v3 起不再输出 `bayesian_adjustment` 标量似然加成：
     `calculate_bayesian_posterior` 需要 `{up, side, down}` 三态乘子，标量 bonus/penalty
@@ -1247,20 +1254,31 @@ def assess_catalyst_exhaustion(
         yest_gain = float(yesterday_gain)
         exp_gap = float(expected_gap)
         up_days = int(consecutive_up_days)
-        cum_gain = float(cumulative_gain) if cumulative_gain is not None else 0.0
+        cum_gain = float(cumulative_gain) if cumulative_gain is not None else None
     except (TypeError, ValueError):
         return result("N/A", "catalyst-exhaustion-v3", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
-    cat_lvl = str(catalyst_level).lower()
+    cat_lvl = str(catalyst_level).strip().lower()
+    catalyst_aliases = {
+        "heavy": "high", "major": "high", "high": "high",
+        "medium": "medium", "mid": "medium", "moderate": "medium",
+        "light": "low", "minor": "low", "low": "low",
+    }
+    if cat_lvl not in catalyst_aliases:
+        return result("N/A", "catalyst-exhaustion-v3", input_snapshot_id,
+                      ["catalyst_level(invalid)"], "unavailable")
+    catalyst_band = catalyst_aliases[cat_lvl]
 
     is_high_exhaustion = (
-        (yest_gain >= 3.5 or up_days >= 3 or cum_gain >= 10.0)
+        (yest_gain >= 3.5 or up_days >= 3 or (cum_gain is not None and cum_gain >= 10.0))
         and exp_gap >= 2.0
-        and cat_lvl in ("heavy", "major", "high")
+        and catalyst_band == "high"
     )
     is_low_exhaustion = (
-        up_days <= 1 and cum_gain < 3.0 and yest_gain < 2.0
+        cum_gain is not None and up_days <= 1 and cum_gain < 3.0 and yest_gain < 2.0
     )
+    if cum_gain is None:
+        missing.append("cumulative_gain")
 
     if is_high_exhaustion:
         risk = "high"
@@ -1297,7 +1315,8 @@ def assess_catalyst_exhaustion(
             "显式给出 {up, side, down} 三态乘子并披露依据"
         ),
     }
-    return result(value, "catalyst-exhaustion-v3", input_snapshot_id)
+    return result(value, "catalyst-exhaustion-v3", input_snapshot_id, missing,
+                  "partial" if missing else "complete")
 
 
 calculate_catalyst_exhaustion = assess_catalyst_exhaustion
@@ -1369,7 +1388,10 @@ def calculate_market_divergence_index(
     """
     量化全市场二八撕裂与假阳线诱多指数。
     - 严重二八撕裂 (extreme_polarization): 指数上涨 (index_pct >= 0.2) 但全市场红盘率极低 (breadth_ratio <= 35.0 或 median_pct <= -1.0)；
-    - 假阳线诱多 (fake_positive_trap): 指数收红但日内高开低走大阴线（`fake_positive_trap` 为真，或 `intraday_pullback_pct` >= 1.5）；
+    - 假阳线诱多 (fake_positive_trap): 指数收红且 K 线审计确认诱多。显式提供
+      `fake_positive_trap`（或旧别名 `is_fake_positive`）时以其布尔值为准；只有两者都未提供时，
+      才回退到 `intraday_pullback_pct` >= 1.5。真实阳线（收盘 > 开盘）即使自高点回落 >= 1.5%，
+      只要 K 线审计给出 `fake_positive_trap=False`，不得被判为诱多；
     - 健康普涨 (healthy_broad_rise): 指数收红且红盘率 >= 60.0% 且中位数良好 (median_pct >= 0.5)；
     - 中性分化 (neutral): 常态震荡。
 
@@ -1414,7 +1436,11 @@ def calculate_market_divergence_index(
     polarization_index = clamp(polarization_base + breadth_penalty, 0, 100)
 
     is_extreme = idx_p >= 0.2 and (brd_r <= 35.0 or med_p <= -1.0)
-    is_trap = idx_p > 0 and (bool(trap_flag) or (pullback is not None and pullback >= 1.5))
+    if trap_flag is not None:
+        trap_confirmed = bool(trap_flag)
+    else:
+        trap_confirmed = pullback is not None and pullback >= 1.5
+    is_trap = idx_p > 0 and trap_confirmed
 
     if is_extreme:
         div_type = "extreme_polarization"
@@ -1849,25 +1875,34 @@ def calculate_extreme_loss_effect(
     except ValueError:
         return result("N/A", "extreme-loss-effect-v1", input_snapshot_id, ["numeric_parameters"], "unavailable")
 
-    veto_basis = []
+    liquidity_basis = []
     if ld_sealed is not None and ld_sealed >= 30.0:
-        veto_basis.append("limit_down_sealed_amount_yi>=30")
+        liquidity_basis.append("limit_down_sealed_amount_yi>=30")
     if nuc_cnt is not None and nuc_cnt >= 3:
-        veto_basis.append("nuclear_count>=3")
+        liquidity_basis.append("nuclear_count>=3")
     if nuc_max is not None and nuc_max >= 8.0:
-        veto_basis.append("nuclear_sealed_max_yi>=8")
-    is_liquidity_frozen = bool(veto_basis)
-    severe_basis = list(veto_basis)
+        liquidity_basis.append("nuclear_sealed_max_yi>=8")
+    is_liquidity_frozen = bool(liquidity_basis)
+    # 一票否决条件：流动性冻结三项 + 大面集中爆发（big_face_count>=15）。
+    # 跌停家数 >=20 只把亏钱效应定为 severe，不单独触发一票否决，避免
+    # short_term_veto=true 却没有任何 veto_basis 与文案对不上。
+    veto_basis = list(liquidity_basis)
     if face_cnt is not None and face_cnt >= 15:
-        severe_basis.append("big_face_count>=15")
+        veto_basis.append("big_face_count>=15")
+    short_term_veto = bool(veto_basis)
+    severe_basis = list(veto_basis)
     if ld_cnt is not None and ld_cnt >= 20:
         severe_basis.append("limit_down_count>=20")
     is_severe_loss = bool(severe_basis)
 
     if is_severe_loss:
         loss_level = "severe"
-        short_term_veto = True
-        prompt = "【高危预警：流动性踩踏】跌停巨额封死或大面个股集中爆发，高位获利盘不计成本出逃，触发短线接力一票否决，坚决严禁追涨任何连板个股！"
+        if short_term_veto and is_liquidity_frozen:
+            prompt = "【高危预警：流动性踩踏】跌停巨额封死或大面个股集中爆发，高位获利盘不计成本出逃，触发短线接力一票否决，坚决严禁追涨任何连板个股！"
+        elif short_term_veto:
+            prompt = "【高危预警：大面集中爆发】日内冲高回落大面个股达到 15 家，短线亏钱效应极端集中，触发短线接力一票否决，坚决严禁追涨任何连板个股！"
+        else:
+            prompt = "【高危预警：极端亏钱效应】跌停家数达到 20 家，但未触发已声明的流动性冻结或大面集中一票否决条件；仍属极端弱市，严禁追高，仓位按风控预算执行。"
     elif (
         (face_cnt is not None and face_cnt >= 8)
         or (ld_cnt is not None and ld_cnt >= 10)
@@ -1886,6 +1921,7 @@ def calculate_extreme_loss_effect(
         "loss_effect_level": loss_level,
         "short_term_veto": short_term_veto,
         "is_liquidity_frozen": is_liquidity_frozen,
+        "severe_basis": severe_basis,
         "veto_basis": veto_basis,
         "evidence_complete": not missing,
         "metrics": {
@@ -1971,42 +2007,66 @@ def calculate_daily_review_pipeline(
     div_val = divergence_res.get("value") if isinstance(divergence_res.get("value"), dict) else {}
 
     # 3. 情绪五项分项映射与回灌总分
-    raw_in = payload.get("sentiment_raw_inputs") or {}
-    subscores_res = calculate_sentiment_subscores(
-        up_ratio=raw_in.get("up_ratio"),
-        premium=raw_in.get("premium"),
-        promotion=raw_in.get("promotion"),
-        break_rate=raw_in.get("break_rate"),
-        volume_dev=raw_in.get("volume_dev"),
-        input_snapshot_id=input_snapshot_id,
+    # 情绪子源不是 ok（如涨停/炸板/跌停池抓取失败只标 partial）时，只保留定性用途；
+    # 精确情绪分及其下游机会分/仓位预算一律不得消费该块，也不得把缺失池当 0。
+    sent_block = payload.get("sentiment")
+    sent_status = (
+        normalize_data_status(sent_block.get("data_status"))
+        if isinstance(sent_block, dict)
+        else "unavailable"
     )
-    sub_val = subscores_res.get("value") if isinstance(subscores_res.get("value"), dict) else {}
-    eff_coverage = coverage if coverage is not None else sub_val.get("scored_weight")
-    sentiment_res = calculate_market_sentiment_score(
-        breadth_score=sub_val.get("breadth_score"),
-        limit_score=sub_val.get("limit_score"),
-        ladder_score=sub_val.get("ladder_score"),
-        blown_score=sub_val.get("blown_score"),
-        amount_score=sub_val.get("amount_score"),
-        volume_dev=raw_in.get("volume_dev"),
-        up_ratio=raw_in.get("up_ratio"),
-        coverage=eff_coverage,
-        divergence_penalty=div_val.get("score_penalty"),
-        divergence_cap=div_val.get("cap_applied"),
-        input_snapshot_id=input_snapshot_id,
-    )
+    sentiment_gate_ok = ("sentiment" not in payload) or sent_status == "ok"
+    if sentiment_gate_ok:
+        raw_in = payload.get("sentiment_raw_inputs") or {}
+        subscores_res = calculate_sentiment_subscores(
+            up_ratio=raw_in.get("up_ratio"),
+            premium=raw_in.get("premium"),
+            promotion=raw_in.get("promotion"),
+            break_rate=raw_in.get("break_rate"),
+            volume_dev=raw_in.get("volume_dev"),
+            input_snapshot_id=input_snapshot_id,
+        )
+        sub_val = subscores_res.get("value") if isinstance(subscores_res.get("value"), dict) else {}
+        eff_coverage = coverage if coverage is not None else sub_val.get("scored_weight")
+        sentiment_res = calculate_market_sentiment_score(
+            breadth_score=sub_val.get("breadth_score"),
+            limit_score=sub_val.get("limit_score"),
+            ladder_score=sub_val.get("ladder_score"),
+            blown_score=sub_val.get("blown_score"),
+            amount_score=sub_val.get("amount_score"),
+            volume_dev=raw_in.get("volume_dev"),
+            up_ratio=raw_in.get("up_ratio"),
+            coverage=eff_coverage,
+            divergence_penalty=div_val.get("score_penalty"),
+            divergence_cap=div_val.get("cap_applied"),
+            input_snapshot_id=input_snapshot_id,
+        )
+    else:
+        gate_reason = f"sentiment(data_status={sent_status})"
+        sub_val = {}
+        eff_coverage = None
+        subscores_res = result("N/A", "sentiment-subscores-v1", input_snapshot_id,
+                               [gate_reason], "unavailable")
+        sentiment_res = result("N/A", "market-sentiment-v2", input_snapshot_id,
+                               [gate_reason], "unavailable")
 
     # 4. 极端大面与流动性踩踏
-    sent_block = payload.get("sentiment") or {}
-    ext_in = sent_block.get("extreme_loss_inputs") or {}
-    extreme_loss_res = calculate_extreme_loss_effect(
-        limit_down_count=ext_in.get("limit_down_count", sent_block.get("dt_count")),
-        limit_down_sealed_amount_yi=ext_in.get("limit_down_sealed_amount_yi"),
-        nuclear_count=ext_in.get("nuclear_count", ext_in.get("nuclear_count_approx")),
-        big_face_count=ext_in.get("big_face_count"),
-        nuclear_sealed_max_yi=ext_in.get("nuclear_sealed_max_yi"),
-        input_snapshot_id=input_snapshot_id,
-    )
+    sent_block = sent_block if isinstance(sent_block, dict) else {}
+    if sentiment_gate_ok:
+        ext_in = sent_block.get("extreme_loss_inputs") or {}
+        extreme_loss_res = calculate_extreme_loss_effect(
+            limit_down_count=ext_in.get("limit_down_count", sent_block.get("dt_count")),
+            limit_down_sealed_amount_yi=ext_in.get("limit_down_sealed_amount_yi"),
+            nuclear_count=ext_in.get("nuclear_count", ext_in.get("nuclear_count_approx")),
+            big_face_count=ext_in.get("big_face_count"),
+            nuclear_sealed_max_yi=ext_in.get("nuclear_sealed_max_yi"),
+            input_snapshot_id=input_snapshot_id,
+        )
+    else:
+        extreme_loss_res = result(
+            "N/A", "extreme-loss-effect-v1", input_snapshot_id,
+            [f"sentiment(data_status={sent_status})"], "unavailable",
+        )
     ext_val = extreme_loss_res.get("value") if isinstance(extreme_loss_res.get("value"), dict) else {}
 
     # 5. 连板梯队健康度

@@ -120,7 +120,7 @@ class LedgerRoundtripTest(unittest.TestCase):
 
             result = argparse.Namespace(
                 date="2026-09-03", z_atr=0.62, top_sectors="半导体, 低空经济",
-                close=3842.0, high=3855.0, low=3805.0, ledger=ledger,
+                close=3842.0, high=3855.0, low=3805.0, ledger=ledger, backfill=True,
             )
             with redirect_stdout(io.StringIO()):
                 TRACKER.cmd_result(result)
@@ -131,10 +131,12 @@ class LedgerRoundtripTest(unittest.TestCase):
             self.assertEqual(lines[0]["type"], "prediction")
             self.assertEqual(lines[0]["revision"], 1)
             self.assertEqual(lines[0]["market_phase"], "preopen")
+            self.assertIs(lines[0]["backfill"], True)
+            self.assertIs(lines[1]["backfill"], True)
             self.assertEqual(lines[0]["top_sectors"], ["半导体", "低空经济"])
             self.assertEqual(lines[1]["actual_state"], "up")
 
-            report = argparse.Namespace(window=20, ledger=ledger)
+            report = argparse.Namespace(window=20, ledger=ledger, include_backfill=True)
             buffer = io.StringIO()
             with redirect_stdout(buffer):
                 TRACKER.cmd_report(report)
@@ -142,6 +144,34 @@ class LedgerRoundtripTest(unittest.TestCase):
             self.assertIn("Brier Score", output)
             self.assertIn("方向命中率", output)
             self.assertIn("点位有效率", output)
+
+    def test_backfilled_predictions_are_excluded_from_out_of_sample_report_unless_requested(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            ledger = str(Path(temporary) / "predictions.jsonl")
+            rows = [
+                {"type": "prediction", "date": "2026-09-01", "probs": {"up": 60, "side": 30, "down": 10},
+                 "top_sector": "半导体", "r1": 100, "s1": 90},
+                {"type": "result", "date": "2026-09-01", "actual_state": "up", "top_sectors": ["半导体"],
+                 "close": 98, "high": 99, "low": 92},
+                {"type": "prediction", "date": "2026-09-02", "probs": {"up": 10, "side": 20, "down": 70},
+                 "top_sector": "农业", "r1": 100, "s1": 90, "backfill": True},
+                {"type": "result", "date": "2026-09-02", "actual_state": "up", "top_sectors": ["农业"],
+                 "close": 98, "high": 99, "low": 92},
+            ]
+            Path(ledger).write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+            preds, _ = TRACKER.load_ledger(ledger)
+            self.assertEqual(list(preds), ["2026-09-01"])
+            included, _ = TRACKER.load_ledger(ledger, include_backfill=True)
+            self.assertEqual(list(included), ["2026-09-01", "2026-09-02"])
+
+            default_output = io.StringIO()
+            with redirect_stdout(default_output):
+                TRACKER.cmd_report(argparse.Namespace(window=20, ledger=ledger))
+            self.assertIn("三态方向命中率     : 1/1 = 100.0%", default_output.getvalue())
+            full_output = io.StringIO()
+            with redirect_stdout(full_output):
+                TRACKER.cmd_report(argparse.Namespace(window=20, ledger=ledger, include_backfill=True))
+            self.assertIn("三态方向命中率     : 1/2 = 50.0%", full_output.getvalue())
 
 
 class ZatrToStateTest(unittest.TestCase):
@@ -330,6 +360,31 @@ class ReportOutputTest(unittest.TestCase):
                 TRACKER.cmd_report(argparse.Namespace(ledger=ledger, window=20))
             self.assertIn("暂无配对完成", buffer.getvalue())
 
+    def test_report_denominators_only_include_recorded_evidence(self):
+        """缺主线记录不计 Top1 分母；缺 high/low 的点位是不可核验，不用 close 顶替计入。"""
+        with tempfile.TemporaryDirectory() as temporary:
+            ledger = str(Path(temporary) / "predictions.jsonl")
+            rows = [
+                {"type": "prediction", "date": "2026-09-01", "probs": {"up": 60, "side": 30, "down": 10},
+                 "top_sector": "", "top_sectors": [], "r1": 96, "s1": 94},
+                {"type": "result", "date": "2026-09-01", "actual_state": "up", "top_sectors": ["农业"],
+                 "close": 95},
+                {"type": "prediction", "date": "2026-09-02", "probs": {"up": 25, "side": 50, "down": 25},
+                 "top_sector": "半导体", "top_sectors": ["半导体", "PCB"], "r1": 100, "s1": 90},
+                {"type": "result", "date": "2026-09-02", "actual_state": "side", "top_sectors": ["半导体"],
+                 "close": 102, "high": 105, "low": 95},
+            ]
+            Path(ledger).write_text("\n".join(json.dumps(r, ensure_ascii=False) for r in rows) + "\n", encoding="utf-8")
+            buffer = io.StringIO()
+            with redirect_stdout(buffer):
+                TRACKER.cmd_report(argparse.Namespace(window=20, ledger=ledger))
+            output = buffer.getvalue()
+            self.assertIn("主线 Top1 命中率   : 1/1 = 100.0%", output)
+            self.assertIn("主线 Top3>=1 命中率: 1/1 = 100.0%", output)
+            # 09-01 两点位缺 high/low => unverifiable 不计；09-02 r1=100 被 high=105 触及（失败），s1=90 未破（有效）
+            self.assertIn("1/2 = 50.0%", output)
+            self.assertNotIn("1/3 = 33.3%", output)
+
 
 class DailyScoresLedgerTest(unittest.TestCase):
     def test_load_daily_ledger_normalizes_legacy_state_suffix(self):
@@ -349,7 +404,7 @@ class DailyScoresLedgerTest(unittest.TestCase):
                 date="2026-09-04", up_ratio=43.44, premium=1.2, promotion=50.0,
                 break_rate=48.0, volume_dev=-8.0, sentiment_total=62.0,
                 capital_continuity=71.0, opportunity=66.0, top_sector="半导体",
-                daily_ledger=daily,
+                daily_ledger=daily, backfill=True,
             )
             with redirect_stdout(io.StringIO()):
                 TRACKER.cmd_record_daily(record)
@@ -392,7 +447,7 @@ class DailyScoresLedgerTest(unittest.TestCase):
                     date=day, up_ratio=ratio, premium=1.0,
                     promotion=50.0, break_rate=30.0, volume_dev=0.0,
                     sentiment_total=60.0, capital_continuity=None, opportunity=None,
-                    top_sector="", daily_ledger=daily,
+                    top_sector="", daily_ledger=daily, backfill=True,
                 )
                 with redirect_stdout(io.StringIO()):
                     TRACKER.cmd_record_daily(record)
@@ -401,6 +456,7 @@ class DailyScoresLedgerTest(unittest.TestCase):
                 date="2026-09-07", up_ratio=95.0, premium=1.0, promotion=50.0,
                 break_rate=30.0, volume_dev=0.0, sentiment_total=60.0,
                 capital_continuity=None, opportunity=None, top_sector="", daily_ledger=daily,
+                backfill=True,
             )
             with redirect_stdout(io.StringIO()):
                 TRACKER.cmd_record_daily(dup)
@@ -420,7 +476,7 @@ def _daily_namespace(date, daily, **overrides):
     base = dict(
         date=date, up_ratio=None, premium=None, promotion=None, break_rate=None,
         volume_dev=None, sentiment_total=None, capital_continuity=None,
-        opportunity=60.0, top_sector="", daily_ledger=daily,
+        opportunity=60.0, top_sector="", daily_ledger=daily, backfill=True,
     )
     base.update(overrides)
     return argparse.Namespace(**base)

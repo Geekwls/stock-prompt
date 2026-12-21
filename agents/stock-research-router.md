@@ -40,6 +40,6 @@ description:
 ## 二、交易员实战四大风控硬纪律
 
 1. **次日全局仓位总控**：一律以 `calculate_tactical_position_budget` 输出为准（情绪分、Regime、二八撕裂、大面率、`short_term_veto` 共同约束），路由层不写死仓位数值；弱市修复期 S1 基准上限 30%，再按门禁压缩，始终保留现金安全垫。
-2. **极端大面与流动性黑洞一票否决**：以 `calculate_extreme_loss_effect` 的 `short_term_veto` 为准；例如跌停封单 $\ge 30$ 亿、核按钮 $\ge 3$ 家或大面家数 $\ge 15$ 时禁止任何接力开仓。
+2. **极端大面与流动性黑洞一票否决**：以 `calculate_extreme_loss_effect` 的 `short_term_veto` 为准；跌停封单 $\ge 30$ 亿、核按钮 $\ge 3$ 家、单只一字跌停封单 $\ge 8$ 亿或大面家数 $\ge 15$ 时触发（`veto_basis` 逐项列明）并禁止任何接力开仓。跌停家数 $\ge 20$ 只定级 `severe` 并警示，不单独触发一票否决。
 3. **板块容量硬门槛**：调用 `validate_sector_capacity`；`micro_niche`（份额 $< 2\%$ 且未达绝对额门槛）严禁评定为主线；超级主线需份额 $\ge 4\%$ 且绝对额达标（默认 180 亿，随两市基准缩放）。
 4. **阶梯移动止盈与逆势加仓硬拦截**：以 `calculate_dynamic_trailing_stop` 为准（浮盈 $\ge 8\%$ 移动至成本 $+0.5\%$ 保本线，浮盈 $\ge 20\%$ 锚定 10 日线）；持仓浮亏且空头破位时由 `validate_stock_hard_gate` 一票否决逆势摊平补仓。

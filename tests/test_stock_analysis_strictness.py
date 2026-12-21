@@ -76,6 +76,24 @@ class ChipAndTrailingStrictnessTest(unittest.TestCase):
         self.assertEqual(res["status"], "unavailable")
         self.assertIn("current_price>0", res["missing"])
 
+    def test_trailing_stop_missing_highest_price_uses_current_price(self):
+        res = calculate_dynamic_trailing_stop(entry_price=10.0, current_price=12.0)
+        self.assertEqual(res["status"], "complete")
+        self.assertEqual(res["value"]["highest_price"], 12.0)
+        self.assertEqual(res["value"]["stage"], "profit_lock_major")
+
+    def test_hard_gate_invalid_bar_count_is_unavailable_not_type_error(self):
+        for bad in ("abc", -1):
+            with self.subTest(bar_count=bad):
+                res = validate_stock_hard_gate(
+                    bar_count=bad, adjusted=True, benchmark_complete=True, industry_complete=True,
+                )
+                self.assertEqual(res["status"], "unavailable")
+                self.assertIs(res["value"], False)
+                self.assertFalse(res["entry_allowed"])
+                self.assertTrue(res["missing"])
+                self.assertEqual(res["blocked_reason"], "data_mode_unavailable")
+
 
 class ArchetypeInputTest(unittest.TestCase):
     def test_non_numeric_turnover_is_rejected(self):

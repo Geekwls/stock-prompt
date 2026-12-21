@@ -119,10 +119,16 @@ def set_cached(key: str, data: Any, ttl: int = CACHE_TTL_SECONDS):
         }
 
 
-def ttl_for_history(latest_date_str: Optional[str]) -> int:
-    """根据数据日期确定 TTL：收盘历史定格数据采用长缓存，当日或未注明采用短缓存。"""
+def ttl_for_history(latest_date_str: Optional[str], live: bool = False) -> int:
+    """根据数据日期与序列性质确定 TTL。
+
+    - 固定历史日期且 `live=False`：数据已定格，采用长缓存；
+    - 当前动态最新序列（`live=True`，如盘前抓到的最新日K/成交额）：即使 last date
+      还是昨日，也可能在开盘、盘中、收盘后滚动更新，必须用短 TTL 让今天晚些时候
+      的同一调用重新取数，不能缓存 24 小时。`latest_date_str` 缺省同样短缓存。
+    """
     try:
-        if latest_date_str and str(latest_date_str)[:10] < datetime.now().strftime("%Y-%m-%d"):
+        if not live and latest_date_str and str(latest_date_str)[:10] < datetime.now().strftime("%Y-%m-%d"):
             return HISTORICAL_CACHE_TTL_SECONDS
     except Exception:
         pass

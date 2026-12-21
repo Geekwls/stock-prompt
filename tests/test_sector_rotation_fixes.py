@@ -175,6 +175,34 @@ class CapitalSeesawEvidenceTest(unittest.TestCase):
         self.assertEqual(res["value"]["matched_keywords"], [])
         self.assertTrue(res["value"]["seesaw_counterpart"])
 
+    def test_non_lifecycle_and_unknown_states_are_unavailable_not_optimistic(self):
+        for invalid in ("无主线", "证据不足", "markup"):
+            with self.subTest(state=invalid):
+                res = map_capital_seesaw_matrix(current_mainline="AI算力", current_lifecycle=invalid)
+                self.assertEqual(res["status"], "unavailable")
+                self.assertEqual(res["value"], "N/A")
+                self.assertIn("current_lifecycle", res["missing"])
+        from tools.calculations.sector import calculate_lifecycle_state
+        for invalid in ("无主线", "证据不足", "", "未知阶段"):
+            with self.subTest(state=invalid):
+                res = calculate_lifecycle_state(invalid, accepted=True, capital_continuity=90)
+                self.assertEqual(res["status"], "unavailable")
+                self.assertEqual(res["value"], "N/A")
+                self.assertIn("current_state", res["missing"])
+
+        # 新版报告阶段词必须经规范映射后再参与状态机，不得原样透传
+        formed = calculate_lifecycle_state("形成", accepted=True, capital_continuity=90)
+        self.assertEqual(formed["status"], "complete")
+        self.assertEqual(formed["value"], "强化期")
+        self.assertEqual(formed["transition_rule"], "confirmation")
+        self.assertEqual(
+            calculate_lifecycle_state("启动", accepted=True, capital_continuity=90)["value"],
+            formed["value"],
+        )
+        diffused = calculate_lifecycle_state("扩散")
+        self.assertEqual(diffused["value"], "加速期")
+        self.assertEqual(diffused["transition_rule"], "hold")
+
 
 class RotationMigrationTest(unittest.TestCase):
     def test_persistence_and_spike_separation(self):

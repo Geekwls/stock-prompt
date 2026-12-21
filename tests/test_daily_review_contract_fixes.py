@@ -77,6 +77,7 @@ class SentimentNormalizationAndOrderTest(unittest.TestCase):
 
         ctx = {
             "payload": {
+                "sentiment": {"data_status": "ok"},
                 "sentiment_raw_inputs": {
                     "up_ratio": 60.0, "premium": None, "promotion": 40.0,
                     "break_rate": 20.0, "volume_dev": 5.0,

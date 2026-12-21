@@ -3,6 +3,7 @@
 import random
 import threading
 import time
+import http.client
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -137,9 +138,16 @@ def http_get(url: str, timeout: int = 4, encoding: str = "utf-8") -> str:
     hostname = parsed.hostname
     if parsed.scheme != "https" or hostname not in ALLOWED_HTTP_HOSTS:
         raise ValueError("仅允许访问预设的 HTTPS 金融数据源")
+    # 客户端侧 URL 编码/格式校验发生在任何网络 I/O 之前：非法股票代码拼出的
+    # 非 ASCII/控制字符 URL 是调用方输入错误，不是上游主机故障，绝不能计入
+    # 主机级熔断（否则 3 个坏代码就会让该域名的正常代码全部不可用）。
+    try:
+        url.encode("ascii")
+        req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    except (UnicodeError, ValueError) as exc:
+        raise ValueError("请求 URL 编码或格式非法，未发出请求，不计入主机熔断") from exc
     _breaker_check(hostname)
     _throttle_host(hostname)
-    req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     last_exc: Optional[Exception] = None
     for attempt in range(MAX_HTTP_RETRIES):
         try:
@@ -159,6 +167,10 @@ def http_get(url: str, timeout: int = 4, encoding: str = "utf-8") -> str:
             else:
                 _release_half_open_on_pass(hostname)
             raise
+        except (UnicodeError, http.client.InvalidURL) as exc:
+            # urlopen 在建立连接前就可能因本地编码/URL 解析失败抛错；这类错误
+            # 没有发出请求，也不代表行情主机健康状态，不重试、不计熔断。
+            raise ValueError("请求 URL 编码或格式非法，未发出请求，不计入主机熔断") from exc
         except Exception as exc:
             last_exc = exc
             if attempt < MAX_HTTP_RETRIES - 1:

@@ -290,6 +290,7 @@ class RotationFourLayerInputsTest(unittest.TestCase):
         kline_by_name = {
             "消费电子": {
                 "source": "P3_THS_Sector_Kline", "data_status": "ok",
+                "sector_taxonomy": "ths_industry",
                 "sector_name": "消费电子", "requested_name": "消费电子",
                 "ths_code": "bk_881124", "valid_bars": 60,
                 "latest_date": "2026-12-10", "latest_close": 100.0,
@@ -302,6 +303,7 @@ class RotationFourLayerInputsTest(unittest.TestCase):
             },
             "半导体": {
                 "source": "P3_THS_Sector_Kline", "data_status": "ok",
+                "sector_taxonomy": "ths_industry",
                 "sector_name": "半导体", "requested_name": "半导体",
                 "ths_code": "bk_881121", "valid_bars": 60,
                 "latest_date": "2026-12-10", "latest_close": 95.0,
@@ -380,7 +382,8 @@ class RotationFourLayerInputsTest(unittest.TestCase):
         tf = payload["timeframe_inputs"]
         self.assertEqual(tf["duration_days"], 12)
         self.assertEqual(tf["trend_ma20_slope"], "up")
-        self.assertEqual(tf["trend_ma20_slope_source"], "index_trend.SHCI.ma20_slope")
+        self.assertEqual(tf["trend_ma20_slope_source"],
+                         "dominant_sectors_kline[消费电子].ma20_slope")
         self.assertIsNone(tf["catalyst_scope"])
         self.assertIn("catalyst_scope", tf["unavailable"])
         self.assertTrue(tf["derivable_inputs_ready"])
@@ -393,8 +396,12 @@ class RotationFourLayerInputsTest(unittest.TestCase):
         self.assertAlmostEqual(l2["market_amount_ratio"], 1.25, places=4)
 
         l3 = payload["leader_core_inputs"]
-        self.assertEqual(l3["core_trend"], "above_ma5")
-        self.assertEqual(l3["core_net_flow"], 5.0)
+        # Layer 3 的 core_* 必须是中军个股证据；板块指数趋势/板块净流入不得冒充
+        self.assertIsNone(l3["core_trend"])
+        self.assertIsNone(l3["core_net_flow"])
+        self.assertIn("core_trend", l3["unavailable"])
+        self.assertIn("core_net_flow", l3["unavailable"])
+        self.assertIn("中军", l3["unavailable_reasons"]["core_trend"])
         self.assertEqual(l3["leader_state"], "limit_up")
         self.assertEqual(l3["leader_height"], 4)
         self.assertIsNone(l3["inner_up_ratio"])
@@ -447,9 +454,11 @@ class RotationFourLayerInputsTest(unittest.TestCase):
         breadth = {"data_status": "ok", "days_window": [{"date": "2026-12-10"}],
                    "latest_exact_snapshot": {"date": "2026-12-10", "red_rate": "50%"}}
 
-        def sector_kline(sector, count=130):
+        def sector_kline(sector, count=130, **kwargs):
             return {
                 "data_status": "ok",
+                "sector_taxonomy": "eastmoney_industry",
+                "source": "P3_Eastmoney_Sector_KLine",
                 "sector_name": "燃气" if sector == "电池" else sector,
                 "sector_code": "BK1033" if sector == "电池" else "BK1036",
                 "valid_bars": 60, "latest_close": 100.0, "ma5": 98.0, "ma20": 90.0,
@@ -472,6 +481,48 @@ class RotationFourLayerInputsTest(unittest.TestCase):
         self.assertIn("taxonomy_mismatch", dominant["failed_reasons"]["电池"])
         self.assertFalse(dominant["taxonomy_validation"]["consistent"])
         self.assertEqual(len(dominant["taxonomy_validation"]["mismatched"]), 1)
+
+    def test_eastmoney_fund_disables_ths_kline_primary_and_rejects_ths_payload(self):
+        """东财资金流不得以同花顺 K 线冒充：请求时禁用 THS 主源，返回 THS 口径必须拒绝。"""
+        fund = {
+            "source": "P3_Eastmoney_Sector_Fund_Flow", "data_status": "ok",
+            "date": "2026-12-10", "sector_taxonomy": "eastmoney_industry",
+            "top_inflow_sectors": [
+                {"name": "半导体", "code": "BK1036", "turnover_billion": 480.0,
+                 "net_inflow_billion": "+12.00 亿"},
+            ],
+            "top_outflow_sectors": [],
+        }
+        idx = {"data_status": "ok", "indices": {"SHCI": {"days": [
+            {"date": "2026-12-09", "close": 3600.0},
+            {"date": "2026-12-10", "close": 3610.0},
+        ]}}}
+        breadth = {"data_status": "ok", "days_window": [{"date": "2026-12-10"}],
+                   "latest_exact_snapshot": {"date": "2026-12-10", "red_rate": "50%"}}
+        seen_kwargs = []
+
+        def mislabeled_ths_kline(sector, count=130, **kwargs):
+            seen_kwargs.append(kwargs)
+            return {
+                "source": "P3_THS_Sector_Kline", "data_status": "ok",
+                "sector_taxonomy": "ths_industry", "sector_name": sector,
+                "sector_code": "bk_881121", "valid_bars": 60,
+                "latest_close": 100.0, "ma5": 98.0, "ma20": 90.0,
+            }
+
+        with patch.object(SERVER, "fetch_sector_fund_flow", return_value=fund), \
+             patch.object(SERVER, "fetch_index_kline", return_value=idx), \
+             patch.object(SERVER, "fetch_market_breadth", return_value=breadth), \
+             patch.object(SERVER, "fetch_sector_kline", side_effect=mislabeled_ths_kline), \
+             patch.object(SERVER, "fetch_limit_up_ladder", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_market_sentiment", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_full_market_snapshot", return_value={"data_status": "unavailable"}), \
+             patch.object(SERVER, "fetch_sector_limit_quality", return_value={"data_status": "unavailable"}):
+            res = SERVER.fetch_rotation_context(days=5, sector_count=10)
+
+        self.assertEqual(seen_kwargs, [{"prefer_ths": False}])
+        self.assertNotIn("dominant_sectors_kline", res["payload"])
+        self.assertIn("dominant_sectors_kline", res["missing"])
 
 
 if __name__ == "__main__":

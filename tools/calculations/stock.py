@@ -383,6 +383,16 @@ def validate_stock_hard_gate(bar_count=None, adjusted=None, benchmark_complete=N
         is_suspended=is_suspended if shortcut_mode else False,
         input_snapshot_id=input_snapshot_id,
     )
+    if not isinstance(mode.get("value"), dict):
+        # bar_count 非数字/负数等非法输入会让数据模式函数返回 N/A（value 为字符串）；
+        # 硬门禁必须原样转为不可用布尔结论，不得继续索引 mode["value"]["mode"] 抛 TypeError。
+        return result(
+            False, "stock-hard-gate-v3", input_snapshot_id,
+            list(mode.get("missing") or ["bar_count"]), "unavailable",
+            data_mode=None, tactical_gate_blocked=False, tactical_warning=None,
+            entry_allowed=False, position_cap=None, blocked_reason="data_mode_unavailable",
+            st_status="unverified", sector_lifecycle_canonical=None,
+        )
     missing = list(mode.get("missing", []))
     st_status = "unverified"
     if shortcut_mode and is_st is not None:
@@ -585,7 +595,7 @@ def calculate_risk_reward(entry=None, stop=None, targets=None, friction=0.0, inp
 def calculate_dynamic_trailing_stop(
     entry_price=0.0,
     current_price=0.0,
-    highest_price=0.0,
+    highest_price=None,
     ma5=None,
     ma10=None,
     input_snapshot_id=None,
@@ -594,7 +604,7 @@ def calculate_dynamic_trailing_stop(
     阶梯式动态移动止盈保护线计算。
     - entry_price: 买入建仓成本价
     - current_price: 当前现价
-    - highest_price: 建仓以来的最高价
+    - highest_price: 建仓以来的最高价；缺失（None）时以当前正数现价代替
     - ma5 / ma10: 5日与10日均线
     """
     try:
@@ -644,4 +654,3 @@ def calculate_dynamic_trailing_stop(
         "action_advice": advice,
     }
     return result(value, "dynamic-trailing-stop-v1", input_snapshot_id)
-

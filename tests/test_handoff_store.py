@@ -64,7 +64,7 @@ class HandoffStoreTest(unittest.TestCase):
             self.assertEqual(STORE.state_root(), Path(temporary) / "state")
 
     def test_prepare_and_atomic_write(self):
-        prepared = STORE.prepare_handoff(payload(), model_version="7.0.0")
+        prepared = STORE.prepare_handoff(payload(), model_version="7.0.0", allow_backfill=True)
         with tempfile.TemporaryDirectory() as temporary:
             path = STORE.atomic_write(prepared, Path(temporary))
             saved = json.loads(path.read_text(encoding="utf-8"))
@@ -75,7 +75,7 @@ class HandoffStoreTest(unittest.TestCase):
     def test_legacy_enums_are_normalized_on_write_and_read(self):
         legacy = payload(report_type="close_review")
         legacy["regime_namespace"] = "daily-s0-s6"
-        prepared = STORE.prepare_handoff(legacy, model_version="7.0.0")
+        prepared = STORE.prepare_handoff(legacy, model_version="7.0.0", allow_backfill=True)
         self.assertEqual(prepared["report_type"], "daily")
         self.assertEqual(prepared["regime_namespace"], "market-s0-s6")
         with tempfile.TemporaryDirectory() as temporary:
@@ -90,15 +90,15 @@ class HandoffStoreTest(unittest.TestCase):
         bad = payload()
         bad["coverage"] = "很多"
         with self.assertRaisesRegex(ValueError, "coverage"):
-            STORE.prepare_handoff(bad)
+            STORE.prepare_handoff(bad, allow_backfill=True)
 
     def test_stock_handoffs_are_isolated_by_subject(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            first = STORE.prepare_handoff(payload(report_type="stock"), "7.0.0")
+            first = STORE.prepare_handoff(payload(report_type="stock"), "7.0.0", allow_backfill=True)
             second_payload = payload(report_type="stock")
             second_payload["subject"] = {"type": "stock", "id": "600519", "name": "贵州茅台"}
-            second = STORE.prepare_handoff(second_payload, "7.0.0")
+            second = STORE.prepare_handoff(second_payload, "7.0.0", allow_backfill=True)
             first_path = STORE.atomic_write(first, root)
             second_path = STORE.atomic_write(second, root)
             self.assertNotEqual(first_path, second_path)
@@ -111,7 +111,7 @@ class HandoffStoreTest(unittest.TestCase):
 
     def test_stock_handoff_requires_subject(self):
         with self.assertRaisesRegex(ValueError, "subject"):
-            STORE.prepare_handoff(payload(report_type="stock") | {"subject": None})
+            STORE.prepare_handoff(payload(report_type="stock") | {"subject": None}, allow_backfill=True)
 
     def test_structured_trigger_is_validated(self):
         item = payload()
@@ -135,7 +135,7 @@ class HandoffStoreTest(unittest.TestCase):
         # 读取路径（validate_handoff 默认）保持宽松，历史文件仍可读
         self.assertEqual(STORE.validate_handoff(item), [])
         with self.assertRaisesRegex(ValueError, "review_delta"):
-            STORE.prepare_handoff(item, "8.1.6")
+            STORE.prepare_handoff(item, "8.1.6", allow_backfill=True)
 
     def test_daily_write_rejects_non_trading_day(self):
         weekend = payload(as_of="2026-09-05 15:00 +08:00")  # 星期六
@@ -148,15 +148,15 @@ class HandoffStoreTest(unittest.TestCase):
         # 读取路径保持宽松
         self.assertEqual(STORE.validate_handoff(item), [])
         with self.assertRaisesRegex(ValueError, "review_delta"):
-            STORE.prepare_handoff(item, "8.1.13")
-        allowed = STORE.prepare_handoff(payload(report_type="prediction"), "8.1.13")
+            STORE.prepare_handoff(item, "8.1.13", allow_backfill=True)
+        allowed = STORE.prepare_handoff(payload(report_type="prediction"), "8.1.13", allow_backfill=True)
         self.assertEqual(allowed["report_type"], "prediction")
 
     def test_rotation_and_stock_do_not_require_review_delta(self):
         for report_type in ("rotation", "stock"):
             item = payload(report_type=report_type)
             item.pop("review_delta")
-            prepared = STORE.prepare_handoff(item, "8.1.13")
+            prepared = STORE.prepare_handoff(item, "8.1.13", allow_backfill=True)
             self.assertEqual(prepared["report_type"], report_type)
 
     def test_optional_handoff_status_is_validated(self):
@@ -188,13 +188,13 @@ class HandoffStoreTest(unittest.TestCase):
 
     def test_gate_fields_are_validated_on_write(self):
         item = payload() | {"data_status": "ok", "coverage_band": "high"}
-        prepared = STORE.prepare_handoff(item, "8.1.6")
+        prepared = STORE.prepare_handoff(item, "8.1.6", allow_backfill=True)
         self.assertEqual(prepared["data_status"], "ok")
         self.assertEqual(prepared["coverage_band"], "high")
         with self.assertRaisesRegex(ValueError, "data_status"):
-            STORE.prepare_handoff(payload() | {"data_status": "degraded"}, "8.1.6")
+            STORE.prepare_handoff(payload() | {"data_status": "degraded"}, "8.1.6", allow_backfill=True)
         with self.assertRaisesRegex(ValueError, "coverage_band"):
-            STORE.prepare_handoff(payload() | {"coverage_band": "great"}, "8.1.6")
+            STORE.prepare_handoff(payload() | {"coverage_band": "great"}, "8.1.6", allow_backfill=True)
 
     def test_handoff_artifact_is_complete_with_gate_fields(self):
         from tools.artifacts import adapters
@@ -213,7 +213,7 @@ class HandoffStoreTest(unittest.TestCase):
     def test_latest_skips_corrupt_and_uses_weekday_window(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            STORE.atomic_write(STORE.prepare_handoff(payload(), "7.0.0"), root)
+            STORE.atomic_write(STORE.prepare_handoff(payload(), "7.0.0", allow_backfill=True), root)
             (root / "handoff-20260905-daily.json").write_text("not-json", encoding="utf-8")
             latest = STORE.select_latest(root, within_trading_days=2, reference=date(2026, 9, 7))
             self.assertEqual(latest["handoff"]["trading_date"], "2026-09-04")
@@ -223,7 +223,7 @@ class HandoffStoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             before_holiday = payload(as_of="2026-02-13 15:00 +08:00")
-            STORE.atomic_write(STORE.prepare_handoff(before_holiday, "7.1.0"), root)
+            STORE.atomic_write(STORE.prepare_handoff(before_holiday, "7.1.0", allow_backfill=True), root)
             latest = STORE.select_latest(root, within_trading_days=1, reference=date(2026, 2, 23))
             self.assertEqual(latest["calendar_precision"], "holiday_calendar")
             self.assertEqual(latest["handoff"]["trading_date"], "2026-02-13")
@@ -232,7 +232,7 @@ class HandoffStoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             older = payload(as_of="2026-09-03 15:00 +08:00")
-            STORE.atomic_write(STORE.prepare_handoff(older, "7.0.0"), root)
+            STORE.atomic_write(STORE.prepare_handoff(older, "7.0.0", allow_backfill=True), root)
             # reference=周一 9/7、within=1：工作日窗口只有 9/7，9/3 只能靠文件日期窗口（≤10 自然日）入选
             latest = STORE.select_latest(
                 root, within_trading_days=1, reference=date(2026, 9, 7),
@@ -245,7 +245,7 @@ class HandoffStoreTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             stale = payload(as_of="2026-08-20 15:00 +08:00")
-            STORE.atomic_write(STORE.prepare_handoff(stale, "7.0.0"), root)
+            STORE.atomic_write(STORE.prepare_handoff(stale, "7.0.0", allow_backfill=True), root)
             latest = STORE.select_latest(root, within_trading_days=3, reference=date(2026, 9, 7))
             self.assertIsNone(latest)
 
@@ -256,9 +256,9 @@ class HandoffStoreTest(unittest.TestCase):
             calendar.write_text(json.dumps({
                 "trading_days": ["2026-08-31", "2026-09-01", "2026-09-02", "2026-09-03", "2026-09-07"],
             }), encoding="utf-8")
-            STORE.atomic_write(STORE.prepare_handoff(payload(as_of="2026-09-04 15:00 +08:00"), "7.0.0"), root)
+            STORE.atomic_write(STORE.prepare_handoff(payload(as_of="2026-09-04 15:00 +08:00"), "7.0.0", allow_backfill=True), root)
             in_window = payload(as_of="2026-09-03 15:00 +08:00")
-            STORE.atomic_write(STORE.prepare_handoff(in_window, "7.0.0"), root)
+            STORE.atomic_write(STORE.prepare_handoff(in_window, "7.0.0", allow_backfill=True), root)
             latest = STORE.select_latest(
                 root, within_trading_days=3, reference=date(2026, 9, 7), calendar_path=str(calendar),
             )

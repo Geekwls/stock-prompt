@@ -71,18 +71,30 @@ class SectorAdvancedCalculationTest(unittest.TestCase):
         self.assertEqual(calculate_sector_exhaustion(auto_derive=True)["value"], "N/A")
 
     def test_ratio_disambiguation(self):
-        # 1. 裸数值 1 或 1.0 必须熔断报错，防止 100 倍歧义
-        with self.assertRaises(ValueError) as ctx:
-            calculate_sector_exhaustion(divergence_ratio=1, auto_derive=True)
-        self.assertIn("存在 1% 与 100% 的 100 倍比例歧义", str(ctx.exception))
+        # 1. 数值 1 / 1.0 按 0–1 比例口径明确等于 100%，不再把合法边界值当歧义抛异常。
+        res_one_int = calculate_sector_exhaustion(
+            new_high_shrink_days=0, relay_risk=0, capital_spillover=0,
+            divergence_ratio=1, auto_derive=True,
+        )
+        res_one_float = calculate_sector_exhaustion(
+            new_high_shrink_days=0, relay_risk=0, capital_spillover=0,
+            divergence_ratio=1.0, auto_derive=True,
+        )
+        self.assertEqual(res_one_int["value"], 20.0)
+        self.assertEqual(res_one_float["value"], 20.0)
 
-        with self.assertRaises(ValueError) as ctx:
-            calculate_sector_exhaustion(divergence_ratio=1.0, auto_derive=True)
-        self.assertIn("存在 1% 与 100% 的 100 倍比例歧义", str(ctx.exception))
+        # 晋级率为 0 时推导出的接力失败率 1.0 必须可直接计算，不得抛异常。
+        relay_full = calculate_sector_exhaustion(
+            new_high_shrink_days=0, divergence_ratio=0, break_rate=0,
+            sector_turnover_share=0, low_position_spillover=1.0,
+            relay_failed_ratio=1.0,
+        )
+        self.assertEqual(relay_full["status"], "complete")
+        self.assertAlmostEqual(relay_full["value"], 15.0, places=4)
 
-        with self.assertRaises(ValueError) as ctx:
-            calculate_capital_continuity(amount_ratio=1.0, break_rate=1)
-        self.assertIn("存在 1% 与 100% 的 100 倍比例歧义", str(ctx.exception))
+        continuity_full = calculate_capital_continuity(amount_ratio=1.0, break_rate=1)
+        self.assertEqual(continuity_full["status"], "complete")
+        self.assertAlmostEqual(continuity_full["value"], 60.0, places=4)
 
         # 2. 百分比字符串无歧义解析：'1%' 严格等同于 0.01
         res_pct_str = calculate_sector_exhaustion(
@@ -124,6 +136,35 @@ class SectorAdvancedCalculationTest(unittest.TestCase):
         cap_pct = calculate_capital_continuity(amount_ratio=1.0, break_rate="25%")
         cap_dec = calculate_capital_continuity(amount_ratio=1.0, break_rate=0.25)
         self.assertEqual(cap_pct["value"], cap_dec["value"])
+
+    def test_turnover_share_is_percent_and_not_rescaled_as_ratio(self):
+        """0.75% / 1% 必须按百分数口径参与 SEI，不得放大成 75% / 100% 或抛异常。"""
+        low_share = calculate_sector_exhaustion(
+            new_high_shrink_days=0, divergence_ratio=0, relay_failed_ratio=0,
+            break_rate=0, sector_turnover_share=0.75, low_position_spillover=1.0,
+        )
+        # 成交占比 0.75% / 12% × 20 = 1.25；旧实现按 75% 得 20 分会把 SEI 抬到 25.5。
+        self.assertEqual(low_share["status"], "complete")
+        self.assertAlmostEqual(low_share["value"], 1.25, places=4)
+        self.assertAlmostEqual(low_share["derived_components"]["capital_spillover"], 1.25, places=4)
+
+        one_percent = calculate_sector_exhaustion(
+            new_high_shrink_days=0, divergence_ratio=0, relay_failed_ratio=0,
+            break_rate=0, sector_turnover_share=1, low_position_spillover=1.0,
+        )
+        self.assertAlmostEqual(one_percent["value"], (1 / 100.0) / 0.12 * 20.0, places=2)
+
+        twelve_percent = calculate_sector_exhaustion(
+            new_high_shrink_days=0, divergence_ratio=0, relay_failed_ratio=0,
+            break_rate=0, sector_turnover_share=12, low_position_spillover=1.0,
+        )
+        self.assertAlmostEqual(twelve_percent["value"], 20.0, places=4)
+
+        with self.assertRaises(ValueError):
+            calculate_sector_exhaustion(
+                new_high_shrink_days=0, divergence_ratio=0, relay_failed_ratio=0,
+                break_rate=0, sector_turnover_share=120, low_position_spillover=1.0,
+            )
 
 
 

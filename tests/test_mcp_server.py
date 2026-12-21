@@ -120,6 +120,13 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         SERVER.set_cached(dated_key, "y", ttl=CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
         self.assertEqual(SERVER.CACHE_STORE[dated_key]["ttl"], CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
 
+    def test_live_latest_series_never_gets_long_history_ttl(self):
+        """盘前抓到昨日最新数据仍是动态序列，必须短缓存，收盘后才会重新取数。"""
+        old = "2026-09-04"
+        self.assertEqual(SERVER.ttl_for_history(old), CACHE_MODULE.HISTORICAL_CACHE_TTL_SECONDS)
+        self.assertEqual(SERVER.ttl_for_history(old, live=True), SERVER.CACHE_TTL_SECONDS)
+        self.assertEqual(SERVER.ttl_for_history(None, live=True), SERVER.CACHE_TTL_SECONDS)
+
     def test_cache_active_expiry_cleanup(self):
         """测试主动过期扫描机制与写入时的主动清扫"""
         SERVER.set_cached("k_valid", "ok", ttl=100)
@@ -398,9 +405,76 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         res = SERVER.fetch_market_sentiment()  # 当日: 各上游失败 => partial, 不伪造情绪结论
         self.assertEqual(res["data_status"], "partial")
         # partial 保留已成功字段，缺失项显式列出且不得参与精确计算
-        self.assertIn("market_broad_status", res)
         self.assertEqual(res["data_status"], "partial")
+        self.assertIsNone(res["zt_count"])
+        self.assertIsNone(res["zb_count"])
+        self.assertIsNone(res["dt_count"])
+        self.assertIsNone(res["exact_break_rate"])
+        self.assertIsNone(res["max_ladder_height"])
+        self.assertIsNone(res["total_turnover_billion"])
+        extreme = res["extreme_loss_inputs"]
+        for key in ("limit_down_count", "limit_down_sealed_amount_yi",
+                    "nuclear_count_approx", "nuclear_sealed_max_yi"):
+            self.assertIsNone(extreme[key])
         self.assertIn("zt_count", res["missing_fields"])
+        self.assertIn("dt_count", res["missing_fields"])
+
+    @patch.object(SERVER, "_now_cn", return_value=datetime(2026, 9, 4, 16, 0))
+    @patch.object(SERVER, "http_get")
+    def test_market_sentiment_single_pool_failure_stays_missing_not_zero(self, mock_get, _mock_now):
+        """跌停池抓取失败时，跌停家数与封单金额必须保持 None；成功的涨停/炸板仍需保留。"""
+        def fake_get(url, timeout=4, encoding="utf-8"):
+            if "qt.gtimg.cn" in url:
+                return ('v_s_sh000001="1~上证指数~000001~3850.20~+12.30~+0.32~120000~45000000~0~650000.00";'
+                        'v_s_sz399001="1~深证成指~399001~11500.50~+25.10~+0.22~150000~55000000~0~520000.00";')
+            if "getTopicZTPool" in url:
+                return json.dumps({"data": {"pool": [{"c": "000001", "lbc": 3}]}})
+            if "getTopicZBPool" in url:
+                return json.dumps({"data": {"pool": [{"c": "000002"}]}})
+            if "getTopicDTPool" in url:
+                raise OSError("dt pool down")
+            raise AssertionError("unexpected url: " + url)
+
+        mock_get.side_effect = fake_get
+        res = SERVER.fetch_market_sentiment("2026-09-04")
+        self.assertEqual(res["data_status"], "partial")
+        self.assertEqual(res["zt_count"], 1)
+        self.assertEqual(res["zb_count"], 1)
+        self.assertEqual(res["exact_break_rate"], "50.00%")
+        self.assertEqual(res["max_ladder_height"], "3 连板")
+        self.assertIsNone(res["dt_count"])
+        self.assertIsNone(res["extreme_loss_inputs"]["limit_down_count"])
+        self.assertIsNone(res["extreme_loss_inputs"]["limit_down_sealed_amount_yi"])
+        self.assertIsNone(res["extreme_loss_inputs"]["nuclear_count_approx"])
+        self.assertIsNone(res["extreme_loss_inputs"]["nuclear_sealed_max_yi"])
+        for key in ("dt_count", "limit_down_sealed_amount_yi", "nuclear_count_approx",
+                    "nuclear_sealed_max_yi"):
+            self.assertIn(key, res["missing_fields"])
+
+    @patch.object(SERVER, "_now_cn", return_value=datetime(2026, 12, 19, 10, 0))
+    @patch.object(SERVER, "http_get", side_effect=AssertionError("非交易日不应请求上游"))
+    def test_market_sentiment_weekend_is_unavailable_not_zero(self, _mock_get, _mock_now):
+        res = SERVER.fetch_market_sentiment()
+        self.assertEqual(res["data_status"], "unavailable")
+        self.assertEqual(res["reason"], "non_trading_day")
+        self.assertIn("非交易日", res["error"])
+        self.assertNotIn("zt_count", res)
+
+    @patch.object(SERVER, "_now_cn", return_value=datetime(2026, 12, 19, 10, 0))
+    @patch.object(SERVER, "http_get", side_effect=AssertionError("非交易日不应请求上游"))
+    def test_ladder_weekend_is_unavailable_not_zero(self, _mock_get, _mock_now):
+        res = SERVER.fetch_limit_up_ladder()
+        self.assertEqual(res["data_status"], "unavailable")
+        self.assertEqual(res["reason"], "non_trading_day")
+        self.assertIn("非交易日", res["error"])
+        self.assertNotIn("ladder_distribution", res)
+
+    @patch.object(SERVER, "_now_cn", return_value=datetime(2026, 10, 1, 10, 0))
+    @patch.object(SERVER, "http_get", side_effect=AssertionError("节假日不应请求上游"))
+    def test_market_sentiment_holiday_is_unavailable_not_zero(self, _mock_get, _mock_now):
+        res = SERVER.fetch_market_sentiment()
+        self.assertEqual(res["data_status"], "unavailable")
+        self.assertEqual(res["reason"], "non_trading_day")
 
     @patch.object(SERVER, "http_get")
     def test_fetch_sector_fund_flow(self, mock_get):
@@ -1217,6 +1291,50 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         self.assertEqual(res["seat_quality_judgment"], "机构席位净买入")
         self.assertEqual(res["org_seat_net_details"][0]["net_wan"], "+2000.00 万")
 
+    def test_lhb_only_explicit_institution_seat_is_classified_institutional(self):
+        """营业部名称里含「机构」两字不等于交易所机构专用席位。"""
+        mock_buy = {"result": {"data": [
+            {"OPERATEDEPT_NAME": "机构专用", "BUY": 50000000, "SELL": 0, "NET": 50000000},
+            {"OPERATEDEPT_NAME": "某证券股份有限公司机构营业部", "BUY": 10000000, "SELL": 0, "NET": 10000000},
+            {"OPERATEDEPT_NAME": "沪股通专用", "BUY": 8000000, "SELL": 0, "NET": 8000000},
+        ]}}
+        mock_sell = {"result": {"data": [
+            {"OPERATEDEPT_NAME": "机构专用", "BUY": 0, "SELL": 30000000, "NET": -30000000},
+        ]}}
+        mock_sum = {"result": {"data": [{"SECURITY_NAME_ABBR": "测试股", "TRADE_DATE": "2026-09-04 00:00:00"}]}}
+        with patch.object(SERVER, "http_get", side_effect=[json.dumps(mock_buy), json.dumps(mock_sell), json.dumps(mock_sum)]):
+            res = SERVER.fetch_longhubang_detail(symbol="301489")
+        seat_types = {item["seat_name"]: item["seat_type"] for item in res["top5_buyers"]}
+        self.assertEqual(seat_types["机构专用"], "机构专用")
+        self.assertEqual(seat_types["某证券股份有限公司机构营业部"], "游资营业部")
+        self.assertEqual(seat_types["沪股通专用"], "北向专用")
+        self.assertEqual(res["org_seat_count"], 1)
+        self.assertEqual(res["org_seat_net_wan"], "+2000.00 万元")
+
+    @patch.object(SERVER, "normalize_symbol", return_value="sz300308")
+    @patch.object(SERVER, "http_get")
+    def test_lhb_resolves_chinese_name_to_six_digit_code(self, mock_get, mock_normalize):
+        mock_get.side_effect = [
+            json.dumps({"result": {"data": []}}),
+            json.dumps({"result": {"data": []}}),
+            json.dumps({"result": {"data": [{
+                "SECURITY_NAME_ABBR": "中际旭创", "TRADE_DATE": "2026-09-04 00:00:00",
+                "TOTAL_BUY": 100000000, "TOTAL_SELL": 50000000, "TOTAL_NET": 50000000,
+            }]}}),
+        ]
+        res = SERVER.fetch_longhubang_detail(symbol="中际旭创")
+        self.assertEqual(res["name"], "中际旭创")
+        mock_normalize.assert_called_once_with("中际旭创")
+        for call in mock_get.call_args_list:
+            self.assertIn('SECURITY_CODE="300308"', urllib.parse.unquote(call.args[0]))
+            self.assertNotIn("中际旭创", call.args[0])
+
+    def test_live_fund_flow_date_uses_data_session_not_collection_day(self):
+        self.assertEqual(SERVER._live_fund_flow_date(datetime(2026, 12, 20, 16, 0)), "2026-12-18")
+        self.assertEqual(SERVER._live_fund_flow_date(datetime(2026, 12, 21, 8, 30)), "2026-12-18")
+        self.assertEqual(SERVER._live_fund_flow_date(datetime(2026, 12, 21, 10, 0)), "2026-12-21")
+        self.assertEqual(SERVER._live_fund_flow_date(datetime(2026, 10, 1, 16, 0)), "2026-09-30")
+
     def test_host_throttle_enforces_min_interval(self):
         """同一主机第二次请求必须先经过最小间隔限速; 不同主机不受影响"""
         class MockResp:
@@ -1245,6 +1363,25 @@ class MarketGraphMCPServerTest(unittest.TestCase):
                 with self.assertRaises(urllib.error.HTTPError):
                     SERVER.http_get(url)
         self.assertNotIn("push2.eastmoney.com", SERVER._HOST_FAILURE_STATE)
+
+    def test_circuit_breaker_ignores_local_url_encoding_errors(self):
+        """无效代码拼出的非 ASCII URL 在发请求前就应失败，不得累计主机失败熔断正常代码。"""
+        bad_url = "https://qt.gtimg.cn/q=不是股票代码"
+        for _ in range(SERVER.BREAKER_FAILURE_THRESHOLD + 1):
+            with self.assertRaisesRegex(ValueError, "未发出请求"):
+                SERVER.http_get(bad_url)
+        self.assertNotIn("qt.gtimg.cn", SERVER._HOST_FAILURE_STATE)
+
+        class MockResp:
+            def read(self, n=-1):
+                return b"ok"
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                pass
+
+        with patch("urllib.request.urlopen", return_value=MockResp()):
+            self.assertEqual(SERVER.http_get("https://qt.gtimg.cn/q=sh600519"), "ok")
 
     def test_circuit_breaker_records_http_5xx(self):
         """HTTP 5xx 视为主机故障计入熔断: 连续 3 次后快速失败"""

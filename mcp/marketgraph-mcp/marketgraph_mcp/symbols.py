@@ -18,19 +18,20 @@ def resolve_symbol_by_name(keyword: str) -> Optional[str]:
     url = f"https://smartbox.gtimg.cn/s3/?t=all&q={urllib.parse.quote(clean)}"
     try:
         raw = http_get(url, timeout=3, encoding="gbk")
-        if '="' in raw:
-            val = raw.split('="')[1].rstrip('";\n ')
-            items = val.split("^")
-            for item in items:
-                parts = item.split("~")
-                if len(parts) >= 3:
-                    mkt, code, name = parts[0], parts[1], parts[2]
-                    if mkt in ("sh", "sz", "bj"):
-                        res = f"{mkt}{code}"
-                        set_cached(cache_key, res, ttl=86400)
-                        return res
-    except Exception:
-        pass
+    except (OSError, ValueError):
+        # 远端联想接口不可达或解码失败时返回 None，交由调用方走未解析分支。
+        return None
+    if not isinstance(raw, str) or '="' not in raw:
+        return None
+    val = raw.split('="')[1].rstrip('";\n ')
+    for item in val.split("^"):
+        parts = item.split("~")
+        if len(parts) >= 3:
+            mkt, code, name = parts[0], parts[1], parts[2]
+            if mkt in ("sh", "sz", "bj"):
+                res = f"{mkt}{code}"
+                set_cached(cache_key, res, ttl=86400)
+                return res
     return None
 
 

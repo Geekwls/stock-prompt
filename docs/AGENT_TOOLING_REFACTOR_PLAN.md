@@ -171,7 +171,7 @@ calculate_calibration_curve
 
 每个计算结果必须包含 `formula_version`、输入快照 ID、缺失字段和计算状态。
 
-首批实现已落在 `tools/calculations/`，并由 `scripts/calculate.py` 暴露统一 JSON CLI。威科夫工具仅生成可审计量价特征，不替模型确认阶段；生命周期与 Regime 工具仅在明确规则命中时给出状态，否则返回 `N/A`，避免把不完整事实伪装成确定分类。
+计算实现位于 `tools/calculations/`，并由 `scripts/calculate.py` 暴露统一 JSON CLI。威科夫工具仅生成可审计量价特征，不替模型确认阶段；生命周期与 Regime 工具仅在明确规则命中时给出状态，否则返回 `N/A`，避免把不完整事实伪装成确定分类。
 
 ## 阶段 4：升级 MarketGraph MCP
 

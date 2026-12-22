@@ -66,7 +66,7 @@ class RotationEffectivenessNoOptimisticDefaultTest(unittest.TestCase):
 
 class SectorCannibalizationClassificationTest(unittest.TestCase):
     def test_broad_retreat_reachable(self):
-        """普跌退潮：失血严重、缩量且无强主线承接 —— 历史死分支现已可达。"""
+        """普跌退潮：失血严重、缩量且无强主线承接分支必须可达。"""
         res = calculate_sector_cannibalization(
             leader_sector_turnover_share=5.0,
             market_amount_ratio=0.9,

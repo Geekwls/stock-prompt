@@ -51,9 +51,8 @@ EVENT_TO_SKILL = {
 
 INTRADAY_PHASES = ("preopen", "auction", "intraday", "close_review", "rotation")
 
-# 与 scripts/trading_calendar.PHASE_WINDOWS 保持同源（tests/test_ui_event_router.py 断言一致）。
-# 历史实现把 close_review 定为 15:00-18:00、18:00 后一律 rotation，与台账门禁（15:00-24:00）
-# 和 AGENTS.md 路由（15:00-21:00）三处不一致：19:30 复盘会被 UI 事件拒绝而台账放行。
+# 与 scripts/trading_calendar.PHASE_WINDOWS 保持同源（tests/test_ui_event_router.py 断言一致），
+# 避免 UI 事件、台账门禁与 AGENTS.md 路由的 close_review 时段窗口口径分裂。
 PHASE_WINDOWS = {
     "preopen": (8 * 60 + 30, 9 * 60 + 25, "08:30-09:25"),
     "auction": (9 * 60 + 25, 9 * 60 + 30, "09:25-09:30"),

@@ -143,7 +143,7 @@ class SectorAdvancedCalculationTest(unittest.TestCase):
             new_high_shrink_days=0, divergence_ratio=0, relay_failed_ratio=0,
             break_rate=0, sector_turnover_share=0.75, low_position_spillover=1.0,
         )
-        # 成交占比 0.75% / 12% × 20 = 1.25；旧实现按 75% 得 20 分会把 SEI 抬到 25.5。
+        # 成交占比按百分数输入：0.75% / 12% × 20 = 1.25（若误当小数 0.75 会得满分 20，抬高 SEI 至 25.5）。
         self.assertEqual(low_share["status"], "complete")
         self.assertAlmostEqual(low_share["value"], 1.25, places=4)
         self.assertAlmostEqual(low_share["derived_components"]["capital_spillover"], 1.25, places=4)

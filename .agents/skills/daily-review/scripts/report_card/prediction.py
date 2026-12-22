@@ -1,3 +1,5 @@
+"""盘前全景推演报告长图渲染模块（复用 report_card.common）。"""
+
 import os
 from datetime import datetime
 
@@ -9,9 +11,7 @@ from report_card.common import (
 
 
 def render_report_card(data=None, output_path="report_card.png", theme="light"):
-    """
-    极简高定风【盘前全景推演】长图渲染
-    """
+    """渲染盘前全景推演长图。"""
     is_light = (theme == "light")
 
     if is_light:

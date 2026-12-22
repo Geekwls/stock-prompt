@@ -127,9 +127,11 @@ def ttl_for_history(latest_date_str: Optional[str], live: bool = False) -> int:
       还是昨日，也可能在开盘、盘中、收盘后滚动更新，必须用短 TTL 让今天晚些时候
       的同一调用重新取数，不能缓存 24 小时。`latest_date_str` 缺省同样短缓存。
     """
-    try:
-        if not live and latest_date_str and str(latest_date_str)[:10] < datetime.now().strftime("%Y-%m-%d"):
+    if not live and latest_date_str:
+        try:
+            date_prefix = str(latest_date_str)[:10]
+        except (TypeError, ValueError):
+            return CACHE_TTL_SECONDS
+        if date_prefix < datetime.now().strftime("%Y-%m-%d"):
             return HISTORICAL_CACHE_TTL_SECONDS
-    except Exception:
-        pass
     return CACHE_TTL_SECONDS

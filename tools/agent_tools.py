@@ -150,8 +150,7 @@ def _numeric(value):
 def _point_checks(prediction, actual):
     """R1/S1 点位有效率三态判定：touched / not_touched / unverifiable。
 
-    历史实现把「预测未给出点位」或「收盘实际缺 high/low」一律算成 `False`（未触及），
-    等于把「无法核验」当成「预测失败」，系统性低估点位有效率。现区分三态：
+    必须区分「无法核验」与「预测失败」（若一律算作 False，会系统性低估点位有效率）：
     - `unverifiable`：缺 R1/S1 预测值或缺收盘 high/low，不计入有效率分母；
     - `touched` / `not_touched`：证据齐全时的确定判定。
 

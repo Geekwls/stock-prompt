@@ -64,7 +64,7 @@
 |---|:---:|---|
 | [`test_calculations.py`](../tests/test_calculations.py) | 8 | ATR 波动率边界、三态划分、贝叶斯后验概率归一化与上限封顶、盘前机会分与收盘机会分解耦、Brier 评分与 NDCG |
 | [`test_calculations_extended.py`](../tests/test_calculations_extended.py) | 13 | 机会分权重自适应衰减、低覆盖率抑制精确评分、极端边界值溢出防护 |
-| [`test_tactical_position_and_risk.py`](../tests/test_tactical_position_and_risk.py) | 8 | **v8.1.0 重磅风控**：<br>1. `calculate_tactical_position_budget`：S0-S6 基准仓位锚定、二八割裂强制封顶 $\le 30\%$、极端大面扣减归零；<br>2. `calculate_extreme_loss_effect`：跌停封死超 30 亿或大面集中爆发触发 `short_term_veto`；<br>3. `validate_sector_capacity`：按成交额占比划分超级主线、标准主线与小微游击题材；<br>4. `map_capital_seesaw_matrix`：科技退潮对流红利防御等 A 股资金跷跷板推演；<br>5. `calculate_dynamic_trailing_stop`：浮盈 8% 保本线与浮盈 20% 利润锁定线；<br>6. `validate_stock_hard_gate`：空头破位持仓浮亏时一票否决逆势加仓摊平 |
+| [`test_tactical_position_and_risk.py`](../tests/test_tactical_position_and_risk.py) | 8 | **仓位预算与风控校验**：<br>1. `calculate_tactical_position_budget`：S0-S6 基准仓位锚定、二八割裂强制封顶 $\le 30\%$、极端大面扣减归零；<br>2. `calculate_extreme_loss_effect`：跌停封死超 30 亿或大面集中爆发触发 `short_term_veto`；<br>3. `validate_sector_capacity`：按成交额占比划分超级主线、标准主线与小微游击题材；<br>4. `map_capital_seesaw_matrix`：科技退潮对流红利防御等 A 股资金跷跷板推演；<br>5. `calculate_dynamic_trailing_stop`：浮盈 8% 保本线与浮盈 20% 利润锁定线；<br>6. `validate_stock_hard_gate`：空头破位持仓浮亏时一票否决逆势加仓摊平 |
 | [`test_sector_advanced.py`](../tests/test_sector_advanced.py) | 10 | 存量吸血极化度 (`siphon_index`)、连板梯队健康度 (`calculate_ladder_health`)、资金延续性评分 |
 | [`test_sector_rotation_fixes.py`](../tests/test_sector_rotation_fixes.py) | 18 | **v8.1.2/v8.1.3 核心审计**：去除入参乐观默认值、超级主线容量双门槛判定、SEI 衰竭分与生命周期一致性校验、无参调用报 `missing` |
 

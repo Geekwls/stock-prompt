@@ -143,9 +143,8 @@ def calculate_sentiment_subscores(
         input_snapshot_id=None):
     """把五项原始指标映射为 0–100 情绪分项（`calculate_market_sentiment_score` 的唯一入口）。
 
-    历史实现只接收五个 0–100 分项，分项怎么算没有任何函数或文档，导致
-    `sentiment_total` 不可复现、`report-daily` 的分位校准失去意义。本函数把映射表
-    固化为确定性口径；缺失指标返回 None，由调用方决定是否继续（缺失会被
+    将分项映射固化为确定性口径，保证 `sentiment_total` 可复现、`report-daily` 的分位校准
+    有稳定基准；缺失指标返回 None，由调用方决定是否继续（缺失会被
     `calculate_market_sentiment_score` 计入 `scored_weight` 与 `missing`）。
 
     分档为经验设定、未经历史样本校准，报告不得表述为已验证阈值。
@@ -285,9 +284,8 @@ def calculate_market_sentiment_score(
     """计算收盘五项情绪分：有效权重归一化 -> 撕裂扣分 -> 统一封顶 60。
 
     二八撕裂接线：`divergence_penalty` / `divergence_cap` 为**必填**，必须把
-    `calculate_market_divergence_index` 的 `score_penalty` / `cap_applied` 原样透传。
-    历史实现默认 0/False，漏传时静默输出未扣分的原始加权分（口径造假），现已移除：
-    缺任一项即返回 `N/A`。
+    `calculate_market_divergence_index` 的 `score_penalty` / `cap_applied` 原样透传；
+    缺任一项即返回 `N/A`，不得用默认 `0`/`False` 静默输出未扣分的原始加权分。
 
     有效权重归一化：缺失分项时按可得权重合计归一化（`score = Σ分项×权重 / 可得权重`），
     并非把缺失项当 0 分直接累加；返回 `normalized_from_weight`（如 0.80）与
@@ -955,7 +953,6 @@ def calculate_price_range(price=None, atr14=None, regular_multiplier=0.8, extrem
 
 def calculate_auction_traffic_light(
     index_gap=None,
-    index_amount_ratio=None,
     leader_gap=None,
     leader_amount_ratio=None,
     nuclear_count=None,
@@ -978,7 +975,6 @@ def calculate_auction_traffic_light(
 
     实战约束：`index_gap` / `leader_gap` / `leader_amount_ratio` / `nuclear_count`
     均为必填——缺任一即 `N/A`，不得用 0/1 默认值伪造「黄灯平开」可执行结论。
-    `index_amount_ratio` 为历史兼容参数，当前不参与判定（deprecated）。
     传入 `exhaustion_level="high"`（来自 `assess_catalyst_exhaustion` 的 `exhaustion_risk`）
     时，绿灯仍保留，但剧本 A 的执行动作自动降级为「禁止竞价/开盘追高，仅限分歧回踩
     S1 或 Pivot 承接低吸」，并输出 `scenario_downgraded=true`。
@@ -1160,9 +1156,8 @@ def calculate_sentiment_opportunity_score(
     计算 A 股超短情绪与连板妖股机会分 (0–100)。
     独立于大盘指数，专门服务于短线打板、龙头接力与弱市妖股抱团穿越。
 
-    重要：`nuclear_count` 与 `emotion_cycle` **均为必填**。历史版本默认
-    `nuclear_count=0`（无罚分）与 `emotion_cycle="ferment"`（+5 分），漏传时会在
-    未核验核按钮家数与情绪周期的情况下静默抬高机会分；现已移除，缺任一即返回 `N/A`。
+    重要：`nuclear_count` 与 `emotion_cycle` **均为必填**，缺任一即返回 `N/A`；
+    不得用 `nuclear_count=0` 或 `emotion_cycle="ferment"` 等默认值在未核验情况下静默抬高机会分。
     `coverage` 同样必填：漏传覆盖率即返回 `N/A`，不得用默认 100 绕过低覆盖率抑制。
     """
     coverage = coerce_percent("coverage", coverage)
@@ -1236,9 +1231,9 @@ def assess_catalyst_exhaustion(
     催化剂等级只接受明确枚举（heavy/major/high、medium/mid/moderate、
     light/minor/low）；未知词返回 N/A，不得静默按 medium 继续推演。
 
-    自 catalyst-exhaustion-v3 起不再输出 `bayesian_adjustment` 标量似然加成：
+    不输出 `bayesian_adjustment` 标量似然加成：
     `calculate_bayesian_posterior` 需要 `{up, side, down}` 三态乘子，标量 bonus/penalty
-    没有可复算的换算口径，历史上无任何消费方，只会诱发模型自行换算造成概率口径漂移。
+    没有可复算的换算口径，会诱发模型自行换算造成概率口径漂移。
     本函数只输出定性风险与 `suggested_action`；概率调整须在似然表中显式给出三态乘子。
     """
     required = {
@@ -1507,8 +1502,8 @@ def filter_intraday_impulse(
 
     重要：本函数**不设乐观默认值**。10:00 之后缺少 `sector_gain` / `is_above_vwap` 即返回
     `N/A`；`turnover_increasing` / `pullback_broken` 缺省视为「未知」——未知既不足以确认强势，
-    也不足以判定缩量废票，只能落到中性观察。历史版本默认 `10:05 / 2.5% / 站上均价线 / 放量`，
-    无参调用会直接产出「日内真实强势主线 / is_valid=true」的假阳性结论，现已移除。
+    也不足以判定缩量废票，只能落到中性观察。不得为缺失输入填默认强势值，以免无参调用误判为
+    「日内真实强势主线 / is_valid=true」。
     """
     if current_time is None:
         return result("N/A", "intraday-impulse-v2", input_snapshot_id, ["current_time_HH:MM"], "unavailable")
@@ -1715,7 +1710,7 @@ def calculate_tactical_position_budget(
     """
     计算次日实战推荐总仓位上限与单票风险配额。
     - sentiment_total: 0-100 全市场情绪得分（必填）
-    - market_regime: S0-S6 市场环境（必填；非法值返回 `N/A`，历史实现回落 30% 等同于给未知环境发放仓位）
+    - market_regime: S0-S6 市场环境（必填；非法值返回 `N/A`，不得回落固定仓位给未知环境发放仓位）
     - divergence_level: healthy / neutral / extreme_polarization / fake_positive_trap（必填）；
       severe_divergence 是 extreme_polarization 的历史别名，二者等价（仍被接受）
     - extreme_loss_ratio: 日内恶性亏钱个股占比(%)，分母为全市场触板家数（涨停+炸板）；
@@ -1840,8 +1835,8 @@ def calculate_extreme_loss_effect(
     - nuclear_sealed_max_yi: 单只标的最大一字封单金额(亿元)
 
     流动性冻结证据（`limit_down_sealed_amount_yi` / `nuclear_count` / `nuclear_sealed_max_yi`）
-    全部缺失时**不得**输出「安全区间」：直接返回 `N/A`。历史实现全部默认 0，无参调用即
-    静默产出 `loss_effect_level=low`（"极端亏钱效应处于安全区间"）的假安全结论。
+    全部缺失时**不得**输出「安全区间」：直接返回 `N/A`（若默认 0，无参调用会静默产出
+    `loss_effect_level=low` 的假安全结论）。
     """
     missing = [
         name for name, value in (

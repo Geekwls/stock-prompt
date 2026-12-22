@@ -49,6 +49,7 @@ def sensitive_paths(value, prefix=""):
 
 
 def validate_trigger(trigger, index):
+    """校验单条 `next_triggers` 项的类型、必填字段与 `status` 枚举，返回错误列表。"""
     errors = []
     if not isinstance(trigger, dict):
         return [f"next_triggers[{index}] 必须是对象"]
@@ -61,6 +62,7 @@ def validate_trigger(trigger, index):
 
 
 def validate_thesis(payload, allow_sensitive=False):
+    """校验个股 Thesis JSON 必填字段、触发器及敏感路径保护规则，返回错误列表。"""
     if not isinstance(payload, dict):
         return ["根节点必须是对象"]
     errors = []

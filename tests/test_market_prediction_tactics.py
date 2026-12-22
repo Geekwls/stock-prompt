@@ -133,7 +133,7 @@ class MarketPredictionTacticsTest(unittest.TestCase):
         self.assertNotIn("bayesian_adjustment", empty.get("value") or {})
 
     def test_catalyst_exhaustion_never_emits_scalar_probability_bonus(self):
-        """v3 起不再输出标量似然加成：有证据时也只给定性风险与战术动作。"""
+        """不输出标量似然加成：有证据时也只给定性风险与战术动作。"""
         for kwargs in (
             {"catalyst_level": "heavy", "yesterday_gain": 5.0, "expected_gap": 3.0, "consecutive_up_days": 3},
             {"catalyst_level": "heavy", "yesterday_gain": 0.5, "expected_gap": 1.0, "consecutive_up_days": 1},

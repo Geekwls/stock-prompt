@@ -132,6 +132,7 @@ def _validate_node(value, rule, path, errors, root=None, depth=0):
 
 
 def validate_artifact(payload):
+    """校验 Artifact 的基础与类型专属 Schema，返回错误消息列表（空列表表示通过）。"""
     if not isinstance(payload, dict):
         return ["Artifact 根节点必须是对象"]
     try:
@@ -168,6 +169,7 @@ def state_root(explicit=None):
 
 
 def save_artifact(payload, root=None):
+    """校验并按 `snapshot_id` 不可变写入 Artifact（校验失败或 ID 非法时抛 ValueError）。"""
     errors = validate_artifact(payload)
     if errors:
         raise ValueError("；".join(errors))

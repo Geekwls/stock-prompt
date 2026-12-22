@@ -450,6 +450,7 @@ def calculate_relative_strength(
         stock_pct_5d=None, sector_pct_5d=None, index_pct_5d=None,
         stock_pct_20d=None, sector_pct_20d=None, index_pct_20d=None,
         benchmark_pct_5d=None, industry_pct_5d=None, benchmark_pct_20d=None, industry_pct_20d=None):
+    """计算个股相对指数与行业的超额收益（优先使用直传涨跌幅，其次由收盘价序列推导）；部分窗口缺失标 `partial`。"""
     direct_returns = {
         "stock_pct_5d": stock_pct_5d, "sector_pct_5d": sector_pct_5d, "index_pct_5d": index_pct_5d,
         "stock_pct_20d": stock_pct_20d, "sector_pct_20d": sector_pct_20d, "index_pct_20d": index_pct_20d,
@@ -486,6 +487,7 @@ def calculate_relative_strength(
 
 
 def calculate_wyckoff_features(bars, lookback=20, input_snapshot_id=None):
+    """从最近 lookback 根 K 线计算区间极值、相对位置、量比与价差（仅提供特征，不自动确认威科夫阶段）。"""
     if not isinstance(bars, (list, tuple)) or len(bars) < lookback:
         return result("N/A", "wyckoff-features-v1", input_snapshot_id, [f"bars>={lookback}"], "unavailable")
     sample = bars[-lookback:]
@@ -508,6 +510,7 @@ def calculate_wyckoff_features(bars, lookback=20, input_snapshot_id=None):
 
 def calculate_price_position(price=None, ma20=None, ma50=None, atr14=None, structure_level=None,
                              recent_5d_return=None, input_snapshot_id=None, close=None):
+    """计算价格相对 MA20/MA50 乖离率及距结构位的 ATR 距离；缺全部派生依据时返回 `N/A`。"""
     if price is None:
         price = close
     if price is None:
@@ -560,6 +563,7 @@ def calculate_price_position(price=None, ma20=None, ma50=None, atr14=None, struc
 
 def calculate_risk_reward(entry=None, stop=None, targets=None, friction=0.0, input_snapshot_id=None,
                           current_price=None, stop_loss=None, target_conservative=None):
+    """按入场价、止损价、目标价列表与交易摩擦计算盈亏比（friction < 0 抛 ValueError；风险或收益非正返回 `N/A`）。"""
     if entry is None:
         entry = current_price
     if stop is None:

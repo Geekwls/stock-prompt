@@ -31,7 +31,7 @@ def coerce_percent(name, value, lower=0.0, upper=100.0):
     """把百分比入参归一为 float：接受数值与 '85%' / '85' 字符串。
 
     Handoff、Artifact 与报告里的 coverage 一律是百分比字符串（如 "85%"），
-    历史实现只接受数值，跨层透传会直接抛 ValueError。非法值仍按 require_range 拒绝。
+    此处同时接受百分比字符串与数值，避免跨层透传抛 ValueError。非法值仍按 require_range 拒绝。
     """
     if value is None:
         return None

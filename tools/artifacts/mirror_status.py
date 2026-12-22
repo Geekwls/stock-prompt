@@ -1,8 +1,7 @@
 """Artifact 双写状态的可审计记录（追加式 JSONL）。
 
 公共契约要求写入失败时标记 artifact_status / evaluation_status /
-handoff_status。此前实现只打印一行 [WARN] 并返回 0，上层按退出码判定
-「闭环完成」时无法区分「证据已落地」与「证据静默缺失」。
+handoff_status。仅打印 `[WARN]` 并返回 0 会让上层按退出码误判为「闭环完成」。
 本模块把双写结果追加到状态文件，供 report 汇总与严格模式读取。
 """
 

@@ -28,7 +28,7 @@ REPORT_TYPES = {"prediction", "daily", "rotation", "stock"}
 CONFIDENCE_LEVELS = {"高", "中", "低", "数据不足"}
 # 触发器状态：pending/confirmed/failed/expired/unverifiable 为契约枚举；
 # abandoned/stop_loss 是 reconcile_watchlist_triggers 的核销输出（达标执行/失效放弃/破位止损），
-# 历史实现两套枚举互不相通，market-prediction 核销后写回 Handoff 会被直接拒绝。
+# 并入同一枚举以便 market-prediction 核销结果可直接写回 Handoff。
 TRIGGER_STATUSES = {"pending", "confirmed", "failed", "expired", "unverifiable", "abandoned", "stop_loss"}
 TRIGGER_PHASE_OWNERS = {
     "竞价强弱": "auction",
@@ -250,7 +250,7 @@ def prepare_handoff(payload, model_version=None, allow_backfill=False):
     """校验并补齐交接摘要（写入路径）。
 
     写入路径比读取路径多三道门禁：
-    1. 所有 report_type 的 `trading_date` 必须是 A 股交易日（公共契约要求；历史实现只校验 prediction）；
+    1. 所有 report_type 的 `trading_date` 必须是 A 股交易日（公共契约要求，不限于 prediction）；
     2. daily 的完整收盘交接必须落在 15:00 之后（`status=partial` 的盘中快照不受限）；
     3. daily 必须携带 `review_delta`（连续复盘与判断审计）。
     """
@@ -309,6 +309,7 @@ def prepare_handoff(payload, model_version=None, allow_backfill=False):
 
 
 def atomic_write(payload, root):
+    """原子落盘 Handoff JSON 并返回写入路径（尽力将目录权限收紧至 0o700）。"""
     root.mkdir(parents=True, exist_ok=True)
     try:
         root.chmod(0o700)
@@ -343,6 +344,7 @@ def atomic_write(payload, root):
 
 
 def valid_records(root):
+    """扫描 `root/handoff-*.json`，返回通过别名归一化与契约校验的 `(trading_date, path, payload)` 列表（忽略损坏/不合规文件）。"""
     records = []
     for path in sorted(root.glob("handoff-*.json")) if root.exists() else []:
         try:

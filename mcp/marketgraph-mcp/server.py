@@ -142,8 +142,8 @@ except Exception:  # noqa: BLE001  zoneinfo 数据缺失时退回固定 +08:00
 def _now_cn() -> datetime:
     """A 股交易时段统一时钟（Asia/Shanghai）。
 
-    历史实现用 `datetime.now()`（服务器本地时区）却在信封里硬标 `+08:00`，且用它判断
-    「是否当日」，服务器时区不是 Asia/Shanghai 时 `as_of` 与 `is_today` 都会错。
+    使用 `datetime.now()`（服务器本地时区）并在信封里硬标 `+08:00` 会导致非东八区环境下
+    `as_of` 与「是否当日」判断出错，因此统一使用 Asia/Shanghai 时区。
     """
     return datetime.now(_CN_TZ)
 
@@ -243,9 +243,9 @@ def _wan_number(value: Any) -> Optional[float]:
 def em_dc_rows(payload: Any) -> List[Dict[str, Any]]:
     """安全提取东财 datacenter 返回的 result.data 行。
 
-    东财对「无记录」与「频控」都会返回 {"result": null}。历史实现
-    `.get("result", {}).get("data", [])` 在 result 键存在而值为 None 时会抛
-    AttributeError，使「未上榜 / 无记录」这一正常分支永远不可达。此处显式判空。
+    东财对「无记录」与「频控」都会返回 {"result": null}；若直接链式调用
+    `.get("result", {}).get("data", [])`，在 result 值为 None 时会抛 AttributeError。
+    此处显式判空以正常进入「未上榜 / 无记录」分支。
     """
     if not isinstance(payload, dict):
         return []
@@ -263,8 +263,7 @@ def breadth_red_ratio(breadth: Any) -> Optional[float]:
     """从市场广度信封中提取最新交易日的红盘率（%）。
 
     优先取精确全市场快照的 `red_rate`，缺失时由涨跌家数现算，均不可得返回 None。
-    历史实现直接读取生产中从不存在的 `red_ratio` 键，恒取默认 50%，导致
-    「指数涨但红盘率低」的二八分化冲突检测永不触发（死分支）。
+    不要读取生产 payload 中不存在的 `red_ratio` 键（会恒取默认 50%，导致二八分化冲突检测失效）。
     """
     if not isinstance(breadth, dict):
         return None
@@ -296,9 +295,8 @@ def normalize_date(value: Any) -> Optional[str]:
 def index_latest_date(index_result: Any) -> Optional[str]:
     """从 fetch_index_kline 结果取最新交易日（各指数 payload 的 date 最大值）。
 
-    历史实现读取并不存在的顶层 `latest_date`，使上下文信封的 data_date 静默回落为
-    今天，任何历史查询都会被标注为当日数据。生产 payload 也没有顶层 `date`，真实
-    日期在 `days[-1].date`，此处同时兼容两种形状。
+    真实日期位于 `days[-1].date`（顶层无 `latest_date` 与 `date`）；此处兼容顶层 `date`
+    与 `days[-1].date` 两种形状，避免上下文信封的 `data_date` 误回落为当日日期。
     """
     if not isinstance(index_result, dict):
         return None
@@ -401,7 +399,7 @@ def _build_index_payload(bars: List[Dict[str, Any]], name: str, ts_code: str,
         "high_20d": max(highs_full[-extreme_window:]),
         "low_20d": min(lows_full[-extreme_window:]),
         # high_20d/low_20d 只有在窗口真实达到 20 根时才是「20 日高低」；
-        # 历史实现窗口不足时仍用同名键，静默给出更短窗口的极值。
+        # 显式标出实际窗口根数，防止窗口不足时把更短窗口的极值误当成 20 日极值。
         "extreme_window_bars": extreme_window,
         "extreme_window_is_20d": extreme_window == 20,
         "bars_available": n_bars,
@@ -855,8 +853,7 @@ def compute_wyckoff_signals(
             macro_phase = "STAGE_REACCUMULATION_OR_CONSOLIDATION"
     else:
         # 无年线（有效K线不足 200 根）时，所谓「3年分位」并非真实 3 年窗口，证据不可靠。
-        # 旧实现默认返回 STAGE_2_MARKUP_BULLISH（牛市主升），属乐观默认值：
-        # 在缺少年线/两年线证据时不得断言大级别主升，改为显式标注不可判定。
+        # 缺少年线/两年线证据时不得默认返回 STAGE_2_MARKUP_BULLISH 等乐观阶段，必须显式标注不可判定。
         macro_phase = "STAGE_UNKNOWN_INSUFFICIENT_LONG_TERM"
         macro_note = "有效K线不足 200 根，缺少年线/两年线证据，宏观大周期阶段不可判定"
 
@@ -1435,7 +1432,7 @@ def fetch_market_sentiment(date_str: Optional[str] = None) -> Dict[str, Any]:
         res["empty_pool"] = True
         res["zero_touch_note"] = "当日盘中暂无触板个股；炸板率与广度状态不计算，不得据此判定「良性分歧」"
     if unavailable_sources:
-        # partial 时保留已成功抓到的字段（历史实现整块丢弃，等于无谓把覆盖率打到 70% 以下），
+        # partial 时保留已成功抓到的字段（避免整块丢弃无谓压低覆盖率），
         # 同时继续标 partial + unavailable_sources，按契约不得参与精确计算。
         res["data_status"] = "partial"
         res["unavailable_sources"] = unavailable_sources
@@ -2105,7 +2102,7 @@ STATIC_SECTOR_MAP: Dict[str, str] = {
     "信创": "BK1104",
     "光伏设备": "BK1031", "光伏": "BK1031", "太阳能": "BK1031",
     "风电设备": "BK1032", "风电": "BK1032", "海上风电": "BK1032",
-    # 电池/锂电池 暂无经验证的东财静态代码（历史 BK1033 实为燃气，已移除）→ 走全量板块表动态解析
+    # 电池/锂电池 暂无经验证的东财静态代码（注意 BK1033 在东财实为「燃气」，不得误映射）→ 走全量板块表动态解析
     "电网设备": "BK0457", "特高压": "BK0457", "智能电网": "BK0457",
     "电力行业": "BK0428", "电力": "BK0428",
     "证券": "BK0473", "券商": "BK0473", "证券行业": "BK0473",
@@ -4193,8 +4190,8 @@ def _make_context_envelope(
 
 MAX_CONTEXT_WORKERS = 6
 
-# 收盘复盘指数窗口：至少 21 根才能算出 ATR14（Z_ATR 判档必需）与 MA20。
-# 历史实现用 count=2，导致 atr14/ma5/ma20/ma60 全为 null、high_20d/low_20d 实为 3 根极值。
+# 收盘复盘指数窗口：至少 21 根才能算出 ATR14（Z_ATR 判档必需）与 MA20；
+# 根数过少（如 count=2）会导致 atr14/ma5/ma20/ma60 为 null、high_20d/low_20d 失真。
 CLOSE_REVIEW_INDEX_COUNT = 25
 
 
@@ -6585,8 +6582,7 @@ def fetch_stock_diagnostic_context(
         org_net = None
         if isinstance(lhb_payload, dict):
             # 实际 MCP 龙虎榜席位金额是带单位的字符串：org_seat_net_details[].net_wan
-            # 为 '+2000.00 万'，顶层 org_seat_net_wan 为 '+2000.00 万元'；旧实现只读
-            # 永不存在的 net_buy 字段，导致机构净买入派生恒缺失。
+            # 为 '+2000.00 万'，顶层 org_seat_net_wan 为 '+2000.00 万元'（不存在 net_buy 字段）。
             org_values = []
             details = lhb_payload.get("org_seat_net_details")
             if isinstance(details, list):

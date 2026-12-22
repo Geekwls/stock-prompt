@@ -18,15 +18,18 @@ def resolve_version(explicit=None):
     if registry_file.is_file():
         try:
             version = json.loads(registry_file.read_text(encoding="utf-8")).get("project", {}).get("version")
-        except Exception:
+        except (OSError, json.JSONDecodeError, AttributeError):
+            # registry.json 不可读或结构异常时回退到 version.json 或 "0.0.0"。
             pass
     version_file = ROOT / "version.json"
     if version_file.is_file():
         try:
             v_data = json.loads(version_file.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            # version.json 不可读或损坏时沿用已有 version 或 "0.0.0"。
+            v_data = {}
+        if isinstance(v_data, dict):
             version = version or v_data.get("latest") or v_data.get("version")
-        except Exception:
-            pass
     return str(version or "0.0.0").lstrip("v")
 
 
@@ -164,7 +167,7 @@ def build_workbuddy_zip(version=None, output_dir=None):
             if p.is_file():
                 zf.write(p, meta)
 
-        # 5. 写入 skills/ 目录 (平铺映射，便于直接解析)
+        # 同时写入 skills/ 与 .agents/skills/，兼容不同宿主的 Skill 发现路径
         for skill_name in product_skills:
             skill_dir = skills_root / skill_name
             if not skill_dir.is_dir():
@@ -177,34 +180,31 @@ def build_workbuddy_zip(version=None, output_dir=None):
                     # .agents/skills/xxx (双保险兼容)
                     zf.write(f, f".agents/skills/{rel_in_skill}")
 
-        # 6. 写入 mcp/ 目录
         mcp_root = ROOT / "mcp"
         for f in sorted(mcp_root.rglob("*")):
             if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
                 zf.write(f, str(f.relative_to(ROOT)))
 
-        # 7. 写入 tools/ 目录 (解决 ModuleNotFoundError: No module named 'tools')
+        # 随包附带 tools/，避免独立环境中出现 ModuleNotFoundError: No module named 'tools'
         tools_root = ROOT / "tools"
         if tools_root.is_dir():
             for f in sorted(tools_root.rglob("*")):
                 if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
                     zf.write(f, str(f.relative_to(ROOT)))
 
-        # 8. 写入 data/ 目录 (交易日历等数据文件)
         data_root = ROOT / "data"
         if data_root.is_dir():
             for f in sorted(data_root.rglob("*")):
                 if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
                     zf.write(f, str(f.relative_to(ROOT)))
 
-        # 9. 写入 scripts/ 目录 (基础计算与状态存储)
         scripts_root = ROOT / "scripts"
         if scripts_root.is_dir():
             for f in sorted(scripts_root.rglob("*")):
                 if f.is_file() and not any(p in {"__pycache__"} for p in f.parts) and f.suffix not in {".pyc"}:
                     zf.write(f, str(f.relative_to(ROOT)))
 
-        # 10. 写入 docs/、schemas/ 与 contracts/ 目录（过滤平台禁用的路径关键字）
+        # 过滤平台禁用的路径关键字，避免上传校验被拒
         forbidden_tokens = ("WORKBUDDYPAY_", "_SKILL", "_EXPERT", "[", "]")
         for extra_dir in ("docs", "schemas", "contracts"):
             extra_root = ROOT / extra_dir

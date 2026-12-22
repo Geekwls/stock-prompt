@@ -55,9 +55,9 @@ def runtime_metadata(root=ROOT):
 def version_key(value):
     """把版本号归一为可比较的整数元组；无法解析（unknown/空/非语义化）时返回 None。
 
-    历史实现在解析失败时返回空元组 ()，而 () 小于任何非空元组，导致本地版本读取失败
-    （退化为 'unknown'）时，任意远端版本都会被误判为「有新版本」，甚至把降级当升级。
-    返回 None 并让调用方显式守卫，可在任一侧不可解析时保守地不宣称有更新。
+    返回 None 而非空元组 `()`：空元组小于任何非空元组，会导致本地版本解析失败时
+    把任意远端版本误判为「有新版本」（甚至把降级当升级）。调用方在任一侧为 None 时
+    保守地不宣称有更新。
     """
     text = str(value).strip().lstrip("v").split("-", 1)[0]
     if not text:
@@ -80,10 +80,12 @@ def cache_path():
 
 
 def load_cache():
+    """读取更新检查缓存文件；缺失或解析失败时返回空字典。"""
     return read_json(cache_path(), {})
 
 
 def save_cache(payload):
+    """原子写入更新检查缓存文件并将文件权限设为 0o600（目录 0o700）。"""
     path = cache_path()
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temporary = path.with_suffix(".tmp")

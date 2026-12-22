@@ -19,7 +19,8 @@ def get_font(size=24, bold=False):
         if os.path.exists(path):
             try:
                 return ImageFont.truetype(path, size)
-            except Exception:
+            except OSError:
+                # 候选字体文件损坏或格式不被当前 Pillow 支持，继续尝试下一个候选字体。
                 continue
     return ImageFont.load_default()
 

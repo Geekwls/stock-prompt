@@ -174,7 +174,8 @@ def build_probe(server, symbols, previous_amounts):
         # 关键：同一进程内的缓存会锁死 9:25:01 的未刷新结果，每次尝试前清空。
         try:
             server.CACHE_STORE.clear()
-        except Exception:
+        except (AttributeError, TypeError):
+            # 测试 stub 或精简 server 可能未挂载 CACHE_STORE；无缓存时直接探测仍安全。
             pass
         fields, fallback, errors = {}, {}, []
         amounts = {}

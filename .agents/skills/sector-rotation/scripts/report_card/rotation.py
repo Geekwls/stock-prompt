@@ -1,3 +1,5 @@
+"""5日板块轮动复盘报告长图渲染模块（复用 report_card.common）。"""
+
 import os
 from datetime import datetime
 
@@ -9,9 +11,7 @@ from report_card.common import (
 
 
 def render_sector_rotation_card(data=None, output_path="sector_rotation_card.png", theme="light"):
-    """
-    极简高定风【5日板块轮动深度复盘】长图渲染
-    """
+    """渲染 5 日板块轮动复盘长图。"""
     is_light = (theme == "light")
 
     if is_light:

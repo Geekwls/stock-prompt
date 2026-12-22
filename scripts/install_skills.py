@@ -110,6 +110,7 @@ def source_files():
 
 
 def sync_workspace_scripts(dry_run=False):
+    """按 `BUNDLED_SCRIPTS` 将母本脚本同步至各工作区 Skill 目录，返回发生差异的文件数。"""
     changed = 0
     for name, (source, skills) in BUNDLED_SCRIPTS.items():
         for skill in skills:
@@ -136,6 +137,7 @@ def sync_workspace_scripts(dry_run=False):
 
 
 def load_manifest(root):
+    """读取安装目录下的 Manifest 文件哈希表；缺失或损坏时返回空字典。"""
     path = root / MANIFEST_NAME
     if not path.is_file():
         return {}
@@ -151,6 +153,7 @@ def load_manifest(root):
 
 
 def write_manifest(root, files):
+    """将当前安装文件哈希与可选 git HEAD commit 写入 Manifest v2 文件。"""
     try:
         source_commit = subprocess.check_output(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, text=True, stderr=subprocess.DEVNULL

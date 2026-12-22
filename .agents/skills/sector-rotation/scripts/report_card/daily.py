@@ -1,3 +1,5 @@
+"""收盘复盘报告长图渲染模块（对应 daily-review 八段结构，复用 report_card.common）。"""
+
 import os
 from datetime import datetime
 
@@ -39,11 +41,7 @@ def _wrap(draw, text, font, max_width, max_lines=3):
 
 
 def render_daily_review_card(data=None, output_path="daily_review_card.png", theme="light"):
-    """渲染与现行 daily-review SKILL.md 八段结构一致的收盘复盘长图。
-
-    历史版本按已废弃的「产业链共振」模型渲染（resonance_cards / chain_lines /
-    stocks_pool 等），与现行 Skill 报告模板完全脱节，Agent 无法产出合规 JSON。
-    """
+    """渲染与现行 daily-review SKILL.md 八段结构一致的收盘复盘长图。"""
     is_light = (theme == "light")
     if is_light:
         BG_PAGE = "#ffffff"

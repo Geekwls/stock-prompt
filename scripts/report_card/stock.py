@@ -1,3 +1,5 @@
+"""个股完整诊断报告长图渲染模块（复用 report_card.common）。"""
+
 import os
 from datetime import datetime
 
@@ -9,9 +11,7 @@ from report_card.common import (
 
 
 def render_stock_analysis_card(data=None, output_path="stock_analysis_card.png", theme="light"):
-    """
-    极简高定风【A股个股完整诊断与威科夫结构研判】长图渲染
-    """
+    """渲染个股完整诊断与威科夫结构长图。"""
     is_light = (theme == "light")
 
     if is_light:

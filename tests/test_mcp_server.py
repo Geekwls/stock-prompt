@@ -1006,14 +1006,14 @@ class MarketGraphMCPServerTest(unittest.TestCase):
         self.assertIsNone(SERVER.resolve_sector_code("不存在的板块XYZ"))
 
     def test_static_sector_map_no_cross_wiring(self):
-        """静态板块映射回归钉: 关键行业各归其位且互不共享代码 (曾出现通信设备→银行/电子元件→证券串号)"""
+        """静态板块映射回归钉: 关键行业各归其位且互不共享代码（防止通信设备/电子元件等串号）。"""
         sm = SERVER.STATIC_SECTOR_MAP
         for code in sm.values():
             self.assertRegex(code, r"^BK\d{4}$")
         self.assertEqual(sm["通信设备"], "BK0448")
         self.assertEqual(sm["电子元件"], "BK0459")
         self.assertEqual(sm["光伏设备"], "BK1031")
-        # 电池历史映射 BK1033 实为东财「燃气」板块，已移除并改走全量板块表动态解析
+        # 电池/锂电池不硬编码静态代码（BK1033 在东财实为「燃气」板块），走全量板块表动态解析
         self.assertNotIn("电池", sm)
         self.assertNotIn("锂电池", sm)
         self.assertNotIn("BK1033", sm.values())

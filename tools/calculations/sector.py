@@ -395,7 +395,7 @@ def calculate_sector_exhaustion(price_volume_divergence=None, relay_risk=None, c
         raise ValueError("new_high_shrink_days 必须为非负数")
 
     # 客观推导必须「组内证据齐全」：缺一个就把缺项写进 missing，
-    # 不得把缺失指标当作 0 参与打分（历史实现会把 0 直接加进 SEI）。
+    # 不得把缺失指标当作 0 参与打分（否则会失真抬低/污染 SEI）。
     if price_volume_divergence is None:
         keys = ("new_high_shrink_days", "divergence_ratio")
         absent = [name for name in keys if raw_inputs[name] is None]
@@ -638,8 +638,8 @@ def calculate_rotation_state(core_share=None, positive_days=None, limit_up_count
     - state_3 避险防御：高位杀跌且资金流向防御红利；
     - state_4 冰点衰退：涨停 < 20 家且高位股杀跌。
 
-    `low_position_inflow`（可选布尔）用于补足 state_2 缺失的证据：历史实现仅凭
-    `high_level_selloff` 即判定「畏高切低」，无法区分「切低成功」与「切低失败后直接退潮」。
+    `low_position_inflow`（可选布尔）用于补足 state_2 缺失的证据：仅凭
+    `high_level_selloff` 无法区分「切低成功」与「切低失败后直接退潮」。
     传入 True 记为 confirmed、False 记为 failed、缺省为 unverified。
     该字段只补充证据状态，不改变 state 枚举，保证既有消费方兼容。
     """
@@ -734,9 +734,8 @@ def assess_rotation_effectiveness(
       * 其余中性态。
 
     重要：本函数**不设乐观默认值**。任一输入缺失即返回 N/A 并列出 missing。
-    历史版本曾为四个参数设置偏乐观的默认值（1 / 8.0 / 3 / 1.0），恰好落在
-    mainline_focused 判定区间内，导致漏传参时静默输出「主线聚焦 / 有效 / 低风险」
-    的假阳性结论；现已移除，缺失输入一律返回 unavailable。
+    四个参数均必填，缺失输入一律返回 unavailable（不得设置落在 `mainline_focused` 区间内的默认值，
+    否则漏传参时会静默产出「主线聚焦 / 有效 / 低风险」假阳性结论）。
     """
     raw = {
         "active_sectors_count": active_sectors_count,
@@ -1265,9 +1264,8 @@ def calculate_rotation_migration(daily_rankings=None, top_n=5, input_snapshot_id
     return result(value, "rotation-migration-v2", input_snapshot_id)
 
 
-# 半开区间：lower < SEI <= upper，首档额外包含 0。
-# 旧版 (0-30/31-60/61-80/81-100) 在 30.5 / 60.5 / 80.5 等连续浮点上留下空隙，
-# 自动推导的 SEI 会落入 candidate_bands 分支且没有 consistent，现已消除。
+# 半开区间：lower < SEI <= upper，首档额外包含 0；
+# 使用连续区间避免 30.5 / 60.5 / 80.5 等浮点值落入空隙导致无 consistent 标记。
 EXHAUSTION_BANDS = (
     (0, 30, "(0,30]", ("启动", "强化"), "动能充沛，可持有核心仓位并等待分歧低吸。"),
     (30, 60, "(30,60]", ("强化", "加速", "分歧"), "良性分歧，降低追高频率，以均线防守滚动操作。"),

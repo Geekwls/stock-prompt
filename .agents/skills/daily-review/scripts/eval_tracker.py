@@ -121,9 +121,9 @@ def record_metadata(args, formula_default):
 def gate_metadata(args):
     """数据门禁字段：coverage / coverage_band / data_status / as_of。
 
-    历史实现只有 `record`（盘前）写入这些字段，`result` / `record-daily` 既不写也没有
-    CLI 入口，导致 close_actual / daily_score Artifact 经 `allow_precise_values` 恒为
-    `data_status=unavailable, coverage=N/A, status=degraded`，门禁 100% 误报降级。
+    `record`、`result` 与 `record-daily` 均须通过这些字段与 CLI 入口写入门禁信息，
+    否则 close_actual / daily_score Artifact 经 `allow_precise_values` 会落入
+    `data_status=unavailable, coverage=N/A, status=degraded`。
     """
     payload = {}
     for key in ("coverage", "coverage_band", "data_status", "as_of"):
@@ -276,8 +276,8 @@ def sector_match(predicted, actual_list):
 def parse_probs(args):
     """三态概率入口：与 Artifact / 纯函数共用同一套量纲与合计校验。
 
-    历史实现允许 ±1.5 容差并静默归一化，导致台账打印 [OK] 而 Artifact
-    校验（±0.05）拒绝落盘；现在默认严格拒绝，归一化只能显式授权。
+    默认严格拒绝偏差超出 Artifact 容差（±0.05）的输入，避免台账放行而 Artifact 校验拒绝；
+    归一化仅在显式授权时启用。
     """
     values = [args.p_up, args.p_side, args.p_down]
     if None in values:
@@ -346,9 +346,8 @@ def cmd_record(args):
         "coverage_band": getattr(args, "coverage_band", None),
         "data_status": getattr(args, "data_status", None),
         "volatility_band": getattr(args, "volatility_band", None),
-        # 历史实现只写 coverage_band / data_status，缺 coverage 时镜像出的 prediction /
-        # auction Artifact 恒为 coverage=N/A + status=degraded，概率与机会分被全部抑制，
-        # evaluate_prediction / view_calibration 在 Artifact 路径上从未跑通。
+        # 必须显式透传 coverage：缺少时镜像出的 prediction / auction Artifact 会落入
+        # coverage=N/A + status=degraded，抑制概率与机会分并阻断 evaluate_prediction / view_calibration。
         **({"coverage": args.coverage} if getattr(args, "coverage", None) not in (None, "") else {}),
         **({"as_of": args.as_of} if getattr(args, "as_of", None) not in (None, "") else {}),
         **({"abort_reason": abort_reason} if abort_reason is not None else {}),
@@ -440,9 +439,8 @@ def enforce_strict_artifacts(args, outcome):
 def _require_trading_date(date_str, purpose="记录", args=None, phase="close_review"):
     """通用门禁：目标日期必须是 A 股交易日，且写入时刻落在阶段窗口内。
 
-    `result` / `record-daily` 历史实现传 `phase="result"`，而 PHASE_WINDOWS 没有该键，
-    等于 15:00 收盘门禁从未生效（10:00 也能把盘中快照写进收盘台账）。现统一传
-    `close_review`。
+    `result` / `record-daily` 统一传 `phase="close_review"`（`PHASE_WINDOWS` 中无 `"result"` 键，
+    传错会导致 15:00 收盘门禁失效）。
     """
     from trading_calendar import validate_record_date
     ok, message = _call_validate_record_date(

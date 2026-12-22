@@ -27,3 +27,14 @@ dist/
 # AI 工作区（本地记忆与技能，不纳入提交）
 .workbuddy/
 .workbuddy-ai/
+.agents/skills/agent-experience/
+.agents/skills/ci-test-reliability/
+.agents/skills/client-ui-ux/
+.agents/skills/error-handling/
+.agents/skills/find-simplifications/
+.agents/skills/pre-push-checks/
+.agents/skills/prose-standard/
+.agents/skills/public-content-check/
+.agents/skills/responsive-ui/
+.agents/skills/speed-up-perf/
+.agents/skills/trim-cot-leakage/

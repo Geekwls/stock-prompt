@@ -1,5 +1,18 @@
 # CHANGELOG (更新日志)
 
+## [v8.1.19] - 2026-12-23
+
+### 🧭 轮动与复盘口径修复
+
+- **板块轮动研判链条与门禁一致 (`sector-rotation`)**：重构轮动研判链条并统一报告写法（`eb0671d`），修复轮动门禁与计算口径不一致问题（`f8a0996`）。
+- **每日复盘与数据层口径加固 (`daily-review` / `marketgraph-mcp`)**：修复复盘口径、证据包候选与日期门禁（`0d6fc63`），以及数据层与计算评估口径缺陷（`2283f81`）。
+
+### 🧹 代码质量、文档与异常处理清理
+
+- **注释与文案标准化**：精简 README 说明（`011b6dd`）；将代码注释、docstring 与文档中的变更历史叙述改写为现在时反事实与当前契约；补充 `report_card` 模块头及关键持久化/校验/计算函数 docstring（`22e3671`）。
+- **死参数清理与异常收窄**：移除 `calculate_auction_traffic_light` 无调用方的死参数 `index_amount_ratio`；收窄 `scripts/auction_capture.py`、`scripts/build_workbuddy_package.py`、`scripts/report_card/common.py`、`mcp/marketgraph-mcp/marketgraph_mcp/{cache,symbols}.py` 中的静默 `except Exception:`；同步 `prompts/` 与 5 个产品 Skill 副本，全量 638 项单元测试及各项门禁通过。
+- **仓库卫生**：在 `.gitignore` 中忽略本地工程审计 Skill 目录（`06f1331`）。
+
 ## [v8.1.18] - 2026-12-17
 
 ### 🚀 同花顺主源化与全行业映射核验

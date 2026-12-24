@@ -1,5 +1,6 @@
 import importlib.util
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -87,6 +88,7 @@ class SourceFilesTest(unittest.TestCase):
                 INSTALLER.ROOT = original_repo
 
     def test_installed_calculation_and_artifact_cli_are_self_contained(self):
+        utf8_env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary) / "skills"
             INSTALLER.install_to("test-runtime", root, INSTALLER.source_files())
@@ -96,7 +98,7 @@ class SourceFilesTest(unittest.TestCase):
                     "calculate_atr_state", "--json",
                     '{"close":101,"previous_close":100,"atr14":2}',
                 ],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", env=utf8_env,
             )
             self.assertEqual(calculation.returncode, 0, calculation.stderr)
             self.assertEqual(json.loads(calculation.stdout)["value"], "up")
@@ -106,7 +108,7 @@ class SourceFilesTest(unittest.TestCase):
                     sys.executable, str(root / "daily-review" / "scripts" / "artifact_store.py"),
                     "validate", "--input", str(fixture),
                 ],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", env=utf8_env,
             )
             self.assertEqual(validation.returncode, 0, validation.stdout + validation.stderr)
             renderer_probe = subprocess.run(
@@ -121,7 +123,7 @@ class SourceFilesTest(unittest.TestCase):
                         "print(','.join(sorted(renderers)))"
                     ),
                 ],
-                capture_output=True, text=True,
+                capture_output=True, text=True, encoding="utf-8", env=utf8_env,
             )
             self.assertEqual(renderer_probe.returncode, 0, renderer_probe.stderr)
             self.assertEqual(renderer_probe.stdout.strip(), "daily,prediction,rotation,stock")

@@ -8,36 +8,30 @@
 
 | 指标项 | 统计值 | 说明 |
 |---|---|---|
-| **测试模块数** | 48 个测试模块 | 分布于 `tests/` 目录 |
-| **测试用例总数** | **605 个收集用例** | 涵盖确定性数学计算、实盘战法门禁、MCP 数据网关、交易日历门禁与并发多线程等 |
-| **测试执行耗时** | 随环境变化 | 全量纯 Python 本地快速执行，无需外部网络依赖（`tests/__init__.py` 拦截非本机网络） |
+| **测试模块数** | 49 个测试模块 | 分布于 `tests/` 目录，由 `scripts/run_tests.py` 按 L1/L2/L3 分层 |
+| **测试用例总数** | **以实时收集数为准（约 640+）** | 涵盖确定性数学计算、Golden 契约、实盘战法门禁、MCP 数据网关与交易日历门禁 |
+| **默认快测入口** | `python scripts/run_tests.py` | 默认仅运行 L1 + L2，物理排除 L3 慢测/打包/E2E；无需外网（`tests/__init__.py` 拦截非本机连接） |
 | **测试通过率** | 以最近一次完整运行与 CI 为准 | 文档不固化未复跑的历史结果 |
-| **测试环境要求** | Python 3.10+ | 仅依赖标准库 `unittest` + 可选 `Pillow` (用于战报渲染校验) |
+| **测试环境要求** | Python 3.10+ | 仅依赖标准库 `unittest`；业务契约校验已解耦 Pillow，仅图像渲染测试依赖可选 `Pillow` |
 
 ---
 
-## 二、测试架构分层 (Test Architecture)
+## 二、四层测试分层与物理护栏
 
-系统遵循严密的四层测试金字塔设计：
+| 层级 | 命令 | 覆盖内容 | AI 默认行为 |
+| --- | --- | --- | --- |
+| **L0 静态门禁** | `python scripts/run_tests.py --tier l0` | 版本/Schema/Prompt 契约与母本/捆绑脚本防漂移 | 每次改完必跑 |
+| **L1 极速单测（`unit`）** | `python scripts/run_tests.py --tier unit` | 纯计算函数、状态机、风控门禁、报告校验、交易日历 | 只跑改动相关模块 |
+| **L2 核心契约（`core`）** | `python scripts/run_tests.py --tier core` | Golden 冻结样本与不变量、Schema 同构、存储/台账/MCP 聚合接线 | 核心逻辑或契约变更时跑 |
+| **L3 慢速/E2E（`slow`）** | `python scripts/run_tests.py --tier slow` | 发布 Zip 打包、安装器自检、`doctor`、CLI 子进程、端到端管道；真实外网烟测另隔离于 `.github/workflows/mcp-nightly.yml` | 默认排除，按需显式触发 |
 
-```
-                    ┌─────────────────────────┐
-                    │  5. 跨模块端到端集成测试  │  (E2E & Pipeline)
-                    │   Artifact/Handoff/UI   │
-                    ├─────────────────────────┤
-                    │  4. 实战交易战法与状态机   │  (Skill Tactics & States)
-                    │  四大人设/门禁/自选池核销 │
-                    ├─────────────────────────┤
-                    │  3. MCP 证据聚合与网关   │  (MarketGraph MCP Context)
-                    │   21个公开数据工具/信封 │
-                    ├─────────────────────────┤
-                    │  2. 确定性计算与风控引擎   │  (Deterministic Calculations)
-                    │   仓位预算/大面/容量/止盈│
-                    ├─────────────────────────┤
-                    │  1. 结构与契约基石校验   │  (Schema, Parity, Prompt)
-                    │   版本/母本/格式零漂移  │
-                    └─────────────────────────┘
-```
+### Golden Fixtures 与 FMEA 准入
+- 冻结输入与不变量基线：`tests/fixtures/golden/daily_review_pipeline.json` 与 `tests/fixtures/golden/contracts.json`（由 `tests/test_golden_contracts.py` 守护）。
+- **禁止未经业务依据与用户授权自动修改 Golden 预期**。
+- 高风险故障模式与防御测试映射见 [`docs/FAILURE_MODES.md`](./FAILURE_MODES.md)。
+
+### 业务验证边界
+> 测试通过仅代表**代码正确性**与**业务契约符合性**，不代表预测概率或交易策略具备实际超额收益（业务有效性）。实盘预测质量由 `scripts/eval_tracker.py` 滚动台账独立核验。
 
 ---
 
@@ -131,17 +125,23 @@
 
 ## 四、测试运行与质量门禁指南
 
-### 1. 本地快速运行全部测试
-在项目根目录下执行：
+### 1. 日常变更驱动与分层执行
+在项目根目录下优先使用 `scripts/run_tests.py` 按改动范围执行：
 ```bash
-# 静默全量运行（推荐日常使用，耗时约 20 秒）
+# 默认快速层（L1 + L2，物理排除 L3 慢测/打包/E2E）
+python3 scripts/run_tests.py
+
+# L0 静态契约门禁（版本/Schema/Prompt/同步防漂移）
+python3 scripts/run_tests.py --tier l0
+
+# 仅运行改动相关的测试模块（脚本会自动校验选中用例数 > 0）
+python3 scripts/run_tests.py -m test_calculations test_golden_contracts
+
+# 显式运行 L3 慢测/打包/E2E
+python3 scripts/run_tests.py --tier slow
+
+# CI 兼容全量入口
 python3 -m unittest discover -s tests -q
-
-# 详细输出每个测试用例状态
-python3 -m unittest discover -s tests -v
-
-# 仅运行某一类专项测试（以战术风控为例）
-python3 -m unittest tests/test_tactical_position_and_risk.py
 ```
 
 ### 2. 发布前强制门禁 (Pre-flight Gate Checks)

@@ -30,6 +30,12 @@
 
 - 修改 Prompt、Skill、公共契约、references、Schema 说明或公开文档前后，遵循 `.agents/skills/repo-prompt-audit/SKILL.md`，并运行 `python scripts/check_prompt_contract.py`。生成物（`prompts/`、各 Skill 的公共契约副本、捆绑脚本）不得手改，只改母本后同步。
 - 提交、推送或声称检查通过前，遵循 `.agents/skills/repo-pre-push/SKILL.md` 选择覆盖本次改动的最小检查集；报告实际运行结果，不宣称未运行检查通过。
+- **测试分层护栏（默认快测，禁止反射性全量）**：
+  - L0 静态门禁：`python scripts/run_tests.py --tier l0`
+  - 默认快速测试（L1 `unit` + L2 `core`，物理排除 L3）：`python scripts/run_tests.py`
+  - 变更定位运行：`python scripts/run_tests.py -m <module ...>`（确认选中用例数 > 0）
+  - L3 慢测/打包/E2E（`doctor` / 打包 Zip / 安装器 / E2E）：仅按改动或显式授权执行 `python scripts/run_tests.py --tier slow`
+  - Golden 预期（`tests/fixtures/golden/`）未经业务依据与用户明确授权，禁止自动修改。
 - `.agents/skills/*/SKILL.md` 是唯一母本：改动后必须运行 `python scripts/sync_prompts.py` 再收尾，`--check` 用于校验漂移。
 - 公共契约改动后运行 `python scripts/sync_skill_contracts.py`。
 - `scripts/generate_report_card.py` 与 `scripts/eval_tracker.py` 以 `scripts/` 为母本，由 `python scripts/install_skills.py --target workspace` 按安装器 `BUNDLED_SCRIPTS` 同步进各 Skill 目录，用 `--check --target workspace` 校验一致性。

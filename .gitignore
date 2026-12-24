@@ -11,6 +11,7 @@ Thumbs.db
 # Python
 __pycache__/
 *.pyc
+.pytest_cache/
 
 # 临时生成文件
 demo_*.png
@@ -20,8 +21,10 @@ demo_*.png
 # 构建生成物
 dist/
 
-# 本地测试与社交卡片生成物，不纳入提交
+# 本地测试、临时回放与社交卡片生成物，不纳入提交
 /local-tests/
+/local-replay/
+/tests/.tmp-*
 /huashengtiancheng_stock_card.json
 
 # AI 工作区（本地记忆与技能，不纳入提交）

@@ -102,6 +102,9 @@ class PromotionRateTest(unittest.TestCase):
 class CollectSentimentRawInputsTest(unittest.TestCase):
     def setUp(self):
         SERVER.CACHE_STORE.clear()
+        sleep_patcher = patch.object(SERVER.time, "sleep")
+        sleep_patcher.start()
+        self.addCleanup(sleep_patcher.stop)
 
     def tearDown(self):
         SERVER.CACHE_STORE.clear()
@@ -180,6 +183,9 @@ class HistoricalTurnoverSourceTest(unittest.TestCase):
 
     def setUp(self):
         SERVER.CACHE_STORE.clear()
+        sleep_patcher = patch.object(SERVER.time, "sleep")
+        sleep_patcher.start()
+        self.addCleanup(sleep_patcher.stop)
 
     def tearDown(self):
         SERVER.CACHE_STORE.clear()
@@ -243,6 +249,9 @@ class HistoricalTurnoverSourceTest(unittest.TestCase):
 class CloseReviewWiringTest(unittest.TestCase):
     def setUp(self):
         SERVER.CACHE_STORE.clear()
+        sleep_patcher = patch.object(SERVER.time, "sleep")
+        sleep_patcher.start()
+        self.addCleanup(sleep_patcher.stop)
 
     def tearDown(self):
         SERVER.CACHE_STORE.clear()

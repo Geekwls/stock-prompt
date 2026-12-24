@@ -1,0 +1,115 @@
+{
+  "_comment": "Frozen Golden input for calculate_daily_review_pipeline. Do NOT update without business justification and explicit user approval.",
+  "cases": [
+    {
+      "id": "s3_healthy_broad_rise",
+      "description": "S3 healthy broad rise with 100% sentiment weight and complete mainline quality",
+      "market_regime": "S3",
+      "context": {
+        "payload": {
+          "indices": {
+            "SHCI": {
+              "atr14": 35.0,
+              "days": [
+                {"date": "2026-12-11", "open": 3900.0, "high": 3920.0, "low": 3890.0, "close": 3910.0},
+                {"date": "2026-12-14", "open": 3915.0, "high": 3955.0, "low": 3912.0, "close": 3950.0}
+              ]
+            }
+          },
+          "divergence_inputs": {"index_pct": 1.02, "breadth_ratio": 78.5, "median_pct": 1.45},
+          "sentiment_raw_inputs": {"up_ratio": 78.5, "premium": 1.5, "promotion": 35.0, "break_rate": 18.0, "volume_dev": 8.0},
+          "sentiment": {
+            "data_status": "ok",
+            "dt_count": 2,
+            "extreme_loss_inputs": {
+              "limit_down_count": 2,
+              "limit_down_sealed_amount_yi": 1.5,
+              "nuclear_count_approx": 0,
+              "nuclear_sealed_max_yi": 1.0
+            }
+          },
+          "limit_up_ladder": {
+            "ladder_distribution": [
+              {"height": "4 连板", "count": 1},
+              {"height": "3 连板", "count": 2},
+              {"height": "2 连板", "count": 8},
+              {"height": "1 连板", "count": 45}
+            ]
+          },
+          "mainline_limit_quality_status": "ok",
+          "mainline_limit_quality": {"半导体": {"seal_quality_q": 82.0}},
+          "capital_continuity_inputs": {"半导体": {"amount_ratio": 1.12, "break_rate": 0.18, "trigger_count": 11}}
+        }
+      },
+      "expected": {
+        "status": "complete",
+        "missing": [],
+        "summary": {
+          "z_atr": 1.142857,
+          "atr_state": "up",
+          "fake_positive_trap": false,
+          "market_divergence_type": "healthy_broad_rise",
+          "divergence_penalty": 0.0,
+          "sentiment_scored_weight": 100.0,
+          "sentiment_normalized_from_weight": 1.0,
+          "sentiment_total": 64.675,
+          "short_term_veto": false,
+          "ladder_score": 100.0,
+          "mainline_sector": "半导体",
+          "mainline_capacity_tier": null,
+          "capital_continuity": 92.8,
+          "opportunity_score": 80.0425,
+          "max_position_cap": 65.0,
+          "previous_mainline_verdict": "no_previous_baseline",
+          "previous_mainline_lifecycle": null
+        }
+      }
+    },
+    {
+      "id": "partial_sentiment_blocks_downstream_scores",
+      "description": "When sentiment data_status is partial, downstream scores and veto MUST be None (never zero-pool optimism).",
+      "market_regime": "S3",
+      "context": {
+        "payload": {
+          "indices": {
+            "SHCI": {
+              "atr14": 35.0,
+              "days": [
+                {"date": "2026-12-11", "open": 3900.0, "high": 3920.0, "low": 3890.0, "close": 3910.0},
+                {"date": "2026-12-14", "open": 3915.0, "high": 3955.0, "low": 3912.0, "close": 3950.0}
+              ]
+            }
+          },
+          "divergence_inputs": {"index_pct": 1.02, "breadth_ratio": 78.5, "median_pct": 1.45},
+          "sentiment_raw_inputs": {"up_ratio": 78.5, "premium": 1.5, "promotion": 35.0, "break_rate": 18.0, "volume_dev": 8.0},
+          "sentiment": {
+            "data_status": "partial",
+            "zt_count": 0,
+            "zb_count": 0,
+            "dt_count": 0,
+            "extreme_loss_inputs": {
+              "limit_down_count": 0,
+              "limit_down_sealed_amount_yi": 0.0,
+              "nuclear_count_approx": 0,
+              "nuclear_sealed_max_yi": 0.0
+            }
+          },
+          "limit_up_ladder": {
+            "ladder_distribution": [
+              {"height": "2 连板", "count": 4},
+              {"height": "1 连板", "count": 20}
+            ]
+          },
+          "mainline_limit_quality_status": "ok",
+          "mainline_limit_quality": {"半导体": {"seal_quality_q": 82.0}},
+          "capital_continuity_inputs": {"半导体": {"amount_ratio": 1.12, "break_rate": 0.18, "trigger_count": 11}}
+        }
+      },
+      "expected": {
+        "status": "partial",
+        "must_be_none": ["sentiment_total", "opportunity_score", "max_position_cap", "short_term_veto"],
+        "extreme_loss_status": "unavailable"
+      }
+    }
+  ]
+}

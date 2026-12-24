@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "policy": "Golden fixtures protect business semantics against silent drift. Updating any expected value requires documenting business justification and explicit user approval.",
+  "invariants": {
+    "daily_review_pipeline": {
+      "sentiment_total_range": [0.0, 100.0],
+      "opportunity_score_range": [0.0, 100.0],
+      "max_position_cap_range": [0.0, 100.0],
+      "partial_sentiment_must_null_downstream": true
+    },
+    "probability_contract": {
+      "states": ["up", "side", "down"],
+      "sum_target": 100.0,
+      "sum_tolerance": 0.05
+    },
+    "artifact_fixtures": {
+      "required_types": [
+        "auction.json",
+        "close-actual.json",
+        "daily-score.json",
+        "evidence.json",
+        "prediction.json",
+        "rotation.json",
+        "stock-diagnostic.json"
+      ]
+    }
+  }
+}

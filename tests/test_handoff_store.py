@@ -167,17 +167,21 @@ class HandoffStoreTest(unittest.TestCase):
 
     def test_daily_write_respects_close_review_window_for_same_day(self):
         """当日完整收盘交接必须 ≥15:00；盘中快照（status=partial）不受限。"""
-        today = date.today()
-        if today.weekday() >= 5:
-            self.skipTest("周末不构造当日交易日用例")
-        item = payload(as_of=f"{today.isoformat()} 15:00 +08:00")
+        # 注入固定交易日（周一），避免依赖真实时钟并在周末跳过门禁校验。
+        fixed_today = "2026-11-16"
+        item = payload(as_of=f"{fixed_today} 15:00 +08:00")
 
         def fake_validator(date_str, phase, **kwargs):
             if kwargs.get("allow_backfill"):
                 return True, ""
             return False, "当前时刻 10:00 不在 close_review 阶段允许窗口"
 
-        with mock.patch("trading_calendar.validate_record_date", side_effect=fake_validator):
+        env_patch = {
+            "STOCK_PROMPT_FAKE_TODAY": fixed_today,
+            "STOCK_PROMPT_ALLOW_FAKE_TODAY": "1",
+        }
+        with mock.patch.dict(os.environ, env_patch), \
+                mock.patch("trading_calendar.validate_record_date", side_effect=fake_validator):
             with self.assertRaisesRegex(ValueError, "时段门禁"):
                 STORE.prepare_handoff(item, "8.1.6")
             partial = dict(item, status="partial")

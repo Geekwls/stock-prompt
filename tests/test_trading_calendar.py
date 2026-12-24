@@ -84,10 +84,10 @@ class ValidateRecordDateGateTest(unittest.TestCase):
 
 class TradingCalendarCliTest(unittest.TestCase):
     def test_resolve_target_cli(self):
-        env = dict(os.environ, **FAKE_TODAY_ENV)
+        env = dict(os.environ, **FAKE_TODAY_ENV, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         proc = subprocess.run(
             [sys.executable, "scripts/trading_calendar.py", "resolve-target", "--date", "2026-11-15"],
-            capture_output=True, text=True, env=env, timeout=30,
+            capture_output=True, text=True, encoding="utf-8", env=env, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         payload = json.loads(proc.stdout)
@@ -95,10 +95,10 @@ class TradingCalendarCliTest(unittest.TestCase):
         self.assertTrue(payload["derived"])
 
     def test_validate_record_cli_blocks_wrong_target(self):
-        env = dict(os.environ, **FAKE_TODAY_ENV)
+        env = dict(os.environ, **FAKE_TODAY_ENV, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         proc = subprocess.run(
             [sys.executable, "scripts/trading_calendar.py", "validate-record", "--date", "2026-11-17", "--phase", "preopen"],
-            capture_output=True, text=True, env=env, timeout=30,
+            capture_output=True, text=True, encoding="utf-8", env=env, timeout=30,
         )
         payload = json.loads(proc.stdout)
         self.assertFalse(payload["ok"])
@@ -331,12 +331,12 @@ class FakeTodaySwitchTest(unittest.TestCase):
 
 class TradingCalendarCliMetaTest(unittest.TestCase):
     def _run(self, *args, **env_overrides):
-        env = dict(os.environ)
+        env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
         env.update(FAKE_TODAY_ENV)
         env.update(env_overrides)
         proc = subprocess.run(
             [sys.executable, "scripts/trading_calendar.py", *args],
-            capture_output=True, text=True, env=env, timeout=30,
+            capture_output=True, text=True, encoding="utf-8", env=env, timeout=30,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
         return json.loads(proc.stdout)
